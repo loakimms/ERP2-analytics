@@ -33,6 +33,19 @@ type CollectionJob = {
 	finished_at?: string | null;
 };
 
+type ReviewReplyAutomationConfig = {
+	style_level: number;
+	target_ratings: number[];
+	auto_approve: boolean;
+	auto_post: boolean;
+	model: string | null;
+	effective_model?: string;
+	model_options?: string[];
+};
+
+const REVIEW_REPLY_STYLE_LEVELS = [1, 2, 3, 4, 5];
+const REVIEW_REPLY_TARGET_RATINGS = [5, 4, 3, 2, 1];
+
 type CollectionTask = {
 	task_id: string;
 	label: string;
@@ -49,6 +62,7 @@ type CollectionTask = {
 	description?: string | null;
 	runnable: boolean;
 	supports_retry_incomplete?: boolean;
+	automation_config?: ReviewReplyAutomationConfig | null;
 	latest_job?: CollectionJob | null;
 	latest_success_job?: CollectionJob | null;
 	pending_collection?: {
@@ -1725,6 +1739,13 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const otherHostSetupDownloads = hostSetupDownloads.filter((item) => item !== hostAgentStartDownload);
 
 	const runTask = async (task: CollectionTask, opts?: { retryIncomplete?: boolean; force?: boolean }) => {
+		if (
+			task.task_id === 'review_reply_daily_draft' &&
+			task.automation_config?.auto_post &&
+			!window.confirm('자동 게시가 켜져 있습니다. 이번 실행은 조건을 충족하는 답글을 자동 승인하고 판매자센터에 실제 게시할 수 있습니다. 실행할까요?')
+		) {
+			return;
+		}
 		const retryIncomplete = Boolean(opts?.retryIncomplete);
 		const forceRecollect = (task.task_id === 'rank_openapi' && !retryIncomplete) || Boolean(opts?.force);
 		const existingProgress = taskProgress[task.task_id];
@@ -2011,6 +2032,21 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		try {
 			const headers = await authHeaders();
 			await axios.put(`${apiBaseUrl}/collection/tasks/${encodeURIComponent(task.task_id)}/schedule`, patch, { headers });
+			await load();
+		} catch (e) {
+			setError(errToMsg(e));
+		} finally {
+			setSavingTaskId(null);
+		}
+	};
+
+	const saveAutomationConfig = async (task: CollectionTask, patch: Partial<ReviewReplyAutomationConfig>) => {
+		if (patch.auto_post === true && !window.confirm('자동 게시를 켜면 자동 승인된 4~5점·비민감 답글이 판매자센터에 실제로 게시됩니다. 켤까요?')) return;
+		setSavingTaskId(task.task_id);
+		setError(null);
+		try {
+			const headers = await authHeaders();
+			await axios.put(`${apiBaseUrl}/collection/tasks/${encodeURIComponent(task.task_id)}/schedule`, { config: patch }, { headers });
 			await load();
 		} catch (e) {
 			setError(errToMsg(e));
@@ -2524,6 +2560,99 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										</button>
 									) : null}
 								</div>
+								{task.task_id === 'review_reply_daily_draft' && task.automation_config ? (
+									<div
+										data-testid="review-reply-automation-config"
+										style={{ display: 'grid', gap: 8, padding: '10px 12px', border: '1px solid rgba(148, 163, 184, 0.25)', borderRadius: 8 }}
+									>
+										<label style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
+											<span style={{ minWidth: 96 }}>답글 생성 모델</span>
+											<select
+												aria-label="답글 생성 모델"
+												data-testid="review-reply-automation-model"
+												value={task.automation_config.effective_model || task.automation_config.model || ''}
+												disabled={isSaving}
+												onChange={(e) => void saveAutomationConfig(task, { model: e.target.value })}
+											>
+												{(task.automation_config.model_options || []).map((one) => (
+													<option key={one} value={one}>
+														{one}
+													</option>
+												))}
+											</select>
+											<span style={{ fontSize: 12, color: '#94a3b8', fontWeight: 600 }}>리뷰 분석 화면의 답글 생성 모델과 같은 설정입니다.</span>
+										</label>
+										<div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
+											<span style={{ minWidth: 96 }}>답글 스타일</span>
+											{REVIEW_REPLY_STYLE_LEVELS.map((level) => (
+												<button
+													key={level}
+													type="button"
+													className={task.automation_config?.style_level === level ? 'btn-primary' : 'btn-ghost'}
+													disabled={isSaving}
+													onClick={() => void saveAutomationConfig(task, { style_level: level })}
+												>
+													{`${level}단계`}
+												</button>
+											))}
+										</div>
+										<div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
+											<span style={{ minWidth: 96 }}>초안 대상 평점</span>
+											{REVIEW_REPLY_TARGET_RATINGS.map((rating) => {
+												const ratings = task.automation_config?.target_ratings || [];
+												const checked = ratings.includes(rating);
+												return (
+													<label key={rating} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+														<input
+															type="checkbox"
+															checked={checked}
+															disabled={isSaving}
+															onChange={() =>
+																void saveAutomationConfig(task, {
+																	target_ratings: checked ? ratings.filter((one) => one !== rating) : [...ratings, rating],
+																})
+															}
+														/>
+														{`${rating}점`}
+													</label>
+												);
+											})}
+										</div>
+										<div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
+											<label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+												<input
+													type="checkbox"
+													checked={Boolean(task.automation_config?.auto_approve)}
+													disabled={isSaving}
+													onChange={(e) => void saveAutomationConfig(task, { auto_approve: e.target.checked })}
+												/>
+												자동 승인
+											</label>
+											<label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+												<input
+													type="checkbox"
+													checked={Boolean(task.automation_config?.auto_post)}
+													disabled={isSaving}
+													onChange={(e) => void saveAutomationConfig(task, { auto_post: e.target.checked })}
+												/>
+												자동 게시
+											</label>
+										</div>
+										<div
+											data-testid="review-reply-run-scope"
+											style={{ fontSize: 13, fontWeight: 800, color: task.automation_config.auto_post ? '#fca5a5' : '#86efac' }}
+										>
+											{task.automation_config.auto_post
+												? '지금 실행: 이번 실행은 조건을 충족하는 답글을 자동 승인하고 판매자센터에 실제 게시할 수 있습니다.'
+												: task.automation_config.auto_approve
+													? '지금 실행: AI 초안을 생성하고 조건을 충족하는 답글을 자동 승인합니다. 판매자센터 게시는 실행하지 않습니다.'
+													: '지금 실행: AI 초안만 생성합니다. 자동 승인과 게시는 실행하지 않습니다.'}
+										</div>
+										<div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
+											평점 선택은 초안 생성 대상만 정합니다. 자동 승인·게시는 4~5점·비민감·품질 PASS 답글에만 적용되며, 1~3점과 민감 리뷰는 설정과 관계없이 관리자 검토로 남습니다. 자동 게시는 자동 승인된 답글만 대상으로 하며, 게시 직전 판매자센터에서 기존 답글을 다시 확인합니다.
+										</div>
+									</div>
+								) : null}
 								{runDisabledReason ? <div style={{ fontSize: 12, color: accessMode === 'local' && isNasRuntimeTask ? '#fbbf24' : '#94a3b8' }}>{runDisabledReason}</div> : null}
 
 								<div style={{ fontSize: 12, color: '#cbd5e1', display: 'flex', gap: 8, flexWrap: 'wrap', lineHeight: 1.5, alignItems: 'center' }}>

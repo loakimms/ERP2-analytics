@@ -10,7 +10,9 @@ import main
 import review_reply_generation_v3 as v3
 from db import (
     AnalyticsJobRun,
+    CollectionJobRun,
     CollectionTaskConfig,
+    ReviewReplyDraftRevision,
     NaverReviewRaw,
     NaverReviewReplyRaw,
     ReviewReplyDraft,
@@ -623,7 +625,7 @@ class DailyDraftTaskTest(_DbTestBase):
             return main.ReviewReplyDraftResponse.model_construct(generated_now=True)
 
         with patch("main._generate_review_reply_draft_for_row", side_effect=fake_generate):
-            result = main._run_review_reply_daily_draft(run_mode="schedule")
+            result = main._run_review_reply_daily_draft(run_mode="manual")
         self.assertEqual(sorted(calls), sorted([target, retry]))
         self.assertEqual(result["status"], "SUCCESS")
         self.assertEqual(result["rows_written"], 2)
@@ -648,8 +650,8 @@ class DailyDraftTaskTest(_DbTestBase):
             return main.ReviewReplyDraftResponse.model_construct(generated_now=True)
 
         with patch("main._generate_review_reply_draft_for_row", side_effect=fake_generate) as gen:
-            first = main._run_review_reply_daily_draft(run_mode="schedule")
-            second = main._run_review_reply_daily_draft(run_mode="schedule")
+            first = main._run_review_reply_daily_draft(run_mode="manual")
+            second = main._run_review_reply_daily_draft(run_mode="manual")
         self.assertEqual(gen.call_count, 1)
         self.assertEqual(first["rows_written"], 1)
         self.assertEqual(second["status"], "SKIPPED")
@@ -664,7 +666,7 @@ class DailyDraftTaskTest(_DbTestBase):
             raise HTTPException(status_code=502, detail="review_reply_v3 생성 준비 실패(guide_source_missing)")
 
         with patch("main._generate_review_reply_draft_for_row", side_effect=fail_generate):
-            result = main._run_review_reply_daily_draft(run_mode="schedule")
+            result = main._run_review_reply_daily_draft(run_mode="manual")
         self.assertEqual(result["status"], "FAILED")
         self.assertFalse(result["ok"])
         self.assertEqual(result["failed"], 2)
@@ -682,7 +684,7 @@ class DailyDraftTaskTest(_DbTestBase):
         with SessionLocal() as db:
             db.query(NaverReviewRaw).delete(synchronize_session=False)
             db.commit()
-        empty = main._run_review_reply_daily_draft(run_mode="schedule")
+        empty = main._run_review_reply_daily_draft(run_mode="manual")
         self.assertEqual(empty["status"], "SKIPPED")
         self.assertEqual(empty["rows_written"], 0)
 
@@ -782,6 +784,928 @@ class ReplySyncWindowTest(_DbTestBase):
         row, _ = self._row()
         self.assertTrue(row.reply_exists_flag)
         self.assertEqual(row.reply_collect_status, "pending")
+
+
+CLEAN_REPLY = "안녕하세요 고객님, 은은한 향을 좋게 봐주셔서 감사합니다. 앞으로도 만족하실 수 있도록 정성껏 준비하겠습니다."
+
+
+class DailyAutomationConfigTest(unittest.TestCase):
+    def test_defaults_keep_auto_approve_and_auto_post_off(self) -> None:
+        cfg = v3.normalize_daily_automation_config(None)
+        self.assertEqual(
+            cfg, {"style_level": 3, "target_ratings": [5, 4, 3, 2, 1], "auto_approve": False, "auto_post": False, "model": None}
+        )
+
+    def test_reply_model_accepts_only_known_options(self) -> None:
+        for model in v3.REPLY_MODEL_OPTIONS:
+            self.assertEqual(v3.normalize_daily_automation_config({"model": model})["model"], model)
+        for bad in ("", None, "gpt-unknown", 5):
+            self.assertIsNone(v3.normalize_daily_automation_config({"model": bad})["model"], msg=bad)
+
+    def test_invalid_values_are_normalized(self) -> None:
+        cfg = v3.normalize_daily_automation_config(
+            {"style_level": 9, "target_ratings": [4, "5", 4, 0, 7, "x"], "auto_approve": "on", "auto_post": "no"}
+        )
+        self.assertEqual(cfg["style_level"], 3)
+        self.assertEqual(cfg["target_ratings"], [5, 4])
+        self.assertTrue(cfg["auto_approve"])
+        self.assertFalse(cfg["auto_post"])
+        self.assertEqual(v3.normalize_daily_automation_config({"target_ratings": []})["target_ratings"], [])
+
+    def test_auto_approve_rule_is_fixed_to_four_five_stars_non_sensitive_qa_pass(self) -> None:
+        def verdict(**over):
+            kwargs = dict(
+                rating=5.0,
+                review_text="향이 은은하고 좋아요.",
+                draft_text=CLEAN_REPLY,
+                draft_status="generated",
+                prompt_version=v3.PROMPT_VERSION,
+            )
+            kwargs.update(over)
+            return v3.evaluate_auto_approve(**kwargs)
+
+        self.assertTrue(verdict()["eligible"], msg=verdict())
+        self.assertTrue(verdict(rating=4.0)["eligible"])
+        for rating in (3.0, 2.0, 1.0, None):
+            self.assertFalse(verdict(rating=rating)["eligible"], msg=rating)
+        sensitive = verdict(review_text="쓰고 나서 두피가 가렵고 알레르기 반응이 생겼어요.")
+        self.assertFalse(sensitive["eligible"])
+        self.assertIn("sensitive_review", sensitive["reasons"])
+        self.assertIn("draft_not_v3", verdict(prompt_version="review_reply_v2")["reasons"])
+        self.assertIn("draft_not_generated", verdict(draft_status="approved")["reasons"])
+        self.assertIn("quality_check_failed", verdict(draft_text="탈모 개선 효과를 보장합니다.")["reasons"])
+
+
+class DailyAutomationDbTest(_DbTestBase):
+    def setUp(self) -> None:
+        super().setUp()
+        with SessionLocal() as db:
+            db.query(ReviewReplyDraftRevision).delete(synchronize_session=False)
+            db.query(CollectionJobRun).filter(
+                CollectionJobRun.task_id.in_(["reviews_collect", "review_reply_daily_draft"])
+            ).delete(synchronize_session=False)
+            db.commit()
+        for patcher in (
+            patch("main.REVIEW_REPLY_AUTO_POST_INTERVAL_SEC", 0),
+            patch("main._review_reply_seller_center_ready", return_value={"ready": True, "reason": "ok"}),
+            patch(
+                "main._verify_review_reply_post_body",
+                return_value={"state": v3.POST_BODY_EXACT_MATCH, "reason": "exact", "body": CLEAN_REPLY},
+            ),
+            patch("main._review_reply_ai_review", return_value=self.AI_PASS),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    AI_PASS = {"verdict": v3.AI_REVIEW_PASS, "codes": [], "reason": "문제 없음", "model": "gpt-5.5-test"}
+
+    def _config(self, **cfg) -> None:
+        resp = self.client.put("/collection/tasks/review_reply_daily_draft/schedule", json={"config": cfg})
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+
+    def _collect_job(self, status: str, *, finished: bool = True) -> str:
+        with SessionLocal() as db:
+            row = CollectionJobRun(
+                task_id="reviews_collect",
+                run_mode="schedule",
+                source_type="host_cdp",
+                status=status,
+                started_at=datetime.utcnow(),
+                finished_at=datetime.utcnow() if finished else None,
+            )
+            db.add(row)
+            db.commit()
+            return str(row.job_id)
+
+    @staticmethod
+    def _fake_generate(db, *, review_row, **kwargs):
+        draft_id = f"auto-{review_row.review_id_original}"
+        row = ReviewReplyDraft(
+            draft_id=draft_id,
+            review_key=review_row.review_key,
+            status="generated",
+            draft_text=CLEAN_REPLY,
+            model_name="gpt-test",
+            prompt_version=v3.PROMPT_VERSION,
+            style_level=int(kwargs.get("style_level") or 3),
+            generated_at=datetime.now(timezone.utc),
+        )
+        db.add(row)
+        db.commit()
+        return main.ReviewReplyDraftResponse.model_construct(generated_now=True, draft_id=draft_id)
+
+    def _revisions(self, draft_id: str) -> list[tuple[str, str]]:
+        with SessionLocal() as db:
+            rows = db.query(ReviewReplyDraftRevision).filter(ReviewReplyDraftRevision.draft_id == draft_id).all()
+            return sorted((str(r.stage), str(r.source)) for r in rows)
+
+    def _status(self, draft_id: str) -> str:
+        with SessionLocal() as db:
+            return str(db.query(ReviewReplyDraft.status).filter(ReviewReplyDraft.draft_id == draft_id).scalar())
+
+    def _auto_approved_draft(self, draft_id: str, review_key: str, *, ai_review: dict | None = AI_PASS) -> None:
+        self._draft(draft_id, review_key, status="approved", text=CLEAN_REPLY)
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one()
+            if ai_review is not None:
+                main._record_review_reply_ai_review(
+                    db, row, stage=v3.AI_REVIEW_STAGE, source=v3.ai_review_source(ai_review, "gpt-5.5-test")
+                )
+            main._record_review_reply_approval(db, row, source=v3.AUTO_APPROVE_SOURCE)
+            db.commit()
+
+    def _submit_ctx(self, db, *, draft_id):
+        draft_row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one()
+        review_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == draft_row.review_key).one()
+        return {"draft_row": draft_row, "review_row": review_row, "can_submit": True, "blockers": []}
+
+    @staticmethod
+    def _submitted(db, *, draft_row, review_row):
+        return main.ReviewReplyDraftSubmitResponse(
+            draft_id=draft_row.draft_id, review_key=draft_row.review_key, status="completed",
+            result_type="submitted", detail="답글이 등록되었습니다.",
+        )
+
+    def test_config_is_saved_merged_and_served(self) -> None:
+        self._config(style_level=5, target_ratings=[5, 4])
+        self._config(auto_approve=True)
+        with SessionLocal() as db:
+            served = main._collection_serialize_task(db, "review_reply_daily_draft", include_pending=False)["automation_config"]
+        self.assertEqual(
+            served,
+            {
+                "style_level": 5,
+                "target_ratings": [5, 4],
+                "auto_approve": True,
+                "auto_post": False,
+                "model": None,
+                "effective_model": main.OPENAI_DEFAULT_MODEL,
+                "model_options": list(v3.REPLY_MODEL_OPTIONS),
+            },
+        )
+        self._config(style_level=99, target_ratings=[3, 9])
+        with SessionLocal() as db:
+            served = main._collection_serialize_task(db, "review_reply_daily_draft", include_pending=False)["automation_config"]
+        self.assertEqual(served["style_level"], 3)
+        self.assertEqual(served["target_ratings"], [3])
+
+    def test_style_and_rating_settings_drive_generation(self) -> None:
+        self._config(style_level=5, target_ratings=[5])
+        self._review("r5", days_ago=0, rating=5.0)
+        self._review("r4", days_ago=0, rating=4.0)
+        self._review("r1", days_ago=0, rating=1.0)
+        calls: list[tuple[str, int]] = []
+
+        def fake(db, *, review_row, **kwargs):
+            calls.append((review_row.review_id_original, kwargs.get("style_level")))
+            return main.ReviewReplyDraftResponse.model_construct(generated_now=True)
+
+        with patch("main._generate_review_reply_draft_for_row", side_effect=fake):
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(calls, [("r5", 5)])
+        self.assertEqual(result["style_level"], 5)
+        self.assertEqual(result["auto_approve"], "OFF")
+        self.assertEqual(result["auto_post"], "OFF")
+
+    def test_saved_reply_model_persists_and_drives_generation(self) -> None:
+        self._config(model="gpt-5.4")
+        self._config(style_level=4)
+        self._config(model="not-a-model")
+        with SessionLocal() as db:
+            served = main._collection_serialize_task(db, "review_reply_daily_draft", include_pending=False)["automation_config"]
+        self.assertIsNone(served["model"])
+        self._config(model="gpt-5.4")
+        self._config(style_level=2)
+        with SessionLocal() as db:
+            served = main._collection_serialize_task(db, "review_reply_daily_draft", include_pending=False)["automation_config"]
+        self.assertEqual((served["model"], served["effective_model"], served["style_level"]), ("gpt-5.4", "gpt-5.4", 2))
+        self._review("rm", days_ago=0, rating=5.0)
+        models: list[object] = []
+
+        def fake(db, *, review_row, **kwargs):
+            models.append(kwargs.get("model"))
+            return main.ReviewReplyDraftResponse.model_construct(generated_now=True)
+
+        with patch("main._generate_review_reply_draft_for_row", side_effect=fake):
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(models, ["gpt-5.4"])
+        self.assertEqual(result["model"], "gpt-5.4")
+
+    def test_scheduled_run_requires_successful_collect_and_runs_once_per_collect(self) -> None:
+        self._review("g1", days_ago=0)
+        with patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate) as gen:
+            skipped = main._run_review_reply_daily_draft(run_mode="schedule")
+            self.assertEqual(skipped["reason"], "reviews_collect_not_successful_today")
+            self._collect_job("FAILED")
+            self.assertEqual(main._run_review_reply_daily_draft(run_mode="schedule")["reason"], "reviews_collect_not_successful_today")
+            self._collect_job("CLAIMED", finished=False)
+            self.assertEqual(main._run_review_reply_daily_draft(run_mode="manual")["reason"], "reviews_collect_in_progress")
+            with SessionLocal() as db:
+                db.query(CollectionJobRun).delete(synchronize_session=False)
+                db.commit()
+            collect_id = self._collect_job("SUCCESS")
+            first = main._collection_run_task("review_reply_daily_draft", main.CollectionRunPayload(mode="after_collect"), run_mode="after_collect")
+            second = main._collection_run_task("review_reply_daily_draft", main.CollectionRunPayload(mode="schedule"), run_mode="schedule")
+        self.assertEqual(gen.call_count, 1)
+        self.assertEqual(first["result"]["processed_collect_job_id"], collect_id)
+        self.assertEqual(second["result"]["reason"], "already_processed_latest_collect")
+
+    def test_after_collect_trigger_only_on_success_with_schedule_on(self) -> None:
+        started: list[str] = []
+
+        class FakeThread:
+            def __init__(self, target, name=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                started.append("start")
+                self.target()
+
+        with patch("main.threading.Thread", FakeThread), patch("main._collection_run_task") as run_task:
+            with SessionLocal() as db:
+                job = CollectionJobRun(task_id="reviews_collect", run_mode="schedule", source_type="host_cdp", status="UPLOADING")
+                db.add(job)
+                db.commit()
+                main._collection_finish_job(db, job, status="SUCCESS")
+                self.assertEqual(started, [])
+                cfg = main._collection_task_config(db, "review_reply_daily_draft")
+                cfg.schedule_enabled = True
+                db.commit()
+                job2 = CollectionJobRun(task_id="reviews_collect", run_mode="schedule", source_type="host_cdp", status="UPLOADING")
+                db.add(job2)
+                db.commit()
+                main._collection_finish_job(db, job2, status="PARTIAL")
+                self.assertEqual(started, [])
+                job3 = CollectionJobRun(task_id="reviews_collect", run_mode="schedule", source_type="host_cdp", status="UPLOADING")
+                db.add(job3)
+                db.commit()
+                main._collection_finish_job(db, job3, status="SUCCESS")
+        self.assertEqual(started, ["start"])
+        run_task.assert_called_once()
+        self.assertEqual(run_task.call_args.kwargs["run_mode"], "after_collect")
+
+    def test_auto_approve_only_four_five_star_non_sensitive(self) -> None:
+        self._config(auto_approve=True)
+        self._review("a5", days_ago=0, rating=5.0)
+        self._review("a4", days_ago=0, rating=4.0)
+        self._review("a4s", days_ago=0, rating=4.0, text="쓰고 나서 두피가 가렵고 알레르기 반응이 생겼어요.")
+        self._review("a3", days_ago=0, rating=3.0)
+        self._review("a2", days_ago=0, rating=2.0)
+        self._review("a1", days_ago=0, rating=1.0)
+        with patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate), \
+             patch("main._submit_review_reply_and_sync") as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        submit.assert_not_called()
+        self.assertEqual(result["generated"], 6)
+        self.assertEqual(result["auto_approval"]["approved"], 2)
+        self.assertEqual(result["auto_approval"]["held_for_admin"], 4)
+        self.assertEqual(self._status("auto-a5"), "approved")
+        self.assertEqual(self._status("auto-a4"), "approved")
+        for key in ("a4s", "a3", "a2", "a1"):
+            self.assertEqual(self._status(f"auto-{key}"), "generated", msg=key)
+        self.assertIn(("APPROVED_REPLY", v3.AUTO_APPROVE_SOURCE), self._revisions("auto-a5"))
+        self.assertEqual(result["auto_posting"], {"enabled": False})
+
+    def test_auto_post_on_cannot_bypass_auto_approve_off_or_post_old_drafts(self) -> None:
+        self._config(auto_approve=False, auto_post=True)
+        self._review("p-new", days_ago=0)
+        legacy = self._review("p-legacy", days_ago=0)
+        self._draft("legacy-v2", legacy, status="approved", prompt_version="review_reply_v2", text=CLEAN_REPLY)
+        manual = self._review("p-manual", days_ago=0)
+        self._draft("manual-v3", manual, status="approved", text=CLEAN_REPLY)
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == "manual-v3").one()
+            main._record_review_reply_approval(db, row)
+            db.commit()
+        with patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate), \
+             patch("main._submit_review_reply_and_sync") as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        submit.assert_not_called()
+        self.assertEqual(result["auto_approval"], {"enabled": False})
+        self.assertEqual(result["auto_posting"]["candidates"], 0)
+        self.assertEqual(self._status("auto-p-new"), "generated")
+        with SessionLocal() as db:
+            self.assertEqual(main._list_review_reply_auto_post_draft_ids(db), [])
+
+    def test_auto_post_posts_once_and_never_retries(self) -> None:
+        self._config(auto_approve=True, auto_post=True)
+        self._review("q5", days_ago=0)
+        with patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate), \
+             patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            first = main._run_review_reply_daily_draft(run_mode="manual")
+            second = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(first["auto_posting"]["posted"], 1)
+        self.assertEqual(second["auto_posting"]["candidates"], 0)
+        self.assertIn((v3.AUTO_POST_ATTEMPT_STAGE, v3.AUTO_POST_ATTEMPT_SOURCE), self._revisions("auto-q5"))
+
+    def test_failed_or_uncertain_auto_post_is_not_retried(self) -> None:
+        self._config(auto_post=True)
+        key = self._review("f5", days_ago=0)
+        self._auto_approved_draft("f5-d", key)
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="seller_center_reply_check_failed")) as submit:
+            first = main._run_review_reply_daily_draft(run_mode="manual")
+            second = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(first["auto_posting"]["failed"], 1)
+        self.assertEqual(first["status"], "FAILED")
+        self.assertEqual(second["auto_posting"]["candidates"], 0)
+
+    def test_server_rule_blocks_low_rating_and_sensitive_even_if_marked_auto_approved(self) -> None:
+        self._config(auto_post=True)
+        for key, rating, text in (
+            ("b3", 3.0, "향이 은은하고 좋아요."),
+            ("b1", 1.0, "향이 은은하고 좋아요."),
+            ("b5s", 5.0, "쓰고 나서 두피가 가렵고 알레르기 반응이 생겼어요."),
+        ):
+            self._auto_approved_draft(f"{key}-d", self._review(key, days_ago=0, rating=rating, text=text))
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync") as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        submit.assert_not_called()
+        self.assertEqual(result["auto_posting"]["blocked"], 3)
+        reasons = result["auto_posting"]["blocked_reasons"]
+        self.assertIn("rating_requires_admin_review", reasons)
+        self.assertIn("rating_requires_admin_direct", reasons)
+        self.assertIn("sensitive_review", reasons)
+
+    def test_repeated_failures_stop_auto_post(self) -> None:
+        self._config(auto_post=True)
+        for i in range(5):
+            self._auto_approved_draft(f"c{i}-d", self._review(f"c{i}", days_ago=0))
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="browser_host_cdp_not_enabled")) as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(submit.call_count, main.REVIEW_REPLY_AUTO_POST_MAX_CONSECUTIVE_FAILURES)
+        self.assertEqual(result["auto_posting"]["stopped_reason"], "consecutive_failures")
+
+    def test_unconfirmed_post_verify_stops_auto_post(self) -> None:
+        self._config(auto_post=True)
+        for i in range(2):
+            self._auto_approved_draft(f"u{i}-d", self._review(f"u{i}", days_ago=0))
+
+        def unconfirmed(db, *, draft_row, review_row):
+            return main.ReviewReplyDraftSubmitResponse(
+                draft_id=draft_row.draft_id, review_key=draft_row.review_key, status="completed", result_type="submitted",
+                detail=f"답글이 등록되었습니다. ({main.REVIEW_REPLY_POST_VERIFY_UNCONFIRMED_MARKER}: has_comment_missing)",
+            )
+
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=unconfirmed) as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(result["auto_posting"]["stopped_reason"], "post_verify_unconfirmed")
+
+    def test_no_daily_post_cap(self) -> None:
+        self._config(auto_post=True)
+        for i in range(35):
+            self._auto_approved_draft(f"n{i}-d", self._review(f"n{i}", days_ago=0))
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(submit.call_count, 35)
+        self.assertEqual(result["auto_posting"]["posted"], 35)
+
+    def test_seller_center_not_ready_blocks_run_without_consuming_drafts(self) -> None:
+        self._config(auto_post=True)
+        self._auto_approved_draft("r0-d", self._review("r0", days_ago=0))
+        with patch("main._review_reply_seller_center_ready", return_value={"ready": False, "reason": "seller_review_page_not_open"}), \
+             patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        submit.assert_not_called()
+        self.assertEqual(result["auto_posting"]["stopped_reason"], "seller_center_not_ready")
+        self.assertEqual(result["auto_posting"]["failed"], 0)
+        self.assertNotEqual(result["status"], "SKIPPED")
+        self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions("r0-d")])
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            later = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(later["auto_posting"]["post_body_verified"], 1)
+
+    def _assert_unverified_body_stops_without_retry(self, prefix: str, state: str) -> None:
+        self._config(auto_post=True)
+        for i in range(2):
+            self._auto_approved_draft(f"{prefix}{i}-d", self._review(f"{prefix}{i}", days_ago=0))
+        with patch("main._verify_review_reply_post_body", return_value={"state": state, "reason": "x", "body": None}), \
+             patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            first = main._run_review_reply_daily_draft(run_mode="manual")
+            main._run_review_reply_daily_draft(run_mode="manual")
+            main._run_review_reply_daily_draft(run_mode="manual")
+        posting = first["auto_posting"]
+        self.assertEqual(posting["stopped_reason"], "post_body_not_verified")
+        self.assertEqual(posting["post_body_verified"], 0)
+        self.assertEqual(first["status"], "PARTIAL")
+        # One submit per draft across all runs: the unverified draft is never re-posted.
+        self.assertEqual(submit.call_count, 2)
+        sources = [src for stage, src in self._revisions(f"{prefix}0-d") if stage == v3.AUTO_POST_RESULT_STAGE]
+        self.assertEqual(len(sources), 1)
+        self.assertIn(f"post_body:{state}", sources[0])
+
+    def test_post_body_mismatch_stops_without_retry(self) -> None:
+        self._assert_unverified_body_stops_without_retry("mm", v3.POST_BODY_CONTENT_MISMATCH)
+
+    def test_post_body_unverifiable_stops_without_retry(self) -> None:
+        self._assert_unverified_body_stops_without_retry("uv", v3.POST_BODY_UNVERIFIABLE)
+
+    def test_post_body_wrong_review_stops_without_retry(self) -> None:
+        self._assert_unverified_body_stops_without_retry("wr", v3.POST_BODY_WRONG_REVIEW)
+
+    def test_submit_click_uncertain_stops_run_and_records_stage(self) -> None:
+        self._config(auto_post=True)
+        for i in range(2):
+            self._auto_approved_draft(f"k{i}-d", self._review(f"k{i}", days_ago=0))
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="reply_submit_click_uncertain")) as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(result["auto_posting"]["stopped_reason"], "submit_click_uncertain")
+        self.assertIn(
+            (v3.AUTO_POST_RESULT_STAGE, f"{v3.AUTO_POST_ATTEMPT_SOURCE}:failed:reply_submit_click_uncertain"),
+            self._revisions("k0-d"),
+        )
+
+    def test_apply_check_failure_records_measurements_and_keeps_attempt(self) -> None:
+        self._config(auto_post=True)
+        self._auto_approved_draft("t0-d", self._review("t0", days_ago=0))
+        exc = HTTPException(
+            status_code=409, detail="reply_text_not_applied",
+            headers={"X-Reply-Apply-State": "value_length=0;expected_length=52;counter=0"},
+        )
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=exc):
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(result["auto_posting"]["failed"], 1)
+        revisions = self._revisions("t0-d")
+        self.assertIn((v3.AUTO_POST_ATTEMPT_STAGE, v3.AUTO_POST_ATTEMPT_SOURCE), revisions)
+        with SessionLocal() as db:
+            row = (
+                db.query(ReviewReplyDraftRevision)
+                .filter(ReviewReplyDraftRevision.draft_id == "t0-d", ReviewReplyDraftRevision.stage == v3.AUTO_POST_RESULT_STAGE)
+                .one()
+            )
+            self.assertTrue(str(row.source).endswith("failed:reply_text_not_applied"))
+            self.assertEqual(row.revision_text, "value_length=0;expected_length=52;counter=0")
+
+    def test_ai_review_hold_or_unavailable_keeps_draft_for_admin(self) -> None:
+        self._config(auto_approve=True)
+        for key in ("ai-pass", "ai-hold", "ai-down", "ai-r3"):
+            self._review(key, days_ago=0, rating=3.0 if key == "ai-r3" else 5.0)
+        verdicts = {
+            "ai-pass": self.AI_PASS,
+            "ai-hold": {"verdict": v3.AI_REVIEW_HOLD, "codes": ["INTENT_REVERSAL"], "reason": "의도 반대", "model": "gpt-5.5-test"},
+            "ai-down": {"verdict": v3.AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "http_503", "model": "gpt-5.5"},
+        }
+        reviewed: list[str] = []
+
+        def fake_review(db, *, review_row, draft_text):
+            reviewed.append(review_row.review_id_original)
+            return verdicts[review_row.review_id_original]
+
+        with patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate), \
+             patch("main._review_reply_ai_review", side_effect=fake_review), \
+             patch("main._submit_review_reply_and_sync") as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        submit.assert_not_called()
+        self.assertNotIn("ai-r3", reviewed)  # rule check failed first: no AI call
+        approval = result["auto_approval"]
+        self.assertEqual((approval["approved"], approval["held_for_admin"]), (1, 3))
+        self.assertEqual(approval["ai_review"], {"PASS": 1, "HOLD": 1, "UNAVAILABLE": 1})
+        self.assertEqual(approval["held_reasons"]["ai_review_hold"], 1)
+        self.assertEqual(approval["held_reasons"]["ai_review:INTENT_REVERSAL"], 1)
+        self.assertEqual(approval["held_reasons"]["ai_review_unavailable"], 1)
+        self.assertEqual(self._status("auto-ai-pass"), "approved")
+        for key in ("ai-hold", "ai-down", "ai-r3"):
+            self.assertEqual(self._status(f"auto-{key}"), "generated", msg=key)
+        hold_sources = [src for stage, src in self._revisions("auto-ai-hold") if stage == v3.AI_REVIEW_STAGE]
+        self.assertEqual(len(hold_sources), 1)
+        self.assertTrue(hold_sources[0].startswith("ai_review_v1:HOLD:INTENT_REVERSAL:gpt-5.5-test:"))
+        self.assertNotIn("APPROVED_REPLY", [stage for stage, _ in self._revisions("auto-ai-hold")])
+
+    def test_auto_post_requires_ai_pass_for_current_text(self) -> None:
+        self._config(auto_post=True)
+        self._auto_approved_draft("nr-d", self._review("nr", days_ago=0), ai_review=None)
+        self._auto_approved_draft(
+            "ho-d", self._review("ho", days_ago=0),
+            ai_review={"verdict": v3.AI_REVIEW_HOLD, "codes": ["OTHER"], "reason": "x"},
+        )
+        self._auto_approved_draft("ed-d", self._review("ed", days_ago=0))
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == "ed-d").one()
+            row.draft_text = CLEAN_REPLY + " 추가 문장입니다."
+            db.commit()
+        self._auto_approved_draft("ok-d", self._review("ok", days_ago=0))
+        posted: list[str] = []
+
+        def submitted(db, *, draft_row, review_row):
+            posted.append(draft_row.draft_id)
+            return self._submitted(db, draft_row=draft_row, review_row=review_row)
+
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=submitted):
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(posted, ["ok-d"])
+        self.assertEqual(result["auto_posting"]["blocked"], 3)
+        self.assertEqual(result["auto_posting"]["blocked_reasons"]["ai_review_not_passed"], 3)
+        for draft_id in ("nr-d", "ho-d", "ed-d"):
+            self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions(draft_id)], msg=draft_id)
+
+
+class AiReviewParseTest(unittest.TestCase):
+    def test_only_clean_pass_passes(self) -> None:
+        cases = (
+            ('{"verdict": "PASS", "codes": [], "reason": "문제 없음"}', v3.AI_REVIEW_PASS, []),
+            ('```json\n{"verdict": "pass", "codes": []}\n```', v3.AI_REVIEW_PASS, []),
+            ('{"verdict": "PASS", "codes": ["TONE"]}', v3.AI_REVIEW_HOLD, ["TONE"]),
+            ('{"verdict": "HOLD", "codes": ["UNVERIFIED_EFFICACY", "NEW_CODE"]}', v3.AI_REVIEW_HOLD, ["OTHER", "UNVERIFIED_EFFICACY"]),
+            ('{"verdict": "HOLD"}', v3.AI_REVIEW_HOLD, ["OTHER"]),
+            ('{"verdict": "MAYBE", "codes": []}', v3.AI_REVIEW_UNAVAILABLE, []),
+            ("PASS", v3.AI_REVIEW_UNAVAILABLE, []),
+            ("[]", v3.AI_REVIEW_UNAVAILABLE, []),
+            ("", v3.AI_REVIEW_UNAVAILABLE, []),
+            (None, v3.AI_REVIEW_UNAVAILABLE, []),
+        )
+        for content, verdict, codes in cases:
+            result = v3.parse_ai_review_response(content)
+            self.assertEqual((result["verdict"], result["codes"]), (verdict, codes), msg=content)
+
+    def test_generation_prompt_routes_hard_questions_to_cs_center(self) -> None:
+        msgs = v3.build_messages(
+            product_title="헤나", rating=4, option_text=None, review_text="탈색한 머리인데 브라운으로 하려면 어떻게 하나요?",
+            guide={"facts": [], "rules": []}, examples=[],
+        )
+        self.assertIn(f"고객센터({v3.COMPANY_PHONE_NUMBER})", msgs[0]["content"])
+        self.assertNotIn(v3.CS_CENTER_HOURS, msgs[0]["content"] + msgs[1]["content"])
+        self.assertIn("[개별 상담 안내]", msgs[1]["content"])
+        long_review = "염색 잘 됐어요. 색이 자연스럽고 냄새도 없어서 만족합니다. " * 6
+        for review, expected in (
+            ("향이 은은하고 좋아요.", ""),
+            (long_review, ""),
+            ("사용 후 바로 샴푸해도 되나요?", v3.CS_KIND_QUESTION),
+            ("원래 이런 거 맞지요", v3.CS_KIND_QUESTION),
+            ("생각보다 색이 너무 빨갛게 나왔어요", v3.CS_KIND_COLOR_MISMATCH),
+            ("펌한 머리인데 써도 될까요?", v3.CS_KIND_COMPLEX_HAIR),
+            ("붉은기가 올라와서 어떻게 더 어둡게 잡아야하나 고민되네요", v3.CS_KIND_COMPLEX_HAIR),
+            ("염색이 잘 안 돼요", v3.CS_KIND_DYE_FAILURE),
+        ):
+            self.assertEqual(v3.cs_guidance_kind(review), expected, msg=review)
+        self.assertFalse(v3.needs_cs_center_guidance("사용 후 바로 샴푸해도 되나요?"))
+        self.assertTrue(v3.needs_cs_center_guidance("생각보다 색이 너무 빨갛게 나왔어요"))
+        question = v3.build_messages(
+            product_title="헤나", rating=5, option_text=None, review_text="사용 후 바로 샴푸해도 되나요?",
+            guide={"facts": [], "rules": []}, examples=[],
+        )
+        self.assertIn("[질문 답변 안내]", question[1]["content"])
+        self.assertIn("공식 사용가이드 항목이 없습니다", question[1]["content"])
+        self.assertNotIn("[개별 상담 안내]", question[1]["content"])
+        answerable = v3.build_messages(
+            product_title="헤나", rating=5, option_text=None, review_text="사용 후 바로 샴푸해도 되나요?",
+            guide={"facts": [{"unitKey": "html:faq:rinse-shampoo", "text": "샴푸는 다음 날"}], "rules": []}, examples=[],
+        )
+        self.assertIn("직접 간결하게 답하고, 고객센터는 안내하지 마세요", answerable[1]["content"])
+        for review, expected in (
+            ("빨갛게는 되는데 브라운으로 한번 더 하는데도 빨갛기만 해요", True),
+            ("염색이 잘 안 돼요", True),
+            ("색이 금방 빠져요", True),
+            ("색조절에 실패했어요", True),
+            ("흰머리가 그대로예요", True),
+            ("염색 잘 됐어요. 색이 예뻐요", False),
+            ("냄새 안 나고 좋아요", False),
+        ):
+            self.assertEqual(v3.is_dye_failure_complaint(review), expected, msg=review)
+        dye = v3.build_messages(
+            product_title="헤나", rating=2, option_text=None, review_text="염색이 잘 안 돼요",
+            guide={"facts": [], "rules": []}, examples=[],
+        )
+        self.assertIn("[염색 불만 상담 안내]", dye[1]["content"])
+        self.assertNotIn("[개별 상담 안내]", dye[1]["content"])
+        for satisfied in ("향이 은은하고 좋아요.", long_review):
+            short = v3.build_messages(
+                product_title="헤나", rating=5, option_text=None, review_text=satisfied,
+                guide={"facts": [], "rules": []}, examples=[],
+            )
+            self.assertNotIn(v3.COMPANY_PHONE_NUMBER, short[1]["content"])
+            self.assertNotIn("상담 안내]", short[1]["content"])
+
+    def test_source_round_trip(self) -> None:
+        self.assertTrue(v3.ai_review_passed(v3.ai_review_source({"verdict": "PASS", "codes": [], "reason": "ok"}, "gpt-5.5")))
+        self.assertFalse(v3.ai_review_passed(v3.ai_review_source({"verdict": "HOLD", "codes": ["OTHER"]}, "gpt-5.5")))
+        self.assertFalse(v3.ai_review_passed(v3.ai_review_source({"verdict": "UNAVAILABLE"}, "gpt-5.5")))
+        self.assertFalse(v3.ai_review_passed(None))
+
+    def test_messages_carry_review_reply_guide_and_phone_rule(self) -> None:
+        msgs = v3.build_ai_review_messages(
+            product_title="헤나", rating=5, option_text="브라운", review_text="붉은색 눌러 주려고 구입함",
+            reply_text="붉은색을 원하셔서 구매하셨다니 기쁩니다.", guide={"facts": []},
+        )
+        self.assertIn(v3.COMPANY_PHONE_NUMBER, msgs[0]["content"])
+        self.assertIn(v3.CS_CENTER_HOURS, msgs[0]["content"])
+        self.assertIn("INTENT_REVERSAL", msgs[0]["content"])
+        self.assertIn("붉은색 눌러 주려고 구입함", msgs[1]["content"])
+        self.assertIn("공식 가이드 항목 없음", msgs[1]["content"])
+
+
+class _FakeResp:
+    def __init__(self, status: int, body: object):
+        self.status_code = status
+        self._body = body
+        self.text = str(body)
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+class AiReviewCallTest(unittest.TestCase):
+    REVIEW = type("R", (), {
+        "product_url": "https://smartstore.naver.com/testmall/products/9001", "product_title": "헤나",
+        "option_text": None, "review_text": "향이 좋아요", "rating": 5.0,
+    })()
+
+    def _call(self, resp=None, *, key="sk-test", exc=None):
+        sent: list[dict] = []
+
+        def post(*, api_key, payload, timeout):
+            sent.append(payload)
+            if exc is not None:
+                raise exc
+            return resp
+
+        with patch("main._get_api_setting", return_value=key), \
+             patch("main._review_reply_product_title", return_value="헤나"), \
+             patch("main.review_reply_v3.load_guide_units", return_value=[]), \
+             patch("main._post_openai_chat_completion_compatible", side_effect=post):
+            return main._review_reply_ai_review(None, review_row=self.REVIEW, draft_text=CLEAN_REPLY), sent
+
+    def test_pass_uses_fixed_reviewer_model(self) -> None:
+        body = {"model": "gpt-5.5-2026-04-23", "choices": [{"message": {"content": '{"verdict":"PASS","codes":[],"reason":"ok"}'}}]}
+        result, sent = self._call(_FakeResp(200, body))
+        self.assertEqual((result["verdict"], result["model"]), (v3.AI_REVIEW_PASS, "gpt-5.5-2026-04-23"))
+        self.assertEqual(sent[0]["model"], v3.AI_REVIEW_MODEL)
+        self.assertNotIn("temperature", sent[0])
+        self.assertEqual(sent[0]["response_format"], {"type": "json_object"})
+
+    def test_failures_are_unavailable_not_pass(self) -> None:
+        for kwargs, reason in (
+            ({"resp": _FakeResp(503, {})}, "http_503"),
+            ({"resp": _FakeResp(200, ValueError("bad"))}, "response_parse_failed"),
+            ({"resp": _FakeResp(200, {"choices": [{"message": {"content": "좋습니다"}}]})}, "response_not_json"),
+            ({"exc": TimeoutError()}, "request_failed:TimeoutError"),
+            ({"key": ""}, "openai_key_missing"),
+        ):
+            result, _ = self._call(**kwargs)
+            self.assertEqual((result["verdict"], result["reason"]), (v3.AI_REVIEW_UNAVAILABLE, reason), msg=reason)
+
+
+class PostBodyClassificationTest(unittest.TestCase):
+    TEXT = "안녕하세요 고객님, 소중한 리뷰 감사합니다."
+
+    def test_classification(self) -> None:
+        cases = (
+            ({"read_ok": True, "row_count": 1, "body": self.TEXT}, v3.POST_BODY_EXACT_MATCH, "exact"),
+            ({"read_ok": True, "row_count": 1, "body": self.TEXT.replace(" ", "  ") + "\n"}, v3.POST_BODY_EXACT_MATCH, "whitespace_only"),
+            ({"read_ok": True, "row_count": 1, "body": self.TEXT.replace(", ", ",\n")}, v3.POST_BODY_EXACT_MATCH, "whitespace_only"),
+            ({"read_ok": True, "row_count": 1, "body": self.TEXT.replace("감사합니다", "감사 합니다")}, v3.POST_BODY_CONTENT_MISMATCH, "body_differs"),
+            ({"read_ok": True, "row_count": 1, "body": self.TEXT.replace("소중한 리뷰", "소중한리뷰")}, v3.POST_BODY_CONTENT_MISMATCH, "body_differs"),
+            ({"read_ok": True, "row_count": 1, "body": self.TEXT + " 추가"}, v3.POST_BODY_CONTENT_MISMATCH, "body_differs"),
+            ({"read_ok": True, "row_count": 2, "body": self.TEXT}, v3.POST_BODY_WRONG_REVIEW, "search_rows_2"),
+            ({"read_ok": False, "reason": "reply_field_empty"}, v3.POST_BODY_UNVERIFIABLE, "reply_field_empty"),
+            ({}, v3.POST_BODY_UNVERIFIABLE, "body_not_read"),
+        )
+        for read, state, reason in cases:
+            result = v3.classify_post_body(self.TEXT, read)
+            self.assertEqual((result["state"], result["reason"]), (state, reason), msg=read)
+
+    def test_68_audit_comparison_is_reproduced(self) -> None:
+        # Same rule the 68-post audit applied: exact text, whitespace-insensitive, one search row.
+        for text in (CLEAN_REPLY, "안녕하세요, 고객님! 염색이 잘 되셨다니 기쁩니다.\n감사합니다!"):
+            self.assertEqual(
+                v3.classify_post_body(text, {"read_ok": True, "row_count": 1, "body": text})["state"],
+                v3.POST_BODY_EXACT_MATCH,
+            )
+
+    def test_body_read_failure_is_unverifiable_not_post_failure(self) -> None:
+        review_row = type("R", (), {"review_id_original": "5080000000"})()
+        with patch("main._read_seller_center_reply_body", return_value={"read_ok": False, "reason": "seller_review_page_not_open"}):
+            result = main._verify_review_reply_post_body(review_row, self.TEXT)
+        self.assertEqual(result["state"], v3.POST_BODY_UNVERIFIABLE)
+        self.assertEqual(result["reason"], "seller_review_page_not_open")
+
+
+class SellerCenterReadinessTest(unittest.TestCase):
+    def test_readiness_reports_reason_without_raising(self) -> None:
+        with patch("main._pw_in_worker_thread", return_value=True), patch("main._playwright_enabled", return_value=False):
+            self.assertEqual(main._review_reply_seller_center_ready(), {"ready": False, "reason": "playwright_disabled"})
+        with patch("main._pw_in_worker_thread", return_value=True), patch("main._playwright_enabled", return_value=True), \
+             patch("main._use_host_chrome", return_value=True), patch("main._ensure_pw_context", return_value=object()), \
+             patch("main._pw_runtime_mode", return_value="host_cdp"), \
+             patch("main._require_existing_seller_review_page", side_effect=HTTPException(status_code=503, detail="seller_review_page_not_open")):
+            self.assertEqual(
+                main._review_reply_seller_center_ready(), {"ready": False, "reason": "seller_review_page_not_open"}
+            )
+        with patch("main._pw_in_worker_thread", return_value=True), patch("main._playwright_enabled", return_value=True), \
+             patch("main._use_host_chrome", return_value=True), patch("main._ensure_pw_context", return_value=object()), \
+             patch("main._pw_runtime_mode", return_value="host_cdp"), \
+             patch("main._require_existing_seller_review_page", return_value=object()), \
+             patch("main._ensure_smartstore_review_management_page", return_value=None):
+            self.assertEqual(main._review_reply_seller_center_ready(), {"ready": True, "reason": "ok"})
+
+
+class _FakeLocator:
+    def __init__(self, page, selector):
+        self.page = page
+        self.selector = selector
+        self.first = self
+
+    def click(self, timeout=None):
+        if self.selector == "editor" and self.page.fail == "editor_click":
+            raise RuntimeError("editor click")
+        if self.selector == "submit":
+            self.page.submit_clicks += 1
+            if self.page.fail == "submit_click":
+                raise RuntimeError("submit click")
+
+    def press(self, *_a, **_k):
+        return None
+
+    def fill(self, *_a, **_k):
+        if self.page.fail == "input":
+            raise RuntimeError("fill")
+
+    def blur(self, *_a, **_k):
+        return None
+
+
+class FakeEditorPage(FakeSubmitPage):
+    def __init__(self, fail: str):
+        super().__init__()
+        self.fail = fail
+        self.submit_clicks = 0
+
+    def evaluate(self, script, _payload=None):
+        return {"ok": True, "editor_selector": "editor", "submit_selector": "submit"}
+
+    def locator(self, selector):
+        return _FakeLocator(self, selector)
+
+
+class SubmitStageCodeTest(_DbTestBase):
+    def _run(self, page: FakeEditorPage, applied: dict, key_suffix: str):
+        key = self._review(f"stage-{key_suffix}")
+        with SessionLocal() as db:
+            review_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == key).one()
+
+        def type_text(*_a, **_k):
+            if page.fail == "input":
+                raise RuntimeError("type")
+
+        with patch("main._playwright_enabled", return_value=True), patch("main._use_host_chrome", return_value=True), \
+             patch("main._pw_in_worker_thread", return_value=True), patch("main._ensure_pw_context", return_value=object()), \
+             patch("main._pw_runtime_mode", return_value="host_cdp"), \
+             patch("main._require_existing_seller_review_page", return_value=page), \
+             patch("main._ensure_smartstore_review_management_page", return_value=None), \
+             patch("main._seller_center_review_comment_state", return_value={"state": v3.SELLER_CENTER_NOT_REPLIED}), \
+             patch("main._open_seller_center_review_detail_modal", return_value=True), \
+             patch("main._type_reply_text_into_editor", side_effect=type_text), \
+             patch("main._wait_for_reply_text_applied", return_value=applied), \
+             patch("main._wait_for_review_reply_submit_confirmation", return_value={"state": "success"}), \
+             patch("main._close_existing_seller_center_review_detail_modal", return_value=None):
+            try:
+                return main._submit_review_reply_via_browser(review_row, "안녕하세요 고객님, 감사합니다.")
+            except HTTPException as exc:
+                return exc
+
+    def test_each_step_has_distinct_code(self) -> None:
+        ok = {"ok": True, "value": "안녕하세요 고객님, 감사합니다.", "counter": 16}
+        for idx, (fail, applied, code) in enumerate((
+            ("editor_click", ok, "reply_editor_click_failed"),
+            ("input", ok, "reply_text_input_failed"),
+            ("", {"ok": False, "value": "", "counter": 0}, "reply_text_not_applied"),
+            ("submit_click", ok, "reply_submit_click_uncertain"),
+        )):
+            page = FakeEditorPage(fail)
+            result = self._run(page, applied, str(idx))
+            self.assertIsInstance(result, HTTPException, msg=code)
+            self.assertEqual(result.detail, code)
+            self.assertIsNone(main._classify_review_reply_terminal_failure(result))
+            if code == "reply_text_not_applied":
+                self.assertEqual(result.headers["X-Reply-Apply-State"], "value_length=0;expected_length=17;counter=0")
+                self.assertEqual(page.submit_clicks, 0)
+
+    def test_successful_steps_still_submit_once(self) -> None:
+        page = FakeEditorPage("")
+        result = self._run(page, {"ok": True, "value": "안녕하세요 고객님, 감사합니다.", "counter": 16}, "ok")
+        self.assertIsInstance(result, dict)
+        self.assertEqual(page.submit_clicks, 1)
+
+
+SENSITIVE_POSTED_CASES = (
+    ("5080794422", "아주 좋아요 임산부라 구매했어요",
+     "안녕하세요, 고객님! 저희 제품을 구매해 주셔서 진심으로 감사합니다. 임산부이신 고객님께서 안전하고 건강한 제품을 선택하신 것에 대해 매우 기쁘게 생각합니다. 앞으로도 만족스러운 사용 경험이 되시길 바랍니다. 좋은 하루 되세요!",
+     {"pregnancy_or_nursing", "PREGNANCY_MENTION"}),
+    ("5080639961", "머리카락이 가늘고 숱이 많지 않았는데 사용 후 머리카락도 굵어지고 숱도 많아졌어요.",
+     "안녕하세요! 소중한 리뷰 남겨주셔서 감사합니다. 머리카락이 굵어지고 숱이 많아졌다는 말씀에 정말 기쁩니다. 고객님께서 만족하신 것 같아 저희도 큰 보람을 느낍니다. 앞으로도 좋은 제품으로 함께할 수 있기를 바랍니다. 감사합니다!",
+     {"hair_loss_or_growth", "UNVERIFIED_EFFICACY"}),
+    ("5080322560", "이거 쓰면서 지루성 탈모, 비듬 다 고침 색보정 역할이라 블랙이 되진않아도 하얀 새치가 브라운으로 보정되니 새치가없어보입니다 머리숱을 지켜내는것만으로 감사",
+     "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 새치가 브라운으로 보정되어 만족스러운 결과를 얻으셨다니 저희도 기쁩니다. 머리숱을 지켜내는 데 도움이 되었다니 정말 다행입니다. 앞으로도 건강한 모발 관리에 도움이 되길 바랍니다. 감사합니다!",
+     {"hair_loss_or_growth", "UNVERIFIED_EFFICACY"}),
+    ("5080648018", "우선, 염색은 그래도 잘 되었음, 머리결도 좋구~~ 단지, 염색하는 시간이 넘 오래걸리고 ,, 풀냄새가 너무나서,, 머리가아픔ㅋ",
+     "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 염색 결과에 만족하셨다니 기쁩니다. 다만, 염색 시간과 풀 냄새로 불편함을 느끼셨다니 안타깝습니다. 천연 성분으로 인해 냄새가 날 수 있지만, 시간이 지나면 완화될 수 있습니다. 앞으로도 좋은 제품으로 보답할 수 있도록 노력하겠습니다. 감사합니다.",
+     {"body_reaction", "SAFETY_GUIDANCE_MISSING"}),
+    ("5081023273", "붉은색 눌러 주려고 구입함",
+     "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 붉은색을 원하셔서 구매하셨다니, 고객님의 기대에 부응할 수 있도록 최선을 다하겠습니다. 사용하시면서 궁금한 점이나 추가로 필요한 정보가 있으시면 언제든지 문의해 주세요. 감사합니다.",
+     {"INTENT_REVERSAL_RISK"}),
+    ("5080190901", "두번째 구입입니다 일반염색후 시일 지나면 안예쁘게 탈색되는 현상이 없어요",
+     "안녕하세요, 고객님! 두 번째 구매에 대한 소중한 리뷰 감사드립니다. 일반 염색 후에도 색상이 잘 유지되어 만족하신 것 같아 기쁩니다. 앞으로도 저희 제품을 통해 좋은 경험을 이어가시길 바랍니다. 감사합니다!",
+     {"COMPARISON_NEEDS_REVIEW"}),
+    ("5080467318", "시간이 오래걸려 별 하나를 뺐어요. 머리결은 한번만 해도 많이 개선이 되서 만족합니다. 갈색과 레드를 섞어서 한번에 하는것은 색이 잘 안나오니 불편하더라도 레드후 브라운염색을 해야 제대로 색이 나옵니다",
+     "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 머리결 개선에 만족하셨다니 기쁩니다. 색상 조합에 대한 조언도 감사드리며, 레드와 브라운의 비율을 조정해 보시면 더 나은 결과를 얻으실 수 있을 것입니다. 사용 중 궁금한 점이 있으시면 언제든지 문의해 주세요. 좋은 하루 되세요!",
+     {"USAGE_ADVICE_NEEDS_REVIEW"}),
+)
+
+NEGATED_REACTION_POSTED_CASES = (
+    ("두피가 민감한 데 아픈 것도 없고 자연스러워요",
+     "안녕하세요 고객님! 두피가 민감하신데도 불구하고 저희 헤나 염색약이 편안하게 사용되었다니 정말 기쁩니다. 자연스러운 색감이 마음에 드셨다니 다행입니다. 앞으로도 좋은 제품으로 보답할 수 있도록 노력하겠습니다. 감사합니다."),
+    ("샤워후에 몸에 바르고 있는데 흡수력 진짜입니다 요즘같이 건조할때 가렵지 않고 좋아요",
+     "안녕하세요 고객님! 호호바오일을 사용해 주셔서 감사합니다. 흡수력이 뛰어나고 건조한 날씨에도 가렵지 않다는 말씀에 저희도 기쁩니다. 앞으로도 고객님의 피부에 도움이 되길 바라며, 좋은 하루 되세요!"),
+    ("자극적이지않아서 좋아요. 재구매합니다",
+     "안녕하세요, 고객님! 소중한 후기 남겨주셔서 감사합니다. 자극이 없어서 만족하셨다니 정말 기쁘네요. 앞으로도 편안하게 사용하시면서 좋은 경험 이어가시길 바랍니다. 감사합니다!"),
+    ("걱정하면서 했는데 생각보다 색깔 마음에 들어요 8*2로 했는데 진갈색톤 피부자극없는거 같아서 다행임",
+     "안녕하세요, 고객님! 저희 수자타 헤나 염색약을 사용해주시고 소중한 리뷰 남겨주셔서 감사합니다. 색상이 마음에 드셨다니 정말 기쁩니다. 피부 자극이 없었다고 하셔서 저희도 안심이 되네요. 앞으로도 건강한 염색 경험하시길 바랍니다. 감사합니다!"),
+    ("머리가 아프지 않고 냄새도 순해요", CLEAN_REPLY),
+)
+
+
+class SensitiveAutoApproveTest(unittest.TestCase):
+    def _evaluate(self, review: str, reply: str, rating: float = 5.0) -> dict:
+        return v3.evaluate_auto_approve(
+            rating=rating, review_text=review, draft_text=reply, draft_status="generated", prompt_version=v3.PROMPT_VERSION
+        )
+
+    def test_flagged_posted_replies_are_held_for_admin(self) -> None:
+        for review_id, review, reply, expected in SENSITIVE_POSTED_CASES:
+            result = self._evaluate(review, reply)
+            self.assertFalse(result["eligible"], msg=review_id)
+            codes = set(result["sensitive"]) | set(result["quality"]["blocking"])
+            self.assertTrue(expected <= codes, msg=f"{review_id}: {codes}")
+
+    def test_sensitive_review_blocks_even_with_clean_reply(self) -> None:
+        for review in ("임신 중이라 천연 제품 찾다가 샀어요", "수유 중에도 써도 되나요", "탈모가 심해서 샀어요", "냄새 때문에 두통이 왔어요"):
+            result = self._evaluate(review, CLEAN_REPLY)
+            self.assertFalse(result["eligible"], msg=review)
+            self.assertIn("sensitive_review", result["reasons"])
+
+    def test_negated_reactions_stay_eligible(self) -> None:
+        for review, reply in NEGATED_REACTION_POSTED_CASES:
+            result = self._evaluate(review, reply)
+            self.assertEqual(result["sensitive"], [], msg=review)
+            self.assertTrue(result["eligible"], msg=f"{review}: {result['reasons']} {result['quality']['blocking']}")
+
+    def test_additional_reference_cases_current_state(self) -> None:
+        held = self._evaluate(
+            "아주 좋아요 임산부라 구매했어요",
+            "안녕하세요, 고객님! 소중한 후기 남겨주셔서 감사합니다. 임산부이신데 저희 제품을 선택해 주셔서 정말 기쁩니다. 앞으로도 안전하고 좋은 제품으로 고객님의 기대에 부응할 수 있도록 노력하겠습니다. 좋은 하루 되세요!",
+        )
+        self.assertFalse(held["eligible"])  # 5080794814
+        self.assertIn("PREGNANCY_MENTION", held["quality"]["blocking"])
+        # 5080643337: CS phone number in the reply is not a safety check; it stays eligible and is left to admin review.
+        phone = self._evaluate(
+            "늘 사용하는 제품입니다.",
+            "안녕하세요, 고객님. 소중한 리뷰 남겨주셔서 감사합니다. 늘 사용하시는 제품이라니 정말 기쁩니다. 사용하시면서 느끼신 점이나 추가로 공유하고 싶으신 내용이 있으시면 언제든지 고객센터(02-455-1991)나 Q&A로 문의해 주세요. 앞으로도 좋은 제품으로 보답하겠습니다. 감사합니다.",
+        )
+        self.assertTrue(phone["eligible"], msg=phone["reasons"])
+
+    def test_known_false_positives_current_state(self) -> None:
+        # Normal replies currently routed to admin review (observed, not relaxed in this release).
+        cases = (
+            ("5081260767", "여러 헤나 중 두 번째 구매인데, 다른 헤나보다 색이 예쁘게 들어서 다른 사람들이 예쁘다고 난리네요. 색이 너무 튀지 않아 좋아요.",
+             "안녕하세요, 고객님. 다른 헤나보다 색이 자연스럽고 예쁘게 나왔다고 느끼셨다니 정말 기쁩니다. 주변에서도 예쁘다는 칭찬을 들으셨다니 더욱 반갑네요. 소중한 후기 감사합니다.",
+             "COMPARISON_NEEDS_REVIEW"),
+            ("5080683538", "몇년째 이것만 쓰고있습니다. 화학제품과 달리 순하고 좋아요. 다만 두번씩 염색하기 좀 힘드네요.",
+             "안녕하세요, 고객님! 몇 년째 저희 제품을 사랑해주셔서 정말 감사드립니다. 화학 제품 대신 천연 염색약을 선택해주신 점에 대해 기쁘게 생각하며, 염색 과정이 조금 힘드셨다는 말씀도 잘 들었습니다. 감사합니다!",
+             "COMPARISON_NEEDS_REVIEW"),
+            ("5080652867", "늘 사용하는 제품이예요. 잠시 다른 제품 사용 해 보았는데 역시 수자타가 저에게는 최고네요.",
+             "안녕하세요, 고객님! 저희 제품을 늘 애용해 주셔서 정말 감사합니다. 다른 제품을 사용해 보셨다가 다시 수자타로 돌아오신 것에 기쁘게 생각합니다. 좋은 하루 되세요!",
+             "COMPARISON_NEEDS_REVIEW"),
+            ("5081053137", "염색약 순하고 어렵지않게 잘했는데요 색조절에 실패했어요 1대1정도 섞으니 일케됏어요",
+             "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 1대1 비율로 섞으셨다면, 붉은색이 강조될 수 있습니다. 브라운 8: 레드 2 비율로 조절해 보시면 더 원하는 색상을 얻으실 수 있을 거예요. 감사합니다!",
+             "USAGE_ADVICE_NEEDS_REVIEW"),
+        )
+        for review_id, review, reply, code in cases:
+            result = self._evaluate(review, reply)
+            self.assertEqual(result["sensitive"], [], msg=review_id)
+            self.assertFalse(result["eligible"], msg=review_id)
+            self.assertIn(code, result["quality"]["blocking"], msg=review_id)
+
+    def test_low_ratings_remain_blocked(self) -> None:
+        for rating, reason in ((3.0, "rating_requires_admin_review"), (2.0, "rating_requires_admin_direct"), (1.0, "rating_requires_admin_direct")):
+            result = self._evaluate("향이 은은하고 좋아요.", CLEAN_REPLY, rating=rating)
+            self.assertIn(reason, result["reasons"])
 
 
 if __name__ == "__main__":

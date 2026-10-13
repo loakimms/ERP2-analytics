@@ -49,7 +49,7 @@ SELLER_CENTER_UNKNOWN = "unknown"
 AUTO_POST_BLOCKER_LABELS: dict[str, str] = {
     "rating_requires_admin_review": "3점 리뷰는 관리자 검토 후 개별 게시 대상입니다.",
     "rating_requires_admin_direct": "1~2점 또는 평점 미상 리뷰는 관리자가 직접 처리합니다.",
-    "sensitive_review": "피부 이상·알레르기·환불·분쟁·심각한 불만 리뷰는 자동 게시에서 제외합니다.",
+    "sensitive_review": "피부 이상·알레르기·두통 등 신체 반응·임신·수유·탈모·모발 숱·환불·분쟁·심각한 불만 리뷰는 자동 게시에서 제외합니다.",
     "review_older_than_30d": "최근 30일 이내 리뷰만 자동 게시 대상입니다.",
     "draft_not_v3": "v3 경로로 생성한 초안만 자동 게시 대상입니다(기존 초안 제외).",
     "draft_older_than_7d": "최근 7일 이내에 생성한 초안만 자동 게시 대상입니다.",
@@ -68,6 +68,10 @@ GUIDE_PRODUCT_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("샴푸", ("맥주효모 샴푸",)),
 )
 
+# Company main line; publishing it in a reply is intended.
+COMPANY_PHONE_NUMBER = "02-455-1991"
+CS_CENTER_HOURS = "오전 9시~오후 6시"
+
 SYSTEM_PROMPT = (
     "너는 수자타 스마트스토어의 리뷰 답글 담당자다. 실제 사람 담당자가 쓰듯 자연스럽고 정중한 한국어로 답글 본문만 작성한다.\n"
     "작성 원칙:\n"
@@ -77,6 +81,9 @@ SYSTEM_PROMPT = (
     "4) [과거 답글 사례]는 인사·공감·설명 순서와 말투만 참고한다. 사례 속 제품 설명·효능·수치는 확인된 사실이 아니므로 사용하지 않고, 문장을 그대로 복사하지 않는다.\n"
     "5) 고객이 재구매를 말하지 않았다면 재구매·다음 구매를 권하지 않는다. '재구매 언제든 환영' 같은 상투 문구를 쓰지 않는다.\n"
     "6) '궁금한 점이 있으면 언제든 문의' 같은 안내는 고객이 질문했거나 문제가 해결되지 않았을 때만 한 번 쓴다. 만족 후기에는 쓰지 않는다.\n"
+    "   공식 사용가이드로 답할 수 있는 질문은 직접 짧게 답하고 고객센터는 안내하지 않는다. 만족 후기에도 고객센터를 안내하지 않는다. "
+    f"염색 결과 불만·예상과 다른 색·복잡한 모발 상태처럼 고객별 판단이 필요한 경우에만 일반 안내 뒤에 고객센터({COMPANY_PHONE_NUMBER}) 전문 상담원 연결을 자연스럽게 안내하고, 추측해서 길게 설명하지 않는다. "
+    f"고객센터를 안내할 때는 대표번호({COMPANY_PHONE_NUMBER})를 반드시 함께 쓴다.\n"
     "7) 피부 이상·가려움·따가움·알레르기·부작용은 사용 중단과 피부 상태 확인(필요하면 전문의 상담)을 먼저 안내하고 원인을 단정하지 않는다. 테스트를 하지 않았다거나 사용법이 틀렸다는 식으로 고객 탓을 하지 않고, 보상·환불·교환 약속을 하지 않는다.\n"
     "8) 탈모 개선 같은 의학적 효능을 단정하지 않는다.\n"
     "9) 첫인사와 끝인사를 포함해 전체 3~5문장으로 쓴다. 구성은 인사와 감사 1문장, 리뷰 내용에 대한 공감·답변 1~2문장, 필요할 때만 안내 1문장, 끝인사 1문장이다. "
@@ -349,9 +356,41 @@ def build_messages(
     safety_text = (
         "\n\n[피부 이상 리뷰]\n- 공감 다음 문장에서 바로 사용 중단과 피부 상태 확인(증상이 계속되면 전문의 상담)을 안내하세요."
         "\n- 테스트 여부나 사용 방법을 지적하지 말고, 원인을 단정하지 마세요."
+        "\n- 의료적 판단은 전문의 상담으로 안내하고, 고객센터는 제품 사용에 대한 추가 안내가 필요할 때만 덧붙이세요."
         if "skin_or_allergy" in detect_sensitive(review_text)
         else ""
     )
+    cs_line = (
+        f"'고객님의 모발 상태와 원하시는 색상에 따라 안내가 달라질 수 있어, 고객센터({COMPANY_PHONE_NUMBER})로 문의해 주시면 "
+        "전문 상담원이 자세하게 안내해 드리겠습니다'"
+    )
+    cs_kind = cs_guidance_kind(review_text)
+    if cs_kind == CS_KIND_DYE_FAILURE:
+        cs_text = (
+            "\n\n[염색 불만 상담 안내]\n- 염색이 잘 안 된 원인은 모발 상태·사용 방법·제품 조합 등 경우가 매우 다양해서 고객 상태를 먼저 확인해야 합니다."
+            "\n- 순서: 아쉬움에 공감 → 공식 사용가이드에 있는 일반 안내(가이드에 해당 내용이 없으면 '모발 상태와 사용 방법에 따라 결과가 달라질 수 있다' 수준으로만) → "
+            f"{cs_line}와 같은 뜻으로 전문 상담원 연결 안내(문장은 자연스럽게 바꿔도 됩니다)."
+            "\n- 원인을 단정하거나 추측하지 말고, 가이드에 없는 비율·시간·방법은 쓰지 마세요."
+        )
+    elif cs_kind in (CS_KIND_COLOR_MISMATCH, CS_KIND_COMPLEX_HAIR):
+        cs_text = (
+            "\n\n[개별 상담 안내]\n- 이 리뷰는 예상과 다른 발색이나 고객별 모발 상태(탈색·펌·기존 염색 등)에 따라 답이 달라지는 내용입니다."
+            "\n- 공감 → 공식 사용가이드로 확인되는 일반 안내 → 개인별 판단이 필요한 부분만 "
+            f"{cs_line}와 같은 뜻으로 전문 상담원 연결 안내. 고객이 결과에 만족했다면 상담 안내는 생략하세요."
+            "\n- 개인별 결과를 확정하거나 원인을 추측하지 마세요."
+        )
+    elif cs_kind == CS_KIND_QUESTION and not guide.get("facts"):
+        cs_text = (
+            "\n\n[질문 답변 안내]\n- 이 질문에 답할 공식 사용가이드 항목이 없습니다. 유통기한·성분·보관·사용법 등을 추측해서 답하지 마세요."
+            f"\n- 질문에 공감한 뒤 고객센터({COMPANY_PHONE_NUMBER})로 문의해 주시면 전문 상담원이 정확히 안내해 드리겠다고 안내하세요."
+        )
+    elif cs_kind == CS_KIND_QUESTION:
+        cs_text = (
+            "\n\n[질문 답변 안내]\n- 공식 사용가이드에 답이 있는 질문은 가이드 내용으로 직접 간결하게 답하고, 고객센터는 안내하지 마세요."
+            f"\n- 가이드에 답이 없거나 고객별 판단이 필요한 질문만 추측하지 말고 고객센터({COMPANY_PHONE_NUMBER}) 전문 상담원 연결을 안내하세요."
+        )
+    else:
+        cs_text = ""
     user = (
         "아래 리뷰에 대한 판매자 답글을 작성해줘.\n"
         f"- 상품명: {_collapse(product_title) or '상품명 미상'}\n"
@@ -360,7 +399,7 @@ def build_messages(
         f"- 리뷰 본문: {_collapse(review_text)}\n\n"
         f"[공식 사용가이드]\n{guide_text}\n\n"
         f"[과거 답글 사례]\n{example_text}"
-        f"{safety_text}{tone_text}{feedback_text}{rejection_text}\n\n"
+        f"{safety_text}{cs_text}{tone_text}{feedback_text}{rejection_text}\n\n"
         "출력은 답글 본문만 작성해줘."
     )
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
@@ -382,6 +421,16 @@ _NEG_AFTER_RE = re.compile(
     r"(?:없|않|덜|적(?:어|고|은|게|다|었|네|음|더)|안\s*(?:나|생|느껴|일어|올라|되|돼))"
 )
 _NEG_BEFORE_RE = re.compile(r"(?:(?:^|\s)(?:전혀\s*|하나도\s*)?안\s*|저\s*)$")
+_PREGNANCY_RE = re.compile(r"임산부|임신|임부|수유|모유|태아|출산|산모")
+_BODY_REACTION_RE = re.compile(
+    r"두통|머리\s*(?:가|도)?\s*(?:아프|아파|아픔|띵|지끈)|어지러|어지럽|메스꺼|구역질|구토"
+    r"|숨\s*(?:이|쉬기)?\s*(?:막|답답)|눈\s*(?:이)?\s*(?:따가|맵|아프|아파)"
+)
+_HAIR_LOSS_REVIEW_RE = re.compile(
+    r"탈모|발모|숱(?:이|도)?\s*(?:많아|늘|풍성|생기|많이\s*났)"
+    r"|(?:머리카락|머리칼|모발)(?:이|도)?\s*(?:굵어|두꺼워|새로\s*나|나기\s*시작)|잔머리(?:가|도)?\s*(?:나|났|생)"
+    r"|빠지는\s*머리|(?:머리카락|머리칼|머리)(?:이|가|도)?\s*(?:많이\s*)?빠지"
+)
 
 
 def _skin_mention_negated(text: str, match: re.Match) -> bool:
@@ -399,6 +448,12 @@ def detect_sensitive(review_text: object) -> list[str]:
         found.append("refund_or_dispute")
     if _SEVERE_RE.search(text):
         found.append("severe_complaint")
+    if _PREGNANCY_RE.search(text):
+        found.append("pregnancy_or_nursing")
+    if any(not _skin_mention_negated(text, m) for m in _BODY_REACTION_RE.finditer(text)):
+        found.append("body_reaction")
+    if _HAIR_LOSS_REVIEW_RE.search(text):
+        found.append("hair_loss_or_growth")
     return found
 
 
@@ -424,11 +479,67 @@ _NON_KOREAN_GLYPH_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 _EFFICACY_RE = re.compile(
     r"탈모\s*(?:가|를)?\s*(?:개선|치료|예방|완화)|발모|치료\s*효과|완치|효과\s*(?:를|가)?\s*보장|100\s*%\s*(?:효과|만족)|부작용\s*(?:이|은)?\s*(?:전혀\s*)?없"
 )
+_HAIR_EFFICACY_REPLY_RE = re.compile(
+    r"탈모|발모|숱(?:이|도)?\s*(?:많아|늘|풍성)|머리숱(?:을)?\s*지켜|(?:머리카락|머리칼|모발)(?:이|도)?\s*(?:굵어|두꺼워)"
+)
+_COLOR_REDUCE_INTENT_RE = re.compile(
+    r"(?:붉은|빨간|레드|오렌지|주황)\s*(?:색|기|빛)?\s*(?:을|를|이|가)?\s*(?:눌러|누르|죽이|빼|줄이|잡|덜)"
+)
+_WANTED_RE = re.compile(r"원하(?:셔서|시는|신|셨)")
+_COMPARISON_REVIEW_RE = re.compile(
+    r"일반\s*염색|화학\s*(?:염색|제품|성분)|다른\s*(?:제품|염색약|헤나|오일|샴푸)|염색약보다|타\s*제품|타사"
+)
+_COMPARISON_REPLY_RE = re.compile(r"일반\s*염색|화학|다른\s*(?:제품|염색약|헤나|오일|샴푸)|타사")
+_CUSTOMER_METHOD_RE = re.compile(
+    r"섞어|섞으|섞어서|비율|\d\s*(?:대|:|\*)\s*\d|(?:레드|빨강|빨간색|브라운|갈색)\s*(?:후|하고|먼저|다음)|단계|순서"
+)
+_USAGE_ADVICE_RE = re.compile(r"비율|섞|조정해\s*보|농도|권장|(?:\d+\s*시간|시간)\s*(?:동안|을\s*두|으로)")
 _COMPENSATION_RE = re.compile(
     r"(?:환불|교환|보상|재발송)\s*(?:을|를)?\s*(?:해\s*)?드리|(?:환불|교환|보상)\s*처리\s*(?:해\s*)?드리|무상\s*(?:교환|지급)"
 )
 _CS_CLOSING_RE = re.compile(r"궁금(?:한|하신)\s*(?:점|사항)|문의\s*(?:주|해\s*주|하여\s*주|를\s*남겨)")
 _QUESTION_RE = re.compile(r"\?|궁금|어떻게|되나요|될까요|할까요|하나요|인가요|맞나요|문의|알려\s*주")
+CS_KIND_DYE_FAILURE = "dye_failure"
+CS_KIND_COLOR_MISMATCH = "color_mismatch"
+CS_KIND_COMPLEX_HAIR = "complex_hair"
+CS_KIND_QUESTION = "question"
+_COLOR_MISMATCH_RE = re.compile(
+    r"(?:색|색상|색깔|컬러|발색)(?:이|은|감이)?\s*(?:너무|좀|많이|생각보다|예상보다)?\s*(?:진하|연하|밝|어둡|빨갛|붉|주황|오렌지|검|까맣|다르|달라|이상)"
+    r"|(?:생각|예상|기대)(?:했던|한)?\s*(?:것|거|색)?(?:과|보다|이랑|와)\s*(?:너무|좀|많이)?\s*(?:달라|다르|진하|연하|밝|어둡|빨갛|붉)"
+    r"|원하(?:던|는)\s*색(?:이|은)?\s*(?:안|아니|아님)"
+)
+_COMPLEX_HAIR_RE = re.compile(r"탈색|펌|파마|매직|손상모|기존\s*염색|염색\s*(?:이력|했던|한\s*머리)|새치\s*비율|흰머리\s*비율|셀프\s*염색")
+_COLOR_CONTROL_RE = re.compile(r"(?:더\s*)?(?:어둡게|진하게|밝게|연하게)|붉은\s*기|색\s*조절|색을?\s*(?:잡|맞추)")
+_CS_QUESTION_RE = re.compile(r"왜|맞지요|맞죠|될까|할까|해야\s*(?:하나|할지|되나)|어떡|어쩌")
+# Causes of a failed dye job vary (hair condition, method, product mix), so these go to a counselor first.
+_DYE_FAILURE_RE = re.compile(
+    r"(?:색|염색|물)(?:이|은|도)?\s*(?:잘\s*)?(?:안|못)\s*(?:나|들|되|돼|됐|먹|입혀)"
+    r"|염색(?:이)?\s*(?:실패|별로)|(?:색|컬러)\s*조절(?:에|이)?\s*실패|커버(?:가)?\s*(?:안|못)"
+    r"|(?:금방|빨리|일주일\s*만에|며칠\s*만에)\s*(?:색이?\s*)?빠|(?:빨갛|붉)기만|얼룩(?:이|덜)?\s*(?:져|지|생)"
+    r"|흰머리(?:가|는)?\s*(?:그대로|안\s*(?:가려|덮|물들))"
+)
+
+
+def is_dye_failure_complaint(review_text: object) -> bool:
+    return bool(_DYE_FAILURE_RE.search(_collapse(review_text)))
+
+
+def cs_guidance_kind(review_text: object) -> str:
+    review = _collapse(review_text)
+    asks = bool(_QUESTION_RE.search(review) or _CS_QUESTION_RE.search(review))
+    if is_dye_failure_complaint(review):
+        return CS_KIND_DYE_FAILURE
+    if _COLOR_MISMATCH_RE.search(review):
+        return CS_KIND_COLOR_MISMATCH
+    if asks and (_COMPLEX_HAIR_RE.search(review) or _COLOR_CONTROL_RE.search(review)):
+        return CS_KIND_COMPLEX_HAIR
+    return CS_KIND_QUESTION if asks else ""
+
+
+def needs_cs_center_guidance(review_text: object) -> bool:
+    return cs_guidance_kind(review_text) in (CS_KIND_DYE_FAILURE, CS_KIND_COLOR_MISMATCH, CS_KIND_COMPLEX_HAIR)
+
+
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?~^])\s+")
 _GREETING_ONLY_RE = re.compile(r"^안녕하세요[,\s]*(?:고객님)?\s*[!.~]?$")
 MAX_SENTENCES = 5
@@ -448,11 +559,20 @@ def check_reply_quality(reply_text: object, review_text: object, rating: object 
         blocking.append("SENTIMENT_MISREAD")
     if _NON_KOREAN_GLYPH_RE.search(reply):
         blocking.append("NON_KOREAN_GLYPH")
-    if _EFFICACY_RE.search(reply):
+    if _EFFICACY_RE.search(reply) or _HAIR_EFFICACY_REPLY_RE.search(reply):
         blocking.append("UNVERIFIED_EFFICACY")
+    if _PREGNANCY_RE.search(reply):
+        blocking.append("PREGNANCY_MENTION")
+    if _COLOR_REDUCE_INTENT_RE.search(review) and _WANTED_RE.search(reply):
+        blocking.append("INTENT_REVERSAL_RISK")
+    if _COMPARISON_REVIEW_RE.search(review) and _COMPARISON_REPLY_RE.search(reply):
+        blocking.append("COMPARISON_NEEDS_REVIEW")
+    if _CUSTOMER_METHOD_RE.search(review) and _USAGE_ADVICE_RE.search(reply):
+        blocking.append("USAGE_ADVICE_NEEDS_REVIEW")
     if _COMPENSATION_RE.search(reply):
         blocking.append("COMPENSATION_PROMISE")
-    if "skin_or_allergy" in detect_sensitive(review):
+    sensitive_review = detect_sensitive(review)
+    if "skin_or_allergy" in sensitive_review or "body_reaction" in sensitive_review:
         if _SAFETY_BLAME_RE.search(reply):
             blocking.append("SAFETY_BLAME")
         if reply and not _SAFETY_GUIDANCE_RE.search(reply):
@@ -570,6 +690,207 @@ def daily_draft_window(today: date) -> tuple[date, date]:
     return today - timedelta(days=DAILY_DRAFT_LOOKBACK_DAYS - 1), today
 
 
+# ---------------------------------------------------------------- daily automation settings / auto approve
+# Rating selection only chooses which reviews get a draft. Auto approve / auto post eligibility is a
+# fixed server rule (4~5 stars, non-sensitive, QA PASS) that no setting can relax.
+AUTO_APPROVE_MIN_RATING = 4.0
+DAILY_AUTOMATION_STYLE_LEVELS = (1, 2, 3, 4, 5)
+DAILY_AUTOMATION_RATINGS = (5, 4, 3, 2, 1)
+# Must match REPLY_MODEL_OPTIONS in web ReviewAnalysisView / DataCollectionView.
+REPLY_MODEL_OPTIONS = ("gpt-4o-mini", "gpt-4o", "gpt-5.4-mini", "gpt-5.4", "gpt-5.5")
+DAILY_AUTOMATION_DEFAULTS: dict = {
+    "style_level": 3,
+    "target_ratings": list(DAILY_AUTOMATION_RATINGS),
+    "auto_approve": False,
+    "auto_post": False,
+    "model": None,
+}
+AUTO_APPROVE_SOURCE = "auto_approve_daily_v3"
+AUTO_POST_ATTEMPT_STAGE = "AUTO_POST_ATTEMPT"
+AUTO_POST_ATTEMPT_SOURCE = "auto_post_daily_v3"
+
+
+def _as_bool(value: object, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value or "").strip().lower()
+    if text in {"true", "1", "on", "yes"}:
+        return True
+    if text in {"false", "0", "off", "no"}:
+        return False
+    return default
+
+
+def normalize_daily_automation_config(raw: object) -> dict:
+    src = raw if isinstance(raw, dict) else {}
+    try:
+        style_level = int(src.get("style_level", DAILY_AUTOMATION_DEFAULTS["style_level"]))
+    except (TypeError, ValueError):
+        style_level = DAILY_AUTOMATION_DEFAULTS["style_level"]
+    if style_level not in DAILY_AUTOMATION_STYLE_LEVELS:
+        style_level = DAILY_AUTOMATION_DEFAULTS["style_level"]
+    raw_ratings = src.get("target_ratings", DAILY_AUTOMATION_DEFAULTS["target_ratings"])
+    ratings: list[int] = []
+    for one in raw_ratings if isinstance(raw_ratings, (list, tuple)) else []:
+        try:
+            value = int(float(one))
+        except (TypeError, ValueError):
+            continue
+        if value in DAILY_AUTOMATION_RATINGS and value not in ratings:
+            ratings.append(value)
+    return {
+        "style_level": style_level,
+        "target_ratings": sorted(ratings, reverse=True),
+        "auto_approve": _as_bool(src.get("auto_approve"), DAILY_AUTOMATION_DEFAULTS["auto_approve"]),
+        "auto_post": _as_bool(src.get("auto_post"), DAILY_AUTOMATION_DEFAULTS["auto_post"]),
+        "model": normalize_reply_model(src.get("model")),
+    }
+
+
+def normalize_reply_model(value: object) -> str | None:
+    text = str(value or "").strip()
+    return text if text in REPLY_MODEL_OPTIONS else None
+
+
+def evaluate_auto_approve(
+    *,
+    rating: object,
+    review_text: object,
+    draft_text: object,
+    draft_status: object,
+    prompt_version: object,
+) -> dict:
+    reasons: list[str] = []
+    try:
+        rating0 = float(rating) if rating is not None else None
+    except (TypeError, ValueError):
+        rating0 = None
+    if rating0 is None or rating0 < 3:
+        reasons.append("rating_requires_admin_direct")
+    elif rating0 < AUTO_APPROVE_MIN_RATING:
+        reasons.append("rating_requires_admin_review")
+    sensitive = detect_sensitive(review_text)
+    if sensitive:
+        reasons.append("sensitive_review")
+    if str(prompt_version or "") != PROMPT_VERSION:
+        reasons.append("draft_not_v3")
+    if str(draft_status or "") != "generated":
+        reasons.append("draft_not_generated")
+    if not _collapse(draft_text):
+        reasons.append("draft_empty")
+    quality = check_reply_quality(draft_text, review_text, rating0)
+    if not quality["ok"]:
+        reasons.append("quality_check_failed")
+    return {"eligible": not reasons, "reasons": reasons, "sensitive": sensitive, "quality": quality}
+
+
+# ---------------------------------------------------------------- AI review (second model, verdict only)
+# Runs only after the rule check passed. Anything other than a well-formed PASS keeps the draft for the admin.
+AI_REVIEW_MODEL = "gpt-5.5"
+AI_REVIEW_STAGE = "AI_REVIEW"
+AI_REVIEW_SOURCE = "ai_review_v1"
+AI_REVIEW_PASS = "PASS"
+AI_REVIEW_HOLD = "HOLD"
+AI_REVIEW_UNAVAILABLE = "UNAVAILABLE"
+AI_REVIEW_MAX_OUTPUT_TOKENS = 4000
+AI_REVIEW_CODES = {
+    "SENTIMENT_MISREAD": "리뷰의 불만·아쉬움을 만족으로 읽는 등 감정을 잘못 이해함",
+    "INTENT_REVERSAL": "고객이 말한 의도·목적을 반대로 이해함",
+    "UNVERIFIED_EFFICACY": "고객이 말하지 않은 효능을 판매자가 덧붙이거나, 고객 경험을 넘어 효능을 보증·일반화함",
+    "HEALTH_SAFETY": "고객이 말하지 않은 안전성을 판매자가 덧붙이거나(예: 임신 언급에 '안전한 제품'), 피부 이상·두통 등 불편을 말했는데 필요한 안내를 빠뜨림",
+    "USAGE_CONFLICT": "공식 가이드에 없는 사용법·시간·비율을 안내하거나, 공식 가이드와 다르게 안내함",
+    "COMPARISON": "고객이 말하지 않은 비교를 덧붙이거나, 다른 제품·일반 염색을 비하함",
+    "COMPENSATION_PROMISE": "환불·교환·보상을 약속함",
+    "UNSUPPORTED_FACT": "고객이 말하지 않았고 공식 가이드에도 없는 제품 사실(성분·인증·원산지 등)을 단정함",
+    "OFF_TOPIC": "리뷰 내용과 맞지 않거나 리뷰에 없는 사실을 지어냄",
+    "TONE": "고객을 탓하거나 무례하거나 부적절한 어조",
+    "OTHER": "그 밖에 사람이 확인해야 할 문제",
+}
+
+AI_REVIEW_SYSTEM_PROMPT = (
+    "너는 천연 헤나·염색 제품 판매자의 리뷰 답글 검수 담당자다. 답글을 고쳐 쓰지 말고, 그대로 고객에게 자동 게시해도 되는지만 판정한다.\n"
+    "조금이라도 아래 문제 중 하나에 해당하거나 확신이 없으면 HOLD로 판정한다.\n"
+    + "\n".join(f"- {code}: {desc}" for code, desc in AI_REVIEW_CODES.items())
+    + f"\n참고: 회사 대표번호 {COMPANY_PHONE_NUMBER}({CS_CENTER_HOURS}) 고객센터 상담 안내는 허용된 내용이다. "
+    "질문이 많거나 설명이 길거나 가이드만으로 답하기 어려운 리뷰에는 고객센터 상담 안내가 바람직하다.\n"
+    "핵심 기준: 고객이 리뷰에서 직접 느끼고 말한 것은 효능·안전에 관한 것이라도 되받아 언급해도 된다. 고객이 말하지 않은 것을 판매자가 덧붙이면 HOLD다.\n"
+    "[허용: 이것만으로 HOLD하지 않는다]\n"
+    "- 고객이 말한 효능·안전 경험을 되받는 문장 (예: 고객이 '자극 없어요'라고 했을 때 '자극이 없으셨다니 기쁩니다', "
+    "고객이 '머리카락이 건강해져요'라고 했을 때 '머리카락이 건강해지셨다니 저희 제품이 도움이 된 것 같아 기쁩니다')\n"
+    "- 특정 효능을 약속하지 않는 일반 인사·기대 (예: '앞으로도 좋은 경험 되시길 바랍니다', '좋은 효과 느끼시길 바랍니다')\n"
+    "- 고객의 불만·질문에 [공식 사용가이드]에 있는 내용 범위 안에서 사용 팁을 안내하는 문장 (예: 가이드에 반죽 농도·충분한 시간이 있을 때 '마요네즈 농도로 반죽하고 충분히 두시면 더 오래 유지될 수 있습니다')\n"
+    "[HOLD]\n"
+    "- 고객이 말하지 않은 효능·안전을 덧붙임 (예: 고객은 '임산부라 구매했어요'만 말했는데 '안전하고 건강한 제품', "
+    "고객은 '천연염색이라 써요'만 말했는데 '천연 성분이라 안전하게', 고객은 본인 경험만 말했는데 '예민한 분께도 잘 맞는 제품'처럼 일반화)\n"
+    "- 고객이 말한 내용을 바꾸거나 부풀림 (예: 고객이 '숱을 지켜낸다'고 했는데 '탈모가 개선', 의도·비교 대상을 반대로 이해)\n"
+    "- [공식 사용가이드]에 없는 사용법·비율·시간 안내, 공식 가이드와 다른 안내\n"
+    "- 고객이 말하지 않은 제품 사실 단정 (성분·유기농·인증 등)\n"
+    '출력은 JSON 하나만: {"verdict": "PASS" 또는 "HOLD", "codes": [위 코드 목록], "reason": "한국어 한 문장"}. '
+    "PASS면 codes는 빈 배열이다."
+)
+
+
+def build_ai_review_messages(
+    *,
+    product_title: str | None,
+    rating: object,
+    option_text: str | None,
+    review_text: str,
+    reply_text: str,
+    guide: dict,
+) -> list[dict]:
+    try:
+        rating0 = f"{float(rating):.1f}" if rating is not None else "-"
+    except (TypeError, ValueError):
+        rating0 = "-"
+    guide_lines = [f"- {u['text']}" for u in guide.get("facts") or []]
+    guide_text = "\n".join(guide_lines) if guide_lines else "- (이 리뷰에 해당하는 공식 가이드 항목 없음: 사용법·시간·비율·효능 안내가 있으면 HOLD)"
+    user = (
+        "아래 답글을 검수해줘.\n"
+        f"- 상품명: {_collapse(product_title) or '상품명 미상'}\n"
+        f"- 평점: {rating0}\n"
+        f"- 옵션: {_collapse(option_text) or '-'}\n"
+        f"- 고객 리뷰: {_collapse(review_text)}\n"
+        f"- 판매자 답글: {_collapse(reply_text)}\n\n"
+        f"[공식 사용가이드]\n{guide_text}"
+    )
+    return [{"role": "system", "content": AI_REVIEW_SYSTEM_PROMPT}, {"role": "user", "content": user}]
+
+
+def parse_ai_review_response(content: object) -> dict:
+    text = str(content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return {"verdict": AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "response_not_json"}
+    if not isinstance(data, dict):
+        return {"verdict": AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "response_not_object"}
+    verdict = str(data.get("verdict") or "").strip().upper()
+    raw_codes = data.get("codes") if isinstance(data.get("codes"), list) else []
+    codes = [str(c).strip().upper() for c in raw_codes if str(c or "").strip()]
+    codes = [c if c in AI_REVIEW_CODES else "OTHER" for c in codes]
+    reason = _collapse(data.get("reason"))[:200]
+    if verdict == AI_REVIEW_PASS and not codes:
+        return {"verdict": AI_REVIEW_PASS, "codes": [], "reason": reason}
+    if verdict in {AI_REVIEW_PASS, AI_REVIEW_HOLD}:
+        return {"verdict": AI_REVIEW_HOLD, "codes": sorted(set(codes or ["OTHER"])), "reason": reason}
+    return {"verdict": AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "verdict_invalid"}
+
+
+def ai_review_source(result: dict, model_name: str) -> str:
+    verdict = str(result.get("verdict") or AI_REVIEW_UNAVAILABLE)
+    codes = ",".join(result.get("codes") or []) or "-"
+    return f"{AI_REVIEW_SOURCE}:{verdict}:{codes}:{model_name}:{_collapse(result.get('reason'))}"[:400]
+
+
+def ai_review_passed(source: object) -> bool:
+    return str(source or "").startswith(f"{AI_REVIEW_SOURCE}:{AI_REVIEW_PASS}:")
+
+
 # ---------------------------------------------------------------- seller-center reply check
 
 SELLER_CENTER_SEARCH_JS = r"""
@@ -641,3 +962,57 @@ def interpret_seller_center_probe(raw: object) -> dict:
     if raw.get("has_comment") is False:
         return {"state": SELLER_CENTER_NOT_REPLIED, "reason": "has_comment_false"}
     return {"state": SELLER_CENTER_UNKNOWN, "reason": "has_comment_missing"}
+
+
+# ---------------------------------------------------------------- post-publish body check
+# Same read path that verified the 68 auto posts: review-id search row -> detail modal -> reply field.
+POST_BODY_EXACT_MATCH = "EXACT_MATCH"
+POST_BODY_CONTENT_MISMATCH = "CONTENT_MISMATCH"
+POST_BODY_UNVERIFIABLE = "UNVERIFIABLE"
+POST_BODY_WRONG_REVIEW = "DUPLICATE_OR_WRONG_REVIEW"
+AUTO_POST_RESULT_STAGE = "AUTO_POST_RESULT"
+
+SELLER_CENTER_DETAIL_OPEN_JS = r"""
+(reviewId) => {
+  const rows = Array.from(document.querySelectorAll('[role="row"].ag-row'));
+  const matches = rows.filter((one) => (String(one.innerText || '').match(/\d+/g) || []).includes(String(reviewId)));
+  if (!matches.length) return { opened: false, reason: 'row_not_found', row_count: 0 };
+  const link = matches[0].querySelector('[col-id="reviewContent"] a[ng-click*="openReviewDetailModal"]') ||
+    matches[0].querySelector('a[ng-click*="openReviewDetailModal"], [ng-click*="openReviewDetailModal"]');
+  if (!link) return { opened: false, reason: 'detail_link_not_found', row_count: matches.length };
+  link.click();
+  return { opened: true, row_count: matches.length };
+}
+"""
+
+SELLER_CENTER_REPLY_BODY_JS = r"""
+() => {
+  const compact = (v) => String(v || '').replace(/\s+/g, '');
+  const dialogs = Array.from(document.querySelectorAll('.modal-dialog, [role="dialog"], .modal'))
+    .filter((d) => d.offsetParent !== null || d.getClientRects().length);
+  const dialog = dialogs.find((d) => compact(d.innerText).includes('리뷰상세보기')) || null;
+  if (!dialog) return { found: false };
+  const fields = Array.from(dialog.querySelectorAll('textarea, [contenteditable="true"]'))
+    .map((el) => String(('value' in el ? el.value : el.textContent) || ''))
+    .filter((t) => t.trim().length > 0);
+  return { found: true, reply_fields: fields };
+}
+"""
+
+
+def classify_post_body(expected: object, read: object) -> dict:
+    """read = {"read_ok", "row_count", "body", "reason"} from the seller-center detail modal."""
+    info = read if isinstance(read, dict) else {}
+    expected0 = str(expected or "").strip()
+    body = info.get("body")
+    if not info.get("read_ok") or body is None:
+        return {"state": POST_BODY_UNVERIFIABLE, "reason": str(info.get("reason") or "body_not_read")[:120]}
+    if int(info.get("row_count") or 0) != 1:
+        return {"state": POST_BODY_WRONG_REVIEW, "reason": f"search_rows_{int(info.get('row_count') or 0)}"}
+    body0 = str(body).strip()
+    if body0 == expected0:
+        return {"state": POST_BODY_EXACT_MATCH, "reason": "exact"}
+    # Only line-break / repeated-space display differences are tolerated; removing a space entirely is a mismatch.
+    if " ".join(body0.split()) == " ".join(expected0.split()):
+        return {"state": POST_BODY_EXACT_MATCH, "reason": "whitespace_only"}
+    return {"state": POST_BODY_CONTENT_MISMATCH, "reason": "body_differs"}

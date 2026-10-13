@@ -306,6 +306,8 @@ const REPLY_MODEL_OPTIONS = [
 	{ value: 'gpt-5.4', label: 'gpt-5.4', note: '더 정교한 문맥 반영이 필요할 때 사용' },
 	{ value: 'gpt-5.5', label: 'gpt-5.5', note: '현재 계정에서 조회된 고성능 GPT 모델' },
 ];
+// The reply model is one shared setting stored in the daily auto-draft task config.
+const REPLY_MODEL_SETTING_TASK_ID = 'review_reply_daily_draft';
 
 const STYLE_CONTROL_IDS = [
 	'greeting_density',
@@ -447,6 +449,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 	const [trackedError, setTrackedError] = useState<string | null>(null);
 	const [selectedProductUrl, setSelectedProductUrl] = useState<string>(initialQuery.productUrl);
 	const [selectedModel, setSelectedModel] = useState<string>('gpt-4o-mini');
+	const [replyModelSaveError, setReplyModelSaveError] = useState<string | null>(null);
 	const [styleLevel, setStyleLevel] = useState<number>(3);
 	const [customControls, setCustomControls] = useState<Record<string, number>>({
 		greeting_density: 3,
@@ -555,6 +558,45 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			alive = false;
 		};
 	}, [auth, auth?.user?.uid]);
+
+	useEffect(() => {
+		let alive = true;
+		(async () => {
+			try {
+				const res = await axios.get(`${apiBaseUrl}/collection/tasks`, {
+					params: { include_pending: false, include_coverage: false },
+					timeout: 30000,
+				});
+				const tasks = Array.isArray(res.data?.tasks) ? res.data.tasks : [];
+				const savedModel = String(
+					tasks.find((task: any) => task?.task_id === REPLY_MODEL_SETTING_TASK_ID)?.automation_config?.effective_model || '',
+				).trim();
+				if (alive && REPLY_MODEL_OPTIONS.some((item) => item.value === savedModel)) setSelectedModel(savedModel);
+			} catch {
+				// Keep the local default when the shared setting cannot be read.
+			}
+		})();
+		return () => {
+			alive = false;
+		};
+	}, [apiBaseUrl]);
+
+	const changeReplyModel = useCallback(
+		async (model: string) => {
+			setSelectedModel(model);
+			try {
+				await axios.put(
+					`${apiBaseUrl}/collection/tasks/${REPLY_MODEL_SETTING_TASK_ID}/schedule`,
+					{ config: { model } },
+					{ timeout: 30000 },
+				);
+				setReplyModelSaveError(null);
+			} catch (e: any) {
+				setReplyModelSaveError(`모델 설정 저장 실패: ${String(e?.response?.data?.detail || e?.message || e)}`);
+			}
+		},
+		[apiBaseUrl],
+	);
 
 	const loadTrackedProducts = useCallback(async () => {
 		setTrackedLoading(true);
@@ -1908,13 +1950,14 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 							</div>
 							<label className="review-form-field">
 								<span>답글 생성 모델</span>
-								<select aria-label="답글 생성 모델" className="review-input" value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)}>
+								<select aria-label="답글 생성 모델" className="review-input" value={selectedModel} onChange={(e) => void changeReplyModel(e.target.value)}>
 									{REPLY_MODEL_OPTIONS.map((item) => (
 										<option key={item.value} value={item.value}>{item.label}</option>
 									))}
 								</select>
 							</label>
-							<div className="card-caption">{`권장 모델: ${selectedModel} · ${REPLY_MODEL_OPTIONS.find((item) => item.value === selectedModel)?.note || '선택한 모델 규격에 맞춰 토큰 파라미터를 자동 조정합니다.'}`}</div>
+							<div className="card-caption">{`권장 모델: ${selectedModel} · ${REPLY_MODEL_OPTIONS.find((item) => item.value === selectedModel)?.note || '선택한 모델 규격에 맞춰 토큰 파라미터를 자동 조정합니다.'} · 선택한 모델은 저장되어 자동 초안에도 같이 쓰입니다.`}</div>
+							{replyModelSaveError ? <div className="card-caption" style={{ color: '#b91c1c' }}>{replyModelSaveError}</div> : null}
 							{selectedTrackedProduct ? (
 								<div className="review-analysis-bullets" style={{ marginTop: 10 }}>
 									<div>

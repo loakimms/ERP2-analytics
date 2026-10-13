@@ -70,6 +70,7 @@ from db import (
     NaverReviewRaw,
     NaverReviewReplyRaw,
     ReviewReplyDraft,
+    ReviewReplyDraftRevision,
     ReviewReplyFeedbackKnowledge,
     ReviewReplyBodyAudit,
     NaverSmartstorePurchaseKeywordDaily,
@@ -316,10 +317,14 @@ from review_reply_knowledge_api import load_corpus as _load_review_reply_knowled
 from review_reply_knowledge_api import register_review_reply_knowledge_routes
 import review_reply_generation_v3 as review_reply_v3
 from review_reply_lineage import (
+    record_ai_review as _record_review_reply_ai_review,
     record_approval as _record_review_reply_approval,
+    record_auto_post_attempt as _record_review_reply_auto_post_attempt,
+    record_auto_post_result as _record_review_reply_auto_post_result,
     record_human_edit as _record_review_reply_human_edit,
     record_original_ai_draft as _record_review_reply_original_ai_draft,
     record_publication as _record_review_reply_publication,
+    text_fingerprint as _review_reply_text_fingerprint,
 )
 
 # ----------------------------
@@ -7572,35 +7577,53 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
             try:
                 editor = page.locator(editor_selector).first  # type: ignore[attr-defined]
                 editor.click(timeout=3000)
+            except Exception:
+                raise HTTPException(status_code=409, detail="reply_editor_click_failed")
+            try:
+                editor.press("Control+A", timeout=1000)
+                editor.press("Backspace", timeout=1000)
+            except Exception:
                 try:
-                    editor.press("Control+A", timeout=1000)
-                    editor.press("Backspace", timeout=1000)
+                    editor.fill("", timeout=3000)
                 except Exception:
-                    try:
-                        editor.fill("", timeout=3000)
-                    except Exception:
-                        pass
+                    pass
+            try:
                 try:
                     _type_reply_text_into_editor(editor, page, draft_text0)
                 except Exception:
                     editor.fill(draft_text0, timeout=5000)
+            except Exception:
+                raise HTTPException(status_code=409, detail="reply_text_input_failed")
+            try:
                 applied = _wait_for_reply_text_applied(
                     page,
                     selector=editor_selector,
                     expected=draft_text0,
                 )
-                if not isinstance(applied, dict) or not bool(applied.get("ok")):
-                    raise HTTPException(status_code=409, detail="reply_text_not_applied")
-                try:
-                    editor.blur(timeout=1000)
-                except Exception:
-                    pass
+            except Exception:
+                applied = None
+            if not isinstance(applied, dict) or not bool(applied.get("ok")):
+                snapshot = applied if isinstance(applied, dict) else {}
+                raise HTTPException(
+                    status_code=409,
+                    detail="reply_text_not_applied",
+                    headers={
+                        "X-Reply-Apply-State": (
+                            f"value_length={len(str(snapshot.get('value') or ''))};"
+                            f"expected_length={len(draft_text0)};counter={int(snapshot.get('counter') or 0)}"
+                        )
+                    },
+                )
+            try:
+                editor.blur(timeout=1000)
+            except Exception:
+                pass
+            try:
                 submit = page.locator(submit_selector).first  # type: ignore[attr-defined]
                 submit.click(timeout=5000)
-            except HTTPException:
-                raise
             except Exception:
-                raise HTTPException(status_code=409, detail="reply_text_not_applied")
+                # The click may have reached the page; callers must not retry without a seller-center recheck.
+                raise HTTPException(status_code=409, detail="reply_submit_click_uncertain")
         confirm = _wait_for_review_reply_submit_confirmation(
             page,
             timeout_ms=REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS,
@@ -14889,7 +14912,7 @@ COLLECTION_TASK_REGISTRY: dict[str, dict] = {
         "default_schedule_time": "06:40",
         "default_schedule_enabled": False,
         "freshness_days": 1,
-        "description": "최근 3일 리뷰 중 답글이 없는 리뷰에 공식 가이드와 사람 답글 사례로 v3 초안만 생성합니다. 게시는 하지 않으며 전체 수집(run-all)에서는 실행하지 않습니다.",
+        "description": "리뷰 수집이 성공하면 최근 3일 미답글 리뷰 중 선택한 평점에 설정한 스타일로 v3 초안을 생성합니다. 자동 승인·자동 게시는 각각 켠 경우에만, 4~5점·비민감·품질 PASS 답글에 한해 실행됩니다(1~3점·민감 리뷰는 항상 관리자 검토). 전체 수집(run-all)에서는 실행하지 않습니다.",
         "runnable": True,
     },
     "product_index_daily": {
@@ -15274,6 +15297,11 @@ def _collection_serialize_task(db: Session, task_id: str, include_pending: bool 
         "latest_job": latest_job,
         "latest_success_job": latest_success_job,
         "pending_collection": _collection_pending_summary(db, task_id) if include_pending else None,
+        "automation_config": (
+            _review_reply_automation_config_view(_collection_json_loads(cfg.config_json))
+            if task_id == "review_reply_daily_draft"
+            else None
+        ),
     }
 
 
@@ -15613,6 +15641,8 @@ def _collection_finish_job(db: Session, job: CollectionJobRun, *, status: str, r
     db.add(job)
     db.commit()
     db.refresh(job)
+    if job.task_id == "reviews_collect" and status0 == "SUCCESS":
+        _trigger_review_reply_daily_draft_after_collect(db, collect_job_id=str(job.job_id or ""))
     return job
 
 
@@ -17491,7 +17521,14 @@ def _review_reply_sync_window_days(config: object) -> int:
     return max(0, min(days, REVIEW_REPLY_SYNC_WINDOW_MAX_DAYS))
 
 
-def _list_review_reply_daily_draft_targets(db: Session, *, date_from: date, date_to: date) -> tuple[list[NaverReviewRaw], int]:
+def _list_review_reply_daily_draft_targets(
+    db: Session,
+    *,
+    date_from: date,
+    date_to: date,
+    target_ratings: list[int] | None = None,
+) -> tuple[list[NaverReviewRaw], int]:
+    rating_set = set(review_reply_v3.DAILY_AUTOMATION_RATINGS if target_ratings is None else target_ratings)
     rows = (
         db.query(NaverReviewRaw)
         .outerjoin(NaverReviewReplyRaw, NaverReviewReplyRaw.review_key == NaverReviewRaw.review_key)
@@ -17515,6 +17552,12 @@ def _list_review_reply_daily_draft_targets(db: Session, *, date_from: date, date
     targets: list[NaverReviewRaw] = []
     skipped_existing = 0
     for row in rows:
+        try:
+            rating0 = int(round(float(row.rating))) if row.rating is not None else None
+        except (TypeError, ValueError):
+            rating0 = None
+        if rating0 not in rating_set:
+            continue
         latest = _get_latest_review_reply_draft(db, review_key=str(row.review_key or ""))
         if latest is not None and (
             getattr(latest, "published_at", None)
@@ -17524,6 +17567,470 @@ def _list_review_reply_daily_draft_targets(db: Session, *, date_from: date, date
             continue
         targets.append(row)
     return targets, skipped_existing
+
+
+REVIEW_REPLY_DAILY_AUTOMATION_LOCK = threading.Lock()
+# Only these run modes require today's successful reviews_collect; manual runs only wait for an active collect.
+REVIEW_REPLY_DAILY_AUTOMATION_COLLECT_GATED_MODES = {"schedule", "after_collect"}
+REVIEW_REPLY_AUTO_POST_INTERVAL_SEC = 3.0
+REVIEW_REPLY_AUTO_POST_MAX_CONSECUTIVE_FAILURES = 3
+REVIEW_REPLY_POST_VERIFY_UNCONFIRMED_MARKER = "판매자센터 재조회에서 답글을 확인하지 못함"
+
+
+def _review_reply_automation_config_view(raw: object) -> dict:
+    config = review_reply_v3.normalize_daily_automation_config(raw)
+    return {
+        **config,
+        "effective_model": config["model"] or OPENAI_DEFAULT_MODEL,
+        "model_options": list(review_reply_v3.REPLY_MODEL_OPTIONS),
+    }
+
+
+def _review_reply_daily_automation_config(db: Session) -> dict:
+    cfg = _collection_task_config(db, "review_reply_daily_draft")
+    return review_reply_v3.normalize_daily_automation_config(_collection_json_loads(cfg.config_json))
+
+
+def _review_reply_daily_collect_gate(db: Session, *, run_mode: str) -> dict:
+    active = _collection_find_active_job(db, "reviews_collect")
+    if active is not None:
+        return {"ok": False, "reason": "reviews_collect_in_progress", "collect_job_id": str(active.job_id or "")}
+    if str(run_mode or "") not in REVIEW_REPLY_DAILY_AUTOMATION_COLLECT_GATED_MODES:
+        return {"ok": True, "collect_job_id": None}
+    today_start_utc = datetime.combine(_today_kst(), datetime.min.time()) - timedelta(hours=9)
+    latest = (
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.task_id == "reviews_collect")
+        .filter(CollectionJobRun.started_at >= today_start_utc)
+        .order_by(CollectionJobRun.started_at.desc())
+        .first()
+    )
+    if latest is None or str(latest.status or "").upper() != "SUCCESS":
+        return {
+            "ok": False,
+            "reason": "reviews_collect_not_successful_today",
+            "collect_status": str(getattr(latest, "status", "") or "") or None,
+        }
+    collect_job_id = str(latest.job_id or "")
+    already = (
+        db.query(CollectionJobRun.job_id)
+        .filter(CollectionJobRun.task_id == "review_reply_daily_draft")
+        .filter(CollectionJobRun.detail_json.like("%processed_collect_job_id%"))
+        .filter(CollectionJobRun.detail_json.like(f"%{collect_job_id}%"))
+        .first()
+    )
+    if already is not None:
+        return {"ok": False, "reason": "already_processed_latest_collect", "collect_job_id": collect_job_id}
+    return {"ok": True, "collect_job_id": collect_job_id}
+
+
+def _trigger_review_reply_daily_draft_after_collect(db: Session, *, collect_job_id: str) -> None:
+    try:
+        cfg = _collection_task_config(db, "review_reply_daily_draft")
+        if not cfg.enabled or not cfg.schedule_enabled:
+            return
+    except Exception as exc:
+        print(f"[review-reply-daily] after-collect trigger check failed: {type(exc).__name__}")
+        return
+
+    def _run() -> None:
+        try:
+            _collection_run_task("review_reply_daily_draft", CollectionRunPayload(mode="after_collect"), run_mode="after_collect")
+        except Exception as exc:
+            print(f"[review-reply-daily] after-collect run failed (collect_job_id={collect_job_id}): {exc}")
+
+    threading.Thread(target=_run, name="review-reply-daily-after-collect", daemon=True).start()
+
+
+def _review_reply_product_title(db: Session, review_row: NaverReviewRaw) -> str:
+    meta_filters = _smartstore_product_url_filters(TrackedProductMeta, product_url=review_row.product_url)
+    if meta_filters:
+        meta_row = (
+            db.query(TrackedProductMeta)
+            .filter(or_(*meta_filters))
+            .order_by(TrackedProductMeta.updated_at.desc(), TrackedProductMeta.id.desc())
+            .limit(1)
+            .one_or_none()
+        )
+        if meta_row is not None and str(getattr(meta_row, "title", "") or "").strip():
+            return str(meta_row.title).strip()
+    return str(getattr(review_row, "product_title", "") or "").strip()
+
+
+def _review_reply_ai_review(db: Session, *, review_row: NaverReviewRaw, draft_text: str) -> dict:
+    model_name = review_reply_v3.AI_REVIEW_MODEL
+
+    def _unavailable(reason: str) -> dict:
+        return {"verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE, "codes": [], "reason": reason[:120], "model": model_name}
+
+    key = _get_api_setting("OPENAI_API_KEY")
+    if not key:
+        return _unavailable("openai_key_missing")
+    try:
+        product_title = _review_reply_product_title(db, review_row)
+        guide = review_reply_v3.select_guide(
+            review_reply_v3.load_guide_units(),
+            product_title=product_title,
+            option_text=review_row.option_text,
+            review_text=review_row.review_text,
+        )
+        payload = _build_openai_chat_payload(
+            model_name=model_name,
+            messages=review_reply_v3.build_ai_review_messages(
+                product_title=product_title,
+                rating=review_row.rating,
+                option_text=review_row.option_text,
+                review_text=str(review_row.review_text or ""),
+                reply_text=draft_text,
+                guide=guide,
+            ),
+            max_output_tokens=review_reply_v3.AI_REVIEW_MAX_OUTPUT_TOKENS,
+        )
+        payload["response_format"] = {"type": "json_object"}
+        resp = _post_openai_chat_completion_compatible(api_key=key, payload=payload, timeout=90)
+    except Exception as exc:
+        return _unavailable(f"request_failed:{type(exc).__name__}")
+    if int(resp.status_code) != 200:
+        return _unavailable(f"http_{int(resp.status_code)}")
+    try:
+        body = resp.json() or {}
+        content = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
+    except Exception:
+        return _unavailable("response_parse_failed")
+    result = review_reply_v3.parse_ai_review_response(content)
+    return {**result, "model": str(body.get("model") or "").strip() or model_name}
+
+
+def _review_reply_ai_review_passed(db: Session, draft_row: ReviewReplyDraft) -> bool:
+    latest = (
+        db.query(ReviewReplyDraftRevision)
+        .filter(ReviewReplyDraftRevision.draft_id == str(draft_row.draft_id or ""))
+        .filter(ReviewReplyDraftRevision.stage == review_reply_v3.AI_REVIEW_STAGE)
+        .order_by(ReviewReplyDraftRevision.created_at.desc())
+        .first()
+    )
+    return bool(
+        latest is not None
+        and review_reply_v3.ai_review_passed(latest.source)
+        and str(latest.text_sha256 or "") == _review_reply_text_fingerprint(draft_row.draft_text)
+    )
+
+
+def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str]) -> dict:
+    approved = 0
+    held = 0
+    held_reasons: Counter[str] = Counter()
+    ai_review: Counter[str] = Counter()
+    for draft_id in draft_ids:
+        try:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
+            review_row = (
+                db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == str(getattr(row, "review_key", "") or "")).one_or_none()
+                if row is not None
+                else None
+            )
+            if row is None or review_row is None:
+                held += 1
+                held_reasons["draft_or_review_missing"] += 1
+                continue
+            verdict = review_reply_v3.evaluate_auto_approve(
+                rating=review_row.rating,
+                review_text=review_row.review_text,
+                draft_text=row.draft_text,
+                draft_status=row.status,
+                prompt_version=row.prompt_version,
+            )
+            if bool(getattr(review_row, "reply_exists_flag", False)):
+                verdict["eligible"] = False
+                verdict["reasons"].append("review_already_replied")
+            if not verdict["eligible"]:
+                held += 1
+                held_reasons.update(verdict["reasons"])
+                continue
+            review_result = _review_reply_ai_review(db, review_row=review_row, draft_text=str(row.draft_text or ""))
+            _record_review_reply_ai_review(
+                db,
+                row,
+                stage=review_reply_v3.AI_REVIEW_STAGE,
+                source=review_reply_v3.ai_review_source(review_result, str(review_result.get("model") or "")),
+            )
+            db.commit()
+            ai_review[str(review_result["verdict"])] += 1
+            if review_result["verdict"] != review_reply_v3.AI_REVIEW_PASS:
+                held += 1
+                held_reasons[f"ai_review_{str(review_result['verdict']).lower()}"] += 1
+                held_reasons.update(f"ai_review:{code}" for code in review_result.get("codes") or [])
+                continue
+            _record_review_reply_approval(db, row, source=review_reply_v3.AUTO_APPROVE_SOURCE)
+            row.status = "approved"
+            db.commit()
+            approved += 1
+        except Exception as exc:
+            db.rollback()
+            held += 1
+            held_reasons[f"error:{type(exc).__name__}"] += 1
+    return {
+        "enabled": True,
+        "candidates": len(draft_ids),
+        "approved": approved,
+        "held_for_admin": held,
+        "held_reasons": dict(held_reasons),
+        "ai_review": dict(ai_review),
+    }
+
+
+def _list_review_reply_auto_post_draft_ids(db: Session) -> list[str]:
+    auto_approved = (
+        db.query(ReviewReplyDraftRevision.draft_id)
+        .filter(ReviewReplyDraftRevision.stage == "APPROVED_REPLY")
+        .filter(ReviewReplyDraftRevision.source == review_reply_v3.AUTO_APPROVE_SOURCE)
+    )
+    attempted = db.query(ReviewReplyDraftRevision.draft_id).filter(
+        ReviewReplyDraftRevision.stage == review_reply_v3.AUTO_POST_ATTEMPT_STAGE
+    )
+    since = datetime.utcnow() - timedelta(days=review_reply_v3.AUTO_POST_MAX_DRAFT_AGE_DAYS)
+    rows = (
+        db.query(ReviewReplyDraft.draft_id)
+        .filter(ReviewReplyDraft.draft_id.in_(auto_approved))
+        .filter(~ReviewReplyDraft.draft_id.in_(attempted))
+        .filter(ReviewReplyDraft.status == "approved")
+        .filter(ReviewReplyDraft.published_at.is_(None))
+        .filter(ReviewReplyDraft.prompt_version == review_reply_v3.PROMPT_VERSION)
+        .filter(ReviewReplyDraft.generated_at >= since)
+        .order_by(ReviewReplyDraft.generated_at.asc(), ReviewReplyDraft.draft_id.asc())
+        .all()
+    )
+    return [str(r[0]) for r in rows]
+
+
+def _run_in_pw_worker(fn, *, timeout: float):
+    if _pw_in_worker_thread():
+        return fn()
+    return _pw_call(fn, timeout=timeout)
+
+
+def _review_reply_seller_center_ready() -> dict:
+    """Host Chrome + seller-center review page readiness, checked once before any auto post is attempted."""
+
+    def _check() -> dict:
+        if not _playwright_enabled():
+            return {"ready": False, "reason": "playwright_disabled"}
+        if not _use_host_chrome():
+            return {"ready": False, "reason": "browser_host_cdp_disabled"}
+        ctx = _ensure_pw_context()
+        if _pw_runtime_mode() != "host_cdp":
+            _close_pw_connection_keep_runtime()
+            ctx = _ensure_pw_context()
+        if _pw_runtime_mode() != "host_cdp":
+            return {"ready": False, "reason": "browser_host_cdp_not_enabled"}
+        page = _require_existing_seller_review_page(ctx)
+        _ensure_smartstore_review_management_page(page)
+        return {"ready": True, "reason": "ok"}
+
+    try:
+        return _run_in_pw_worker(_check, timeout=90.0)
+    except HTTPException as exc:
+        return {"ready": False, "reason": str(exc.detail or exc.status_code)[:120]}
+    except Exception as exc:
+        return {"ready": False, "reason": type(exc).__name__}
+
+
+def _read_seller_center_reply_body(review_id_original: str) -> dict:
+    """Read-only: review-id search, detail modal reply field, modal close. Never types or submits."""
+
+    def _read() -> dict:
+        ctx = _ensure_pw_context()
+        page = _require_existing_seller_review_page(ctx)
+        _ensure_smartstore_review_management_page(page)
+        _close_existing_seller_center_review_detail_modal(page)
+        if not _seller_center_search_review_id(page, review_id_original):
+            return {"read_ok": False, "reason": "search_not_applied"}
+        page.wait_for_timeout(1500)  # type: ignore[attr-defined]
+        opened = page.evaluate(review_reply_v3.SELLER_CENTER_DETAIL_OPEN_JS, review_id_original)  # type: ignore[attr-defined]
+        opened = opened if isinstance(opened, dict) else {}
+        row_count = int(opened.get("row_count") or 0)
+        if not opened.get("opened"):
+            return {"read_ok": False, "row_count": row_count, "reason": str(opened.get("reason") or "detail_not_opened")}
+        modal: dict = {}
+        try:
+            for _ in range(20):
+                page.wait_for_timeout(300)  # type: ignore[attr-defined]
+                raw = page.evaluate(review_reply_v3.SELLER_CENTER_REPLY_BODY_JS)  # type: ignore[attr-defined]
+                modal = raw if isinstance(raw, dict) else {}
+                if modal.get("found") and modal.get("reply_fields"):
+                    break
+        finally:
+            _close_existing_seller_center_review_detail_modal(page)
+        fields = [str(one) for one in list(modal.get("reply_fields") or []) if str(one or "").strip()]
+        if not fields:
+            return {"read_ok": False, "row_count": row_count, "reason": "reply_field_empty"}
+        return {"read_ok": True, "row_count": row_count, "body": fields[-1]}
+
+    try:
+        return _run_in_pw_worker(_read, timeout=90.0)
+    except HTTPException as exc:
+        return {"read_ok": False, "reason": str(exc.detail or exc.status_code)[:120]}
+    except Exception as exc:
+        return {"read_ok": False, "reason": type(exc).__name__}
+
+
+def _verify_review_reply_post_body(review_row: NaverReviewRaw, expected_text: str) -> dict:
+    read = _read_seller_center_reply_body(str(getattr(review_row, "review_id_original", "") or "").strip())
+    return {**review_reply_v3.classify_post_body(expected_text, read), "body": read.get("body")}
+
+
+def _record_review_reply_auto_post_outcome(db: Session, draft_id: str, outcome: str, text_value: str | None = None) -> None:
+    row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
+    if row is None:
+        return
+    _record_review_reply_auto_post_result(
+        db,
+        row,
+        stage=review_reply_v3.AUTO_POST_RESULT_STAGE,
+        source=f"{review_reply_v3.AUTO_POST_ATTEMPT_SOURCE}:{outcome}"[:200],
+        text_value=text_value,
+    )
+    db.commit()
+
+
+def _review_reply_daily_auto_post(db: Session) -> dict:
+    draft_ids = _list_review_reply_auto_post_draft_ids(db)
+    posted = 0
+    post_body_verified = 0
+    existing_reply_synced = 0
+    blocked = 0
+    failed = 0
+    consecutive_failures = 0
+    stopped_reason: str | None = None
+    blocked_reasons: Counter[str] = Counter()
+    errors: Counter[str] = Counter()
+    attempted_reviews: set[str] = set()
+    if draft_ids:
+        readiness = _review_reply_seller_center_ready()
+        if not readiness.get("ready"):
+            return {
+                "enabled": True,
+                "candidates": len(draft_ids),
+                "posted": 0,
+                "post_body_verified": 0,
+                "existing_reply_synced": 0,
+                "blocked": 0,
+                "failed": 0,
+                "stopped_reason": "seller_center_not_ready",
+                "seller_center_readiness": readiness,
+                "blocked_reasons": {},
+                "errors": {},
+            }
+    for index, draft_id in enumerate(draft_ids):
+        if consecutive_failures >= REVIEW_REPLY_AUTO_POST_MAX_CONSECUTIVE_FAILURES:
+            stopped_reason = "consecutive_failures"
+            break
+        try:
+            ctx = _build_review_reply_submit_context(db, draft_id=draft_id)
+        except HTTPException as exc:
+            blocked += 1
+            blocked_reasons[str(exc.detail or exc.status_code)[:80]] += 1
+            continue
+        draft_row = ctx["draft_row"]
+        review_row = ctx["review_row"]
+        review_key = str(getattr(review_row, "review_key", "") or "")
+        if review_key in attempted_reviews:
+            blocked += 1
+            blocked_reasons["duplicate_review_in_run"] += 1
+            continue
+        approve_verdict = review_reply_v3.evaluate_auto_approve(
+            rating=getattr(review_row, "rating", None),
+            review_text=getattr(review_row, "review_text", None),
+            draft_text=getattr(draft_row, "draft_text", None),
+            draft_status="generated",
+            prompt_version=getattr(draft_row, "prompt_version", None),
+        )
+        gate = _review_reply_auto_post_gate(
+            draft_row=draft_row,
+            rating=getattr(review_row, "rating", None),
+            review_text=getattr(review_row, "review_text", None),
+            review_written_at=getattr(review_row, "review_written_at", None),
+            reply_exists="review_already_replied" in list(ctx.get("blockers") or []),
+        )
+        if not _review_reply_ai_review_passed(db, draft_row):
+            approve_verdict["eligible"] = False
+            approve_verdict["reasons"].append("ai_review_not_passed")
+        if not approve_verdict["eligible"] or not bool(gate.get("eligible")) or not bool(ctx.get("can_submit")):
+            blocked += 1
+            blocked_reasons.update(set(approve_verdict["reasons"]) | set(gate.get("reasons") or []))
+            if not bool(ctx.get("can_submit")):
+                blocked_reasons.update(list(ctx.get("blockers") or []))
+            continue
+        attempted_reviews.add(review_key)
+        _record_review_reply_auto_post_attempt(
+            db,
+            draft_row,
+            stage=review_reply_v3.AUTO_POST_ATTEMPT_STAGE,
+            source=review_reply_v3.AUTO_POST_ATTEMPT_SOURCE,
+        )
+        db.commit()
+        expected_text = str(getattr(draft_row, "draft_text", "") or "")
+        try:
+            response = _submit_review_reply_and_sync(db, draft_row=draft_row, review_row=review_row)
+        except HTTPException as exc:
+            db.rollback()
+            failed += 1
+            consecutive_failures += 1
+            code = str(exc.detail or exc.status_code)[:120]
+            errors[code] += 1
+            apply_state = str((exc.headers or {}).get("X-Reply-Apply-State") or "")
+            _record_review_reply_auto_post_outcome(db, draft_id, f"failed:{code}", apply_state or None)
+            if code.startswith("reply_submit_click_uncertain"):
+                stopped_reason = "submit_click_uncertain"
+                break
+            continue
+        except Exception as exc:
+            db.rollback()
+            failed += 1
+            errors[type(exc).__name__] += 1
+            _record_review_reply_auto_post_outcome(db, draft_id, f"failed:{type(exc).__name__}")
+            stopped_reason = "unexpected_error"
+            break
+        result_type = str(getattr(response, "result_type", "") or "")
+        detail = str(getattr(response, "detail", "") or "")
+        consecutive_failures = 0
+        if result_type == "submitted":
+            posted += 1
+            if REVIEW_REPLY_POST_VERIFY_UNCONFIRMED_MARKER in detail:
+                errors["post_verify_unconfirmed"] += 1
+                _record_review_reply_auto_post_outcome(db, draft_id, "post_verify_unconfirmed")
+                stopped_reason = "post_verify_unconfirmed"
+                break
+            body_check = _verify_review_reply_post_body(review_row, expected_text)
+            body_state = str(body_check.get("state") or review_reply_v3.POST_BODY_UNVERIFIABLE)
+            _record_review_reply_auto_post_outcome(
+                db, draft_id, f"post_body:{body_state}:{body_check.get('reason') or ''}", body_check.get("body")
+            )
+            if body_state != review_reply_v3.POST_BODY_EXACT_MATCH:
+                errors[f"post_body_{body_state.lower()}"] += 1
+                stopped_reason = "post_body_not_verified"
+                break
+            post_body_verified += 1
+        elif result_type.startswith("existing_reply"):
+            existing_reply_synced += 1
+        else:
+            errors[f"result_type:{result_type or 'unknown'}"] += 1
+        if index < len(draft_ids) - 1:
+            time.sleep(REVIEW_REPLY_AUTO_POST_INTERVAL_SEC)
+    if stopped_reason is None and consecutive_failures >= REVIEW_REPLY_AUTO_POST_MAX_CONSECUTIVE_FAILURES:
+        stopped_reason = "consecutive_failures"
+    return {
+        "enabled": True,
+        "candidates": len(draft_ids),
+        "posted": posted,
+        "post_body_verified": post_body_verified,
+        "existing_reply_synced": existing_reply_synced,
+        "blocked": blocked,
+        "failed": failed,
+        "stopped_reason": stopped_reason,
+        "blocked_reasons": dict(blocked_reasons),
+        "errors": dict(errors),
+    }
 
 
 def _run_review_reply_daily_draft(*, run_mode: str) -> dict:
@@ -17537,12 +18044,38 @@ def _run_review_reply_daily_draft(*, run_mode: str) -> dict:
     }
     if str(run_mode or "").startswith("run_all"):
         return {**base, "ok": True, "status": "SKIPPED", "reason": "daily_draft_excluded_from_run_all", "rows_written": 0}
+    if not REVIEW_REPLY_DAILY_AUTOMATION_LOCK.acquire(blocking=False):
+        return {**base, "ok": True, "status": "SKIPPED", "reason": "daily_automation_already_running", "rows_written": 0}
+    try:
+        return _run_review_reply_daily_draft_locked(run_mode=run_mode, base=base, date_from=date_from, date_to=date_to)
+    finally:
+        REVIEW_REPLY_DAILY_AUTOMATION_LOCK.release()
+
+
+def _run_review_reply_daily_draft_locked(*, run_mode: str, base: dict, date_from: date, date_to: date) -> dict:
     generated = 0
     failed = 0
     reused = 0
     errors: Counter[str] = Counter()
+    generated_draft_ids: list[str] = []
     with SessionLocal() as db:
-        targets, skipped_existing = _list_review_reply_daily_draft_targets(db, date_from=date_from, date_to=date_to)
+        config = _review_reply_daily_automation_config(db)
+        base = {
+            **base,
+            "style_level": config["style_level"],
+            "target_ratings": config["target_ratings"],
+            "model": config["model"] or OPENAI_DEFAULT_MODEL,
+            "auto_approve": "ON" if config["auto_approve"] else "OFF",
+            "auto_post": "ON" if config["auto_post"] else "OFF",
+        }
+        gate = _review_reply_daily_collect_gate(db, run_mode=run_mode)
+        if not gate["ok"]:
+            return {**base, "ok": True, "status": "SKIPPED", "reason": gate["reason"], "collect_gate": gate, "rows_written": 0}
+        if gate.get("collect_job_id"):
+            base["processed_collect_job_id"] = gate["collect_job_id"]
+        targets, skipped_existing = _list_review_reply_daily_draft_targets(
+            db, date_from=date_from, date_to=date_to, target_ratings=config["target_ratings"]
+        )
         selected = targets[:REVIEW_REPLY_DAILY_DRAFT_MAX_PER_RUN]
         if selected:
             style_corpus_rows = _build_review_reply_style_corpus(db, limit=1500)
@@ -17552,14 +18085,17 @@ def _run_review_reply_daily_draft(*, run_mode: str) -> dict:
                 response = _generate_review_reply_draft_for_row(
                     db,
                     review_row=review_row,
-                    model=None,
+                    model=config["model"],
                     force_regenerate=False,
-                    style_level=3,
+                    style_level=config["style_level"],
                     style_corpus_rows=style_corpus_rows,
                     style_profiles=style_profiles,
                 )
                 if bool(getattr(response, "generated_now", False)):
                     generated += 1
+                    draft_id = str(getattr(response, "draft_id", "") or "").strip()
+                    if draft_id:
+                        generated_draft_ids.append(draft_id)
                 else:
                     reused += 1
             except HTTPException as exc:
@@ -17570,12 +18106,17 @@ def _run_review_reply_daily_draft(*, run_mode: str) -> dict:
                 db.rollback()
                 failed += 1
                 errors[type(exc).__name__] += 1
-    if not selected:
+        approval = _review_reply_daily_auto_approve(db, generated_draft_ids) if config["auto_approve"] else {"enabled": False}
+        posting = _review_reply_daily_auto_post(db) if config["auto_post"] else {"enabled": False}
+    posting_attempted = int(posting.get("posted") or 0) + int(posting.get("failed") or 0) + int(posting.get("existing_reply_synced") or 0)
+    if not selected and not posting_attempted and not posting.get("stopped_reason"):
         status = "SKIPPED"
-    elif failed == 0:
+    elif failed == 0 and not posting.get("failed") and not posting.get("stopped_reason"):
         status = "SUCCESS"
+    elif generated > 0 or int(posting.get("posted") or 0) > 0:
+        status = "PARTIAL"
     else:
-        status = "PARTIAL" if generated > 0 else "FAILED"
+        status = "FAILED"
     return {
         **base,
         "ok": status != "FAILED",
@@ -17589,6 +18130,8 @@ def _run_review_reply_daily_draft(*, run_mode: str) -> dict:
         "skipped_existing_draft": skipped_existing,
         "deferred_over_limit": max(0, len(targets) - len(selected)),
         "errors": dict(errors),
+        "auto_approval": approval,
+        "auto_posting": posting,
     }
 
 
@@ -18435,7 +18978,13 @@ def collection_task_schedule(task_id: str, payload: CollectionTaskSchedulePayloa
             raise HTTPException(status_code=400, detail="schedule_time must be HH:MM")
         row.schedule_time = s or None
     if payload.config is not None:
-        row.config_json = _collection_json_dumps(payload.config)
+        if task_id == "review_reply_daily_draft":
+            current = review_reply_v3.normalize_daily_automation_config(_collection_json_loads(row.config_json))
+            row.config_json = _collection_json_dumps(
+                review_reply_v3.normalize_daily_automation_config({**current, **dict(payload.config)})
+            )
+        else:
+            row.config_json = _collection_json_dumps(payload.config)
     row.updated_at = datetime.utcnow()
     db.add(row)
     db.commit()

@@ -92,11 +92,30 @@ def record_human_edit(db: Session, row: ReviewReplyDraft, new_text: str) -> bool
     return True
 
 
-def record_approval(db: Session, row: ReviewReplyDraft) -> None:
+def record_approval(db: Session, row: ReviewReplyDraft, source: str = "approve") -> None:
     _ensure_original_before_change(db, row)
     row.approved_text = str(row.draft_text or "")
     row.approved_at = _now()
-    _add_revision(db, row, STAGE_APPROVED_REPLY, row.approved_text, "approve")
+    _add_revision(db, row, STAGE_APPROVED_REPLY, row.approved_text, source)
+
+
+def record_auto_post_attempt(db: Session, row: ReviewReplyDraft, stage: str, source: str) -> None:
+    """Persisted before the seller-center request so an automatic post is never attempted twice."""
+    _add_revision(db, row, stage, str(row.approved_text or row.draft_text or ""), source)
+
+
+def record_auto_post_result(db: Session, row: ReviewReplyDraft, stage: str, source: str, text_value: str | None) -> None:
+    """Outcome of one automatic post (failure step or post-publish body check); text is the seller-center body if read."""
+    _add_revision(db, row, stage, str(text_value or ""), source)
+
+
+def record_ai_review(db: Session, row: ReviewReplyDraft, stage: str, source: str) -> None:
+    """The reviewed text is stored so a later edit makes the verdict stale (text_sha256 no longer matches)."""
+    _add_revision(db, row, stage, str(row.draft_text or ""), source)
+
+
+def text_fingerprint(text: object) -> str:
+    return _sha256(text)
 
 
 def record_publication(db: Session, row: ReviewReplyDraft, published_text: str) -> None:

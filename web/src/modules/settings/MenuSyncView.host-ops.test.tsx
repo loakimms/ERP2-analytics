@@ -9,14 +9,15 @@ import {
 	registerMenuSyncTestLifecycle,
 	renderMenuSyncView,
 } from './MenuSyncView.testUtils';
+import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../hostAgentRelease';
 
 function hostAgentVersionResponse() {
 	return {
 		ok: true,
 		json: vi.fn().mockResolvedValue({
 			ok: true,
-			agentVersion: '2026.08.18-menu-sync-agent-repo-protocol',
-			agentManageNo: '20260818-0097',
+			agentVersion: REQUIRED_HOST_AGENT_VERSION,
+			agentManageNo: REQUIRED_HOST_AGENT_MANAGE_NO,
 			installMode: 'repo',
 			menuSyncSupported: true,
 			capabilities: { menuSync: true },
@@ -43,11 +44,25 @@ function latestStandaloneVersionResponse() {
 		ok: true,
 		json: vi.fn().mockResolvedValue({
 			ok: true,
-			agentVersion: '2026.08.18-menu-sync-agent-repo-protocol',
-			agentManageNo: '20260818-0097',
+			agentVersion: REQUIRED_HOST_AGENT_VERSION,
+			agentManageNo: REQUIRED_HOST_AGENT_MANAGE_NO,
 			installMode: 'standalone',
 			menuSyncSupported: false,
 			capabilities: { menuSync: false },
+		}),
+	};
+}
+
+function newerRepoVersionResponse() {
+	return {
+		ok: true,
+		json: vi.fn().mockResolvedValue({
+			ok: true,
+			agentVersion: '2026.10.09-local-repo',
+			agentManageNo: '20261009-0001',
+			installMode: 'repo',
+			menuSyncSupported: true,
+			capabilities: { menuSync: true },
 		}),
 	};
 }
@@ -247,7 +262,7 @@ describe('MenuSyncView host ops', () => {
 		});
 	});
 
-	it('최신 standalone Agent면 repo Agent로 전환한 뒤 메뉴 동기화를 실행한다', async () => {
+	it('최신 standalone Agent면 self-update로 repo Agent를 적용한 뒤 메뉴 동기화를 실행한다', async () => {
 		(mockedAxios.get as any).mockResolvedValue({
 			data: {
 				ok: true,
@@ -274,9 +289,70 @@ describe('MenuSyncView host ops', () => {
 		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
 
 		await waitFor(() => {
-			expect(findFetchCall('/shutdown')).toBeTruthy();
+			expect(findFetchCall('/self-update')).toBeTruthy();
 			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
 		}, { timeout: 4000 });
+		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/shutdown'))).toBe(false);
+	});
+
+	it('self-update가 실패해도 기존 Agent를 먼저 종료하지 않고 repo 프로토콜 전환을 시도한다', async () => {
+		(mockedAxios.get as any).mockResolvedValue({
+			data: {
+				ok: true,
+				menus: [{ id: 'review_qna', label: '리뷰 Q&A', description: 'Q&A 전체 테이블', status: 'active' }],
+			},
+		});
+		getFetchMock()
+			.mockResolvedValueOnce(latestStandaloneVersionResponse())
+			.mockResolvedValueOnce({
+				ok: false,
+				json: vi.fn().mockResolvedValue({ ok: false, error: 'installer_failed' }),
+			})
+			.mockResolvedValueOnce(newerRepoVersionResponse())
+			.mockResolvedValueOnce({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ ok: true, action: 'menu-sync-import', bundlePath: 'artifacts/menu-sync/manual_bundle.zip' }),
+			});
+
+		await renderMenuSyncView();
+
+		await changeWithAct(await screen.findByLabelText('호스트 import 번들 경로 또는 파일명'), {
+			target: { value: 'manual_bundle.zip' },
+		});
+		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
+
+		await waitFor(() => {
+			expect(findFetchCall('/self-update')).toBeTruthy();
+			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
+		}, { timeout: 4000 });
+		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/shutdown'))).toBe(false);
+	});
+
+	it('repo Agent가 요구 관리번호보다 최신이면 메뉴 동기화 호환 버전으로 인정한다', async () => {
+		(mockedAxios.get as any).mockResolvedValue({
+			data: {
+				ok: true,
+				menus: [{ id: 'review_qna', label: '리뷰 Q&A', description: 'Q&A 전체 테이블', status: 'active' }],
+			},
+		});
+		getFetchMock()
+			.mockResolvedValueOnce(newerRepoVersionResponse())
+			.mockResolvedValueOnce({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ ok: true, action: 'menu-sync-import', bundlePath: 'artifacts/menu-sync/manual_bundle.zip' }),
+			});
+
+		await renderMenuSyncView();
+
+		await changeWithAct(await screen.findByLabelText('호스트 import 번들 경로 또는 파일명'), {
+			target: { value: 'manual_bundle.zip' },
+		});
+		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
+
+		await waitFor(() => {
+			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
+		}, { timeout: 4000 });
+		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/self-update'))).toBe(false);
 	});
 
 	it('호스트 NAS import가 실패하면 실패 상태와 오류를 표시한다', async () => {

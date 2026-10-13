@@ -216,6 +216,18 @@ function normalizeManageNo(value: unknown): string {
 	return String(value ?? '').trim().replace(/[^0-9]/g, '');
 }
 
+function compareManageNo(left: unknown, right: unknown): number {
+	const a = normalizeManageNo(left);
+	const b = normalizeManageNo(right);
+	if (!a && !b) return 0;
+	if (!a) return -1;
+	if (!b) return 1;
+	const maxLen = Math.max(a.length, b.length);
+	const aa = a.padStart(maxLen, '0');
+	const bb = b.padStart(maxLen, '0');
+	return aa === bb ? 0 : aa > bb ? 1 : -1;
+}
+
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -232,6 +244,12 @@ function supportsMenuSync(info: HostAgentVersionInfo | null): boolean {
 	if (info.menuSyncSupported === true) return true;
 	if (info.capabilities?.menuSync === true) return true;
 	return String(info.installMode || '').trim() === 'repo';
+}
+
+function isCompatibleMenuSyncHostAgent(info: HostAgentVersionInfo | null): boolean {
+	if (!info || !supportsMenuSync(info)) return false;
+	if (isRequiredHostAgentVersion(info)) return true;
+	return compareManageNo(info.agentManageNo, REQUIRED_HOST_AGENT_MANAGE_NO) >= 0;
 }
 
 function detectAccessMode(apiBaseUrl: string): 'local' | 'nas' | 'unknown' {
@@ -296,12 +314,6 @@ async function waitForHostAgent(
 }
 
 async function restartHostAgentViaProtocol(): Promise<HostAgentVersionInfo | null> {
-	try {
-		await fetch(`${HOST_AGENT_ORIGIN}/shutdown`, { method: 'POST', cache: 'no-store' });
-	} catch {
-		// shutdown often closes the connection before the browser receives the full response.
-	}
-	await sleep(1200);
 	window.location.href = HOST_AGENT_REPO_START_PROTOCOL_URL;
 	return waitForHostAgent((info) => supportsMenuSync(info), 25_000);
 }
@@ -616,13 +628,14 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 		});
 		const data = await res.json().catch(() => ({} as any));
 		if (!res.ok || data?.ok === false) throw new Error(String(data?.error || `HTTP ${res.status}`));
-		const updated = await waitForHostAgent((info) => isRequiredHostAgentVersion(info), 35_000, 1500);
+		const updated = await waitForHostAgent((info) => isRequiredHostAgentVersion(info) || isCompatibleMenuSyncHostAgent(info), 35_000, 1500);
 		if (!updated) throw new Error('host_agent_update_timeout');
 		return updated;
 	};
 
 	const ensureMenuSyncHostAgent = async (): Promise<void> => {
 		let info: HostAgentVersionInfo | null = null;
+		let switchDetail = '';
 		try {
 			info = await readHostAgentVersion();
 		} catch {
@@ -635,23 +648,42 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 			throw new Error('Host Agent를 시작할 수 없습니다. 먼저 설정 > 데이터 수집에서 Host Agent 상태확인/재시작을 실행한 뒤 다시 시도해 주세요.');
 		}
 
+		if (isCompatibleMenuSyncHostAgent(info)) return;
+
 		if (!isRequiredHostAgentVersion(info)) {
 			setMessage(`Host Agent 업데이트가 필요합니다. ${REQUIRED_HOST_AGENT_MANAGE_NO} 적용 후 메뉴 동기화를 재시도합니다.`);
 			try {
 				info = await runHostAgentSelfUpdate();
+				if (isCompatibleMenuSyncHostAgent(info)) return;
 			} catch (updateError: any) {
 				throw new Error(`Host Agent 업데이트 실패: ${String(updateError?.message || updateError || 'self_update_failed')}`);
 			}
 		}
 
-		if (supportsMenuSync(info)) return;
+		setMessage('수집용 Host Agent는 정상이나 메뉴 동기화 기능이 없어 설치/프로토콜을 repo Agent 기준으로 갱신합니다.');
+		try {
+			info = await runHostAgentSelfUpdate();
+			if (isCompatibleMenuSyncHostAgent(info)) return;
+			switchDetail = `self_update_non_repo:${String(info.installMode || 'unknown')}`;
+		} catch (updateError: any) {
+			switchDetail = `self_update_failed:${String(updateError?.message || updateError || 'unknown')}`;
+		}
 
 		setMessage('수집용 Host Agent는 정상이나 메뉴 동기화 기능은 repo 기반 Agent가 필요합니다. repo Agent로 전환합니다. 외부 앱 열기 확인창이 뜨면 허용해 주세요.');
 		info = await restartHostAgentViaProtocol();
-		if (info && isRequiredHostAgentVersion(info) && supportsMenuSync(info)) return;
+		if (isCompatibleMenuSyncHostAgent(info)) return;
+
+		try {
+			const stillRunning = await waitForHostAgent(() => true, 3_000, 500);
+			if (!stillRunning) {
+				window.location.href = HOST_AGENT_START_PROTOCOL_URL;
+			}
+		} catch {
+			// Best-effort restore path only; the actionable error below is more useful to the user.
+		}
 
 		throw new Error(
-			'수집용 Host Agent는 정상이나 메뉴 동기화용 repo Agent 전환에 실패했습니다. 외부 앱 열기 확인창을 허용한 뒤 다시 시도하거나, 아래 PowerShell 대체 명령으로 실행해 주세요.',
+			`수집용 Host Agent는 정상이나 메뉴 동기화용 repo Agent 전환에 실패했습니다. 외부 앱 열기 확인창을 허용한 뒤 다시 시도하거나, 아래 PowerShell 대체 명령으로 실행해 주세요.${switchDetail ? ` 상세: ${switchDetail}` : ''}`,
 		);
 	};
 
@@ -681,7 +713,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 		if (needsRepoRestart && path.startsWith('/menu-sync/')) {
 			setMessage('메뉴동기화 기능이 없는 Host Agent가 감지되어 repo 기반 Agent로 재시작합니다. 외부 앱 열기 확인창이 뜨면 허용해 주세요.');
 			const restarted = await restartHostAgentViaProtocol();
-			if (restarted && supportsMenuSync(restarted)) {
+			if (isCompatibleMenuSyncHostAgent(restarted)) {
 				({ res, data } = await send());
 			}
 		}
