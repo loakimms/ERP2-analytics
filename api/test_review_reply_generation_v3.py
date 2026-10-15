@@ -98,12 +98,12 @@ class AutoPostGateTest(unittest.TestCase):
         ):
             self.assertIn("skin_or_allergy", v3.detect_sensitive(text), msg=text)
 
-    def test_old_v1_v2_drafts_and_old_reviews_are_excluded(self) -> None:
+    def test_old_v1_v2_drafts_are_excluded_but_review_age_is_not_limited(self) -> None:
         self.assertIn("draft_not_v3", _gate(prompt_version="review_reply_v2")["reasons"])
         self.assertIn("draft_not_v3", _gate(prompt_version="review_reply_v1")["reasons"])
         self.assertIn("draft_older_than_7d", _gate(draft_generated_at=NOW_UTC - timedelta(days=8))["reasons"])
-        self.assertIn("review_older_than_30d", _gate(review_written_at=TODAY - timedelta(days=31))["reasons"])
-        self.assertIn("review_older_than_30d", _gate(review_written_at=None)["reasons"])
+        self.assertNotIn("review_older_than_30d", _gate(review_written_at=TODAY - timedelta(days=31))["reasons"])
+        self.assertNotIn("review_older_than_30d", _gate(review_written_at=None)["reasons"])
 
     def test_tz_aware_generated_at_is_compared_in_utc(self) -> None:
         aware = datetime(2026, 10, 4, 4, 0, 0, tzinfo=timezone(timedelta(hours=9)))
@@ -480,6 +480,54 @@ class BulkSubmitGateDbTest(_DbTestBase):
             )
         self.assertEqual(submitted, ["d-stage-ok"])
 
+    def _run_bulk_generate(self, keys: list[str], corpus_patch):
+        seen: list = []
+
+        def fake_generate(db, *, review_row, knowledge_items=None, **kwargs):
+            seen.append(knowledge_items)
+            return main.ReviewReplyDraftResponse.model_construct(generated_now=True)
+
+        with patch("main.REVIEW_REPLY_BULK_GENERATE_WORKERS", 1), corpus_patch as load, patch(
+            "main._generate_review_reply_draft_for_row", side_effect=fake_generate
+        ), patch("main._save_review_reply_bulk_stage_job_state", return_value=None), patch(
+            "main._is_review_reply_bulk_stage_cancel_requested", return_value=False
+        ), patch("builtins.print") as mock_print:
+            main._run_review_reply_bulk_stage_job(
+                job_id="stage-gen-test",
+                run_date=main._today_kst(),
+                stage="generate",
+                filtered_total=len(keys),
+                target_ids=keys,
+                product_url=None,
+                model=None,
+                style_level=3,
+                style_controls=None,
+                max_pages=1,
+            )
+        logged = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
+        return seen, [m for m in logged if "knowledge corpus preload failed" in m], load.call_count
+
+    def test_bulk_stage_generate_loads_knowledge_corpus_once(self) -> None:
+        keys = [self._review("stage-gen-1"), self._review("stage-gen-2"), self._review("stage-gen-3")]
+        items = [{"knowledge_id": "k1"}]
+        seen, preload_logs, load_calls = self._run_bulk_generate(
+            keys, patch("main._load_review_reply_knowledge_corpus", return_value={"items": items})
+        )
+        self.assertEqual(load_calls, 1)
+        self.assertEqual(seen, [items, items, items])
+        self.assertEqual(preload_logs, [])
+
+    def test_bulk_stage_generate_corpus_failure_falls_back_per_review(self) -> None:
+        keys = [self._review("stage-fb-1"), self._review("stage-fb-2")]
+        seen, preload_logs, load_calls = self._run_bulk_generate(
+            keys, patch("main._load_review_reply_knowledge_corpus", side_effect=RuntimeError("secret-detail"))
+        )
+        self.assertEqual(load_calls, 1)
+        self.assertEqual(seen, [None, None])
+        self.assertEqual(len(preload_logs), 1)
+        self.assertIn("RuntimeError", preload_logs[0])
+        self.assertNotIn("secret-detail", preload_logs[0])
+
 
 class FakeSubmitPage:
     def __init__(self, probe_result=None, raise_on_probe: bool = False):
@@ -657,6 +705,48 @@ class DailyDraftTaskTest(_DbTestBase):
         self.assertEqual(second["status"], "SKIPPED")
         self.assertEqual(second["skipped_existing_draft"], 1)
         self.assertTrue(key)
+
+    def test_knowledge_corpus_loaded_once_per_run(self) -> None:
+        self._review("t-corpus-1", days_ago=0)
+        self._review("t-corpus-2", days_ago=0)
+        items = [{"knowledge_id": "k1"}]
+        seen: list = []
+
+        def fake_generate(db, *, review_row, knowledge_items=None, **kwargs):
+            seen.append(knowledge_items)
+            return main.ReviewReplyDraftResponse.model_construct(generated_now=True)
+
+        with patch("main._load_review_reply_knowledge_corpus", return_value={"items": items}) as load, patch(
+            "main._generate_review_reply_draft_for_row", side_effect=fake_generate
+        ), patch("builtins.print") as mock_print:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+            self.assertEqual(load.call_count, 1)
+            main._run_review_reply_daily_draft(run_mode="manual")
+            self.assertEqual(load.call_count, 2)
+        self.assertEqual(seen, [items, items, items, items])
+        logged = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
+        self.assertFalse(any("knowledge corpus preload failed" in m for m in logged))
+        self.assertEqual(result["rows_written"], 2)
+
+    def test_knowledge_corpus_load_failure_falls_back_per_review(self) -> None:
+        self._review("t-corpus-fail", days_ago=0)
+        seen: list = []
+
+        def fake_generate(db, *, review_row, knowledge_items=None, **kwargs):
+            seen.append(knowledge_items)
+            return main.ReviewReplyDraftResponse.model_construct(generated_now=True)
+
+        self._review("t-corpus-fail-2", days_ago=0)
+        with patch("main._load_review_reply_knowledge_corpus", side_effect=RuntimeError("secret-detail")), patch(
+            "main._generate_review_reply_draft_for_row", side_effect=fake_generate
+        ), patch("builtins.print") as mock_print:
+            main._run_review_reply_daily_draft(run_mode="manual")
+        self.assertEqual(seen, [None, None])
+        logged = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
+        preload = [m for m in logged if "knowledge corpus preload failed" in m]
+        self.assertEqual(len(preload), 1)
+        self.assertIn("RuntimeError", preload[0])
+        self.assertNotIn("secret-detail", preload[0])
 
     def test_failures_are_recorded_not_hidden(self) -> None:
         self._review("t-fail-1", days_ago=0)
@@ -852,12 +942,15 @@ class DailyAutomationDbTest(_DbTestBase):
                 "main._verify_review_reply_post_body",
                 return_value={"state": v3.POST_BODY_EXACT_MATCH, "reason": "exact", "body": CLEAN_REPLY},
             ),
-            patch("main._review_reply_ai_review", return_value=self.AI_PASS),
+            patch("main._review_reply_ai_review_many", side_effect=self._ai_review_many_pass),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
     AI_PASS = {"verdict": v3.AI_REVIEW_PASS, "codes": [], "reason": "문제 없음", "model": "gpt-5.5-test"}
+
+    def _ai_review_many_pass(self, db, items):
+        return {str(item["draft_id"]): self.AI_PASS for item in items}
 
     def _config(self, **cfg) -> None:
         resp = self.client.put("/collection/tasks/review_reply_daily_draft/schedule", json={"config": cfg})
@@ -1262,12 +1355,15 @@ class DailyAutomationDbTest(_DbTestBase):
         }
         reviewed: list[str] = []
 
-        def fake_review(db, *, review_row, draft_text):
-            reviewed.append(review_row.review_id_original)
-            return verdicts[review_row.review_id_original]
+        def fake_review_many(db, items):
+            out = {}
+            for item in items:
+                reviewed.append(item["review_row"].review_id_original)
+                out[str(item["draft_id"])] = verdicts[item["review_row"].review_id_original]
+            return out
 
         with patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate), \
-             patch("main._review_reply_ai_review", side_effect=fake_review), \
+             patch("main._review_reply_ai_review_many", side_effect=fake_review_many), \
              patch("main._submit_review_reply_and_sync") as submit:
             result = main._run_review_reply_daily_draft(run_mode="manual")
         submit.assert_not_called()
@@ -1332,6 +1428,14 @@ class AiReviewParseTest(unittest.TestCase):
         for content, verdict, codes in cases:
             result = v3.parse_ai_review_response(content)
             self.assertEqual((result["verdict"], result["codes"]), (verdict, codes), msg=content)
+
+    def test_batch_response_missing_items_are_unavailable(self) -> None:
+        parsed = v3.parse_ai_review_batch_response(
+            '{"items":[{"id":"d1","verdict":"PASS","codes":[],"reason":"ok"}]}',
+            ["d1", "d2"],
+        )
+        self.assertEqual(parsed["d1"]["verdict"], v3.AI_REVIEW_PASS)
+        self.assertEqual(parsed["d2"]["verdict"], v3.AI_REVIEW_UNAVAILABLE)
 
     def test_generation_prompt_routes_hard_questions_to_cs_center(self) -> None:
         msgs = v3.build_messages(

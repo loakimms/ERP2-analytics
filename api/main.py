@@ -6144,6 +6144,8 @@ REVIEW_REPLY_DRAFT_STATUS_PRIORITY = {
 }
 REVIEW_REPLY_BULK_STAGE_JOB_PREFIX = "review-reply-bulk-stage"
 REVIEW_REPLY_BULK_STAGE_STALE_MINUTES = 20
+REVIEW_REPLY_BULK_GENERATE_WORKERS = max(1, min(int(os.getenv("REVIEW_REPLY_BULK_GENERATE_WORKERS") or "4"), 8))
+REVIEW_REPLY_AI_REVIEW_BATCH_SIZE = max(1, min(int(os.getenv("REVIEW_REPLY_AI_REVIEW_BATCH_SIZE") or "8"), 20))
 REVIEW_REPLY_BULK_STAGE_LABELS: dict[str, str] = {
     "generate": "미작성 초안 생성",
     "approve": "검토대기 일괄 승인",
@@ -8015,6 +8017,7 @@ def _generate_review_reply_draft_for_row(
     style_profiles: dict | None = None,
     rejection_comment: str | None = None,
     rejection_analysis: dict | None = None,
+    knowledge_items: list[dict] | None = None,
 ) -> ReviewReplyDraftResponse:
     review_key = str(review_row.review_key or "").strip()
     if not review_key:
@@ -8090,7 +8093,7 @@ def _generate_review_reply_draft_for_row(
             review_text=review_row.review_text,
         )
         v3_examples, v3_example_meta = review_reply_v3.select_human_examples(
-            _load_review_reply_knowledge_corpus(db)["items"],
+            knowledge_items if knowledge_items is not None else _load_review_reply_knowledge_corpus(db)["items"],
             review_key=review_key,
             review_text=str(review_row.review_text or ""),
             product_title=v3_title,
@@ -17701,6 +17704,82 @@ def _review_reply_ai_review(db: Session, *, review_row: NaverReviewRaw, draft_te
     return {**result, "model": str(body.get("model") or "").strip() or model_name}
 
 
+def _review_reply_ai_review_many(db: Session, items: list[dict]) -> dict[str, dict]:
+    normalized = [item for item in items or [] if str(item.get("draft_id") or "").strip()]
+    if not normalized:
+        return {}
+    if len(normalized) == 1:
+        item = normalized[0]
+        result = _review_reply_ai_review(
+            db,
+            review_row=item["review_row"],
+            draft_text=str(item.get("draft_text") or ""),
+        )
+        return {str(item["draft_id"]): result}
+
+    model_name = review_reply_v3.AI_REVIEW_MODEL
+
+    def _unavailable(reason: str) -> dict[str, dict]:
+        return {
+            str(item["draft_id"]): {
+                "verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE,
+                "codes": [],
+                "reason": reason[:120],
+                "model": model_name,
+            }
+            for item in normalized
+        }
+
+    key = _get_api_setting("OPENAI_API_KEY")
+    if not key:
+        return _unavailable("openai_key_missing")
+    try:
+        guide_units = review_reply_v3.load_guide_units()
+        batch_items: list[dict] = []
+        expected_ids: list[str] = []
+        for item in normalized:
+            review_row = item["review_row"]
+            draft_id = str(item["draft_id"])
+            product_title = _review_reply_product_title(db, review_row)
+            guide = review_reply_v3.select_guide(
+                guide_units,
+                product_title=product_title,
+                option_text=review_row.option_text,
+                review_text=review_row.review_text,
+            )
+            expected_ids.append(draft_id)
+            batch_items.append(
+                {
+                    "id": draft_id,
+                    "product_title": product_title,
+                    "rating": review_row.rating,
+                    "option_text": review_row.option_text,
+                    "review_text": str(review_row.review_text or ""),
+                    "reply_text": str(item.get("draft_text") or ""),
+                    "guide": guide,
+                }
+            )
+        payload = _build_openai_chat_payload(
+            model_name=model_name,
+            messages=review_reply_v3.build_ai_review_batch_messages(batch_items),
+            max_output_tokens=max(review_reply_v3.AI_REVIEW_MAX_OUTPUT_TOKENS, 180 * len(batch_items)),
+        )
+        payload["response_format"] = {"type": "json_object"}
+        resp = _post_openai_chat_completion_compatible(api_key=key, payload=payload, timeout=120)
+    except Exception as exc:
+        return _unavailable(f"request_failed:{type(exc).__name__}")
+    if int(resp.status_code) != 200:
+        return _unavailable(f"http_{int(resp.status_code)}")
+    try:
+        body = resp.json() or {}
+        content = ((body.get("choices") or [{}])[0].get("message") or {}).get("content")
+    except Exception:
+        return _unavailable("response_parse_failed")
+    parsed = review_reply_v3.parse_ai_review_batch_response(content, expected_ids)
+    actual_model = str(body.get("model") or "").strip() or model_name
+    return {draft_id: {**result, "model": actual_model} for draft_id, result in parsed.items()}
+
+
 def _review_reply_ai_review_passed(db: Session, draft_row: ReviewReplyDraft) -> bool:
     latest = (
         db.query(ReviewReplyDraftRevision)
@@ -17721,6 +17800,7 @@ def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str]) -> dict:
     held = 0
     held_reasons: Counter[str] = Counter()
     ai_review: Counter[str] = Counter()
+    review_items: list[dict] = []
     for draft_id in draft_ids:
         try:
             row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
@@ -17747,28 +17827,57 @@ def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str]) -> dict:
                 held += 1
                 held_reasons.update(verdict["reasons"])
                 continue
-            review_result = _review_reply_ai_review(db, review_row=review_row, draft_text=str(row.draft_text or ""))
-            _record_review_reply_ai_review(
-                db,
-                row,
-                stage=review_reply_v3.AI_REVIEW_STAGE,
-                source=review_reply_v3.ai_review_source(review_result, str(review_result.get("model") or "")),
+            review_items.append(
+                {
+                    "draft_id": str(row.draft_id or ""),
+                    "row": row,
+                    "review_row": review_row,
+                    "draft_text": str(row.draft_text or ""),
+                }
             )
-            db.commit()
-            ai_review[str(review_result["verdict"])] += 1
-            if review_result["verdict"] != review_reply_v3.AI_REVIEW_PASS:
-                held += 1
-                held_reasons[f"ai_review_{str(review_result['verdict']).lower()}"] += 1
-                held_reasons.update(f"ai_review:{code}" for code in review_result.get("codes") or [])
-                continue
-            _record_review_reply_approval(db, row, source=review_reply_v3.AUTO_APPROVE_SOURCE)
-            row.status = "approved"
-            db.commit()
-            approved += 1
         except Exception as exc:
             db.rollback()
             held += 1
             held_reasons[f"error:{type(exc).__name__}"] += 1
+    for idx in range(0, len(review_items), REVIEW_REPLY_AI_REVIEW_BATCH_SIZE):
+        batch = review_items[idx : idx + REVIEW_REPLY_AI_REVIEW_BATCH_SIZE]
+        try:
+            results = _review_reply_ai_review_many(db, batch)
+        except Exception as exc:
+            db.rollback()
+            held += len(batch)
+            held_reasons[f"ai_review_error:{type(exc).__name__}"] += len(batch)
+            continue
+        for item in batch:
+            row = item["row"]
+            review_result = results.get(str(item["draft_id"])) or {
+                "verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE,
+                "codes": [],
+                "reason": "batch_result_missing",
+                "model": review_reply_v3.AI_REVIEW_MODEL,
+            }
+            try:
+                _record_review_reply_ai_review(
+                    db,
+                    row,
+                    stage=review_reply_v3.AI_REVIEW_STAGE,
+                    source=review_reply_v3.ai_review_source(review_result, str(review_result.get("model") or "")),
+                )
+                ai_review[str(review_result["verdict"])] += 1
+                if review_result["verdict"] != review_reply_v3.AI_REVIEW_PASS:
+                    held += 1
+                    held_reasons[f"ai_review_{str(review_result['verdict']).lower()}"] += 1
+                    held_reasons.update(f"ai_review:{code}" for code in review_result.get("codes") or [])
+                    db.commit()
+                    continue
+                _record_review_reply_approval(db, row, source=review_reply_v3.AUTO_APPROVE_SOURCE)
+                row.status = "approved"
+                db.commit()
+                approved += 1
+            except Exception as exc:
+                db.rollback()
+                held += 1
+                held_reasons[f"error:{type(exc).__name__}"] += 1
     return {
         "enabled": True,
         "candidates": len(draft_ids),
@@ -18080,6 +18189,7 @@ def _run_review_reply_daily_draft_locked(*, run_mode: str, base: dict, date_from
         if selected:
             style_corpus_rows = _build_review_reply_style_corpus(db, limit=1500)
             style_profiles = build_style_profiles(style_corpus_rows)
+            knowledge_items = _load_review_reply_knowledge_items_once(db)
         for review_row in selected:
             try:
                 response = _generate_review_reply_draft_for_row(
@@ -18090,6 +18200,7 @@ def _run_review_reply_daily_draft_locked(*, run_mode: str, base: dict, date_from
                     style_level=config["style_level"],
                     style_corpus_rows=style_corpus_rows,
                     style_profiles=style_profiles,
+                    knowledge_items=knowledge_items,
                 )
                 if bool(getattr(response, "generated_now", False)):
                     generated += 1
@@ -26392,7 +26503,6 @@ def _review_reply_bulk_submit_policy_scope(q):
         >= datetime.now(ZoneInfo("UTC")) - timedelta(days=review_reply_v3.AUTO_POST_MAX_DRAFT_AGE_DAYS),
         ReviewReplyDraft.published_at.is_(None),
         NaverReviewRaw.rating >= review_reply_v3.AUTO_POST_MIN_RATING,
-        NaverReviewRaw.review_written_at >= _today_kst() - timedelta(days=review_reply_v3.AUTO_POST_MAX_REVIEW_AGE_DAYS),
     )
 
 
@@ -27164,6 +27274,44 @@ def _is_review_reply_bulk_stage_cancel_requested(job_id: str, run_date: date) ->
         return False
 
 
+def _load_review_reply_knowledge_items_once(db: Session) -> list[dict] | None:
+    # Generating a draft changes the corpus cache key, so batch runs load the
+    # corpus once; new drafts only attach to unreplied reviews and do not change items.
+    try:
+        return list(_load_review_reply_knowledge_corpus(db)["items"])
+    except Exception as exc:
+        print(f"[review-reply-generate] knowledge corpus preload failed; falling back to per-review load: {type(exc).__name__}")
+        return None
+
+
+def _generate_review_reply_bulk_target(
+    *,
+    review_key: str,
+    model: str | None,
+    style_level: int,
+    style_controls: dict[str, int] | None,
+    style_corpus_rows: list[dict],
+    style_profiles: dict,
+    knowledge_items: list[dict] | None = None,
+) -> str:
+    with SessionLocal() as db:
+        review_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == review_key).one_or_none()
+        if review_row is None:
+            return "skipped"
+        generated = _generate_review_reply_draft_for_row(
+            db,
+            review_row=review_row,
+            model=model,
+            force_regenerate=False,
+            style_level=max(1, min(int(style_level or 3), 6)),
+            style_controls=style_controls,
+            style_corpus_rows=style_corpus_rows,
+            style_profiles=style_profiles,
+            knowledge_items=knowledge_items,
+        )
+        return "succeeded" if bool(getattr(generated, "generated_now", False)) else "skipped"
+
+
 def _apply_review_reply_draft_status_change(
     db: Session,
     *,
@@ -27303,51 +27451,38 @@ def _run_review_reply_bulk_stage_job(
             with SessionLocal() as db:
                 style_corpus_rows = _build_review_reply_style_corpus(db, product_url=(str(product_url or "").strip() or None), limit=1500)
                 style_profiles = build_style_profiles(style_corpus_rows)
-                for review_key in target_ids0:
-                    if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
-                        _save_review_reply_bulk_stage_job_state(
-                            job_id=job_id,
-                            run_date=run_date,
-                            stage=stage,
-                            filtered_total=filtered_total,
-                            pending_targets=max(len(target_ids0) - processed, 0),
-                            processed=processed,
-                            succeeded=succeeded,
-                            failed=failed,
-                            skipped=skipped,
-                            detail="슈퍼관리자 일괄 단계 작업을 사용자 요청으로 중단했습니다.",
-                            status="CANCELLED",
-                            cancel_requested=True,
-                            finished=True,
-                        )
-                        return
-                    review_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == review_key).one_or_none()
+                knowledge_items = _load_review_reply_knowledge_items_once(db)
+            workers = min(REVIEW_REPLY_BULK_GENERATE_WORKERS, max(len(target_ids0), 1))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review-reply-generate") as executor:
+                futures = {
+                    executor.submit(
+                        _generate_review_reply_bulk_target,
+                        review_key=review_key,
+                        model=model,
+                        style_level=style_level,
+                        style_controls=style_controls,
+                        style_corpus_rows=style_corpus_rows,
+                        style_profiles=style_profiles,
+                        knowledge_items=knowledge_items,
+                    ): review_key
+                    for review_key in target_ids0
+                }
+                for future in as_completed(futures):
                     try:
-                        if review_row is None:
-                            skipped += 1
+                        result = future.result()
+                        if result == "succeeded":
+                            succeeded += 1
                         else:
-                            generated = _generate_review_reply_draft_for_row(
-                                db,
-                                review_row=review_row,
-                                model=model,
-                                force_regenerate=False,
-                                style_level=max(1, min(int(style_level or 3), 6)),
-                                style_controls=style_controls,
-                                style_corpus_rows=style_corpus_rows,
-                                style_profiles=style_profiles,
-                            )
-                            if bool(getattr(generated, "generated_now", False)):
-                                succeeded += 1
-                            else:
-                                skipped += 1
+                            skipped += 1
                     except HTTPException:
                         skipped += 1
-                        db.rollback()
                     except Exception:
                         failed += 1
-                        db.rollback()
                     processed += 1
                     if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
+                        for pending_future in futures:
+                            if not pending_future.done():
+                                pending_future.cancel()
                         _save_review_reply_bulk_stage_job_state(
                             job_id=job_id,
                             run_date=run_date,
@@ -27375,7 +27510,7 @@ def _run_review_reply_bulk_stage_job(
                         succeeded=succeeded,
                         failed=failed,
                         skipped=skipped,
-                        detail="미작성 초안 생성 작업을 진행 중입니다.",
+                        detail=f"미작성 초안 생성 작업을 병렬 {workers}개로 진행 중입니다.",
                     )
         elif stage == "submit":
             with SessionLocal() as db:
@@ -62796,12 +62931,46 @@ def _rehydrate_queued_page_metrics_collector_jobs(db: Session) -> int:
     return restored
 
 
+COLLECTOR_ORCHESTRATION_LOOKBACK_DAYS = 14
+
+
+def _collector_orchestration_owned_by(row: CollectionJobRun | None, job_id: str) -> bool:
+    detail = _collection_json_loads(getattr(row, "detail_json", None)) if row is not None else None
+    public = detail.get("collector_job") if isinstance(detail, dict) else None
+    return isinstance(public, dict) and str(public.get("job_id") or "").strip() == job_id
+
+
 def _find_orchestration_job_for_collector(db: Session, job_id: str, *, active_only: bool = False) -> CollectionJobRun | None:
-    q = db.query(CollectionJobRun).filter(CollectionJobRun.detail_json.like(f"%{job_id}%"))
-    if active_only:
-        q = q.filter(CollectionJobRun.status.in_(["QUEUED", "STARTED", "CLAIMED", "UPLOADING", "WAITING_USER"]))
-        q = q.filter(CollectionJobRun.finished_at.is_(None))
-    return q.order_by(CollectionJobRun.started_at.desc()).first()
+    job_id0 = str(job_id or "").strip()
+    if not job_id0:
+        return None
+    pattern = f"%{job_id0}%"
+
+    def _first_owned(q):
+        q = q.order_by(CollectionJobRun.started_at.desc())
+        first = q.first()
+        if first is None or _collector_orchestration_owned_by(first, job_id0):
+            return first
+        return next((row for row in q.all() if _collector_orchestration_owned_by(row, job_id0)), None)
+
+    active = _first_owned(
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.status.in_(["QUEUED", "STARTED", "CLAIMED", "UPLOADING", "WAITING_USER"]))
+        .filter(CollectionJobRun.finished_at.is_(None))
+        .filter(CollectionJobRun.detail_json.like(pattern))
+    )
+    if active is not None or active_only:
+        return active
+    # Postgres evaluates the detail_json LIKE (which detoasts large rows) before a plain
+    # started_at filter; the CASE forces the time window to be checked first.
+    cutoff = datetime.utcnow() - timedelta(days=COLLECTOR_ORCHESTRATION_LOOKBACK_DAYS)
+    q = db.query(CollectionJobRun).filter(
+        case((CollectionJobRun.started_at >= cutoff, CollectionJobRun.detail_json.like(pattern)), else_=False)
+    )
+    mode = str((PAGE_METRICS_COLLECTOR_JOBS.get(job_id0) or {}).get("mode") or "").strip()
+    if mode:
+        q = q.filter(CollectionJobRun.task_id == _page_metrics_task_id_for_mode(mode))
+    return _first_owned(q)
 
 
 def _collector_job_updated_at(job: dict) -> datetime | None:

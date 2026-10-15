@@ -4,7 +4,7 @@
   written by people (style and response structure only, never product facts).
 - Post-generation QA: existing check_reply_policy + sentiment misread, glyph, efficacy and
   compensation checks.
-- Auto-post gate: 4~5 stars, non-sensitive, recent review, recent approved v3 draft, QA PASS.
+- Auto-post gate: 4~5 stars, non-sensitive, recent approved v3 draft, QA PASS.
   The seller-center reply check happens at submit time (see interpret_seller_center_probe).
 
 Pure functions only: no DB access and no network calls. Callers persist results.
@@ -34,7 +34,6 @@ EXAMPLE_AUTHORSHIP_ORDER = (AUTHORSHIP_HUMAN_CONFIRMED, AUTHORSHIP_LIKELY_HUMAN)
 EXAMPLE_EXCLUDED_POLICY_RULES = {RULE_AI_SIGNATURE_PHRASE, RULE_PURCHASE_PRESSURE_CLOSING}
 
 AUTO_POST_MIN_RATING = 4.0
-AUTO_POST_MAX_REVIEW_AGE_DAYS = 30
 AUTO_POST_MAX_DRAFT_AGE_DAYS = 7
 DAILY_DRAFT_LOOKBACK_DAYS = 3
 
@@ -50,7 +49,6 @@ AUTO_POST_BLOCKER_LABELS: dict[str, str] = {
     "rating_requires_admin_review": "3점 리뷰는 관리자 검토 후 개별 게시 대상입니다.",
     "rating_requires_admin_direct": "1~2점 또는 평점 미상 리뷰는 관리자가 직접 처리합니다.",
     "sensitive_review": "피부 이상·알레르기·두통 등 신체 반응·임신·수유·탈모·모발 숱·환불·분쟁·심각한 불만 리뷰는 자동 게시에서 제외합니다.",
-    "review_older_than_30d": "최근 30일 이내 리뷰만 자동 게시 대상입니다.",
     "draft_not_v3": "v3 경로로 생성한 초안만 자동 게시 대상입니다(기존 초안 제외).",
     "draft_older_than_7d": "최근 7일 이내에 생성한 초안만 자동 게시 대상입니다.",
     "draft_not_approved": "승인된 초안만 게시할 수 있습니다.",
@@ -660,9 +658,6 @@ def evaluate_auto_post(
         reasons.append("sensitive_review")
     if reply_exists:
         reasons.append("review_already_replied")
-    written = _as_date(review_written_at)
-    if written is None or (today - written).days > AUTO_POST_MAX_REVIEW_AGE_DAYS:
-        reasons.append("review_older_than_30d")
     if str(prompt_version or "") != PROMPT_VERSION:
         reasons.append("draft_not_v3")
     generated = _as_utc_naive(draft_generated_at)
@@ -859,6 +854,36 @@ def build_ai_review_messages(
     return [{"role": "system", "content": AI_REVIEW_SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
 
+def build_ai_review_batch_messages(items: list[dict]) -> list[dict]:
+    safe_items: list[dict] = []
+    for item in items or []:
+        guide = item.get("guide") if isinstance(item.get("guide"), dict) else {}
+        safe_items.append(
+            {
+                "id": str(item.get("id") or "")[:80],
+                "product_title": _collapse(item.get("product_title")),
+                "rating": item.get("rating"),
+                "option_text": _collapse(item.get("option_text")),
+                "review_text": _collapse(item.get("review_text"))[:1200],
+                "reply_text": _collapse(item.get("reply_text"))[:1200],
+                "guide_facts": [
+                    _collapse((fact or {}).get("text"))[:500]
+                    for fact in list(guide.get("facts") or [])[:8]
+                    if _collapse((fact or {}).get("text"))
+                ],
+            }
+        )
+    user = (
+        "아래 리뷰 답글 후보들을 각각 독립적으로 검수해줘.\n"
+        "각 항목은 기존 자동 승인 규칙을 통과한 후보이지만, 리뷰 의도와 공식 가이드에 맞는지 다시 확인해야 한다.\n"
+        "출력은 반드시 JSON 객체 하나만 사용한다.\n"
+        "스키마: {\"items\":[{\"id\":\"입력 id\",\"verdict\":\"PASS 또는 HOLD\",\"codes\":[\"코드\"],\"reason\":\"짧은 한국어 사유\"}]}\n"
+        "입력 항목 수와 같은 수의 결과를 반환한다. 판단이 애매하면 HOLD다.\n"
+        f"검수 대상:\n{json.dumps(safe_items, ensure_ascii=False)}"
+    )
+    return [{"role": "system", "content": AI_REVIEW_SYSTEM_PROMPT}, {"role": "user", "content": user}]
+
+
 def parse_ai_review_response(content: object) -> dict:
     text = str(content or "").strip()
     if text.startswith("```"):
@@ -879,6 +904,35 @@ def parse_ai_review_response(content: object) -> dict:
     if verdict in {AI_REVIEW_PASS, AI_REVIEW_HOLD}:
         return {"verdict": AI_REVIEW_HOLD, "codes": sorted(set(codes or ["OTHER"])), "reason": reason}
     return {"verdict": AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "verdict_invalid"}
+
+
+def parse_ai_review_batch_response(content: object, expected_ids: list[str]) -> dict[str, dict]:
+    text = str(content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+    fallback = {
+        str(item_id): {"verdict": AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "batch_response_missing"}
+        for item_id in expected_ids
+    }
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return {
+            str(item_id): {"verdict": AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "batch_response_parse_failed"}
+            for item_id in expected_ids
+        }
+    rows = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return fallback
+    by_id: dict[str, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item_id = str(row.get("id") or "").strip()
+        if not item_id:
+            continue
+        by_id[item_id] = parse_ai_review_response(json.dumps(row, ensure_ascii=False))
+    return {str(item_id): by_id.get(str(item_id), fallback[str(item_id)]) for item_id in expected_ids}
 
 
 def ai_review_source(result: dict, model_name: str) -> str:
