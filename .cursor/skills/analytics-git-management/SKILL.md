@@ -25,7 +25,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .cursor/skills/analytics-git-manag
 
 - `releases/` — candidate 스냅샷
 - `calibration/` — 로컬 검토 증거
-- `backups/`, `tmp-local-edit-qa/`, `%LOCALAPPDATA%/`, `$dst`
+- `backups/`, `_backups/`, `_debug/`, `tmp-local-edit-qa/`, `%LOCALAPPDATA%/`, `$dst`
 - `docker/*.analytics_YYYYMMDD_HHMMSS.yml` 와 같은 시각별 compose/lock 복사본
 - `tmp_*.py`, 루트 `*.pdf`, `docs/ChatGPT Image *.png`
 - `.env`, credential, pem, 서비스 계정 JSON

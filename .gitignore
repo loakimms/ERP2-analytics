@@ -27,6 +27,7 @@ artifacts/
 upload_data/
 .tmp_sync/
 _debug/
+_backups/
 _backups_full/
 _from_erp2-dev/
 _moved_from_erp2-dev/

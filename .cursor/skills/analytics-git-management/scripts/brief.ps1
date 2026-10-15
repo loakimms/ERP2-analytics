@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 Set-Location (Resolve-Path (Join-Path $PSScriptRoot "..\..\..\..")).Path
 
 function Test-JunkPath([string]$Path) {
-  if ($Path -match '^(releases|calibration|backups|tmp-local-edit-qa|%LOCALAPPDATA%)/') { return $true }
+  if ($Path -match '^(releases|calibration|backups|_backups|_debug|tmp-local-edit-qa|%LOCALAPPDATA%)/') { return $true }
   if ($Path -eq '$dst' -or $Path -eq 'tmp_check_host_agent_js.py') { return $true }
   if ($Path -match '(?i)\.pdf$') { return $true }
   if ($Path -match '^docker/.+\.analytics_\d{8}_\d{6}\.(yml|lock)$') { return $true }
