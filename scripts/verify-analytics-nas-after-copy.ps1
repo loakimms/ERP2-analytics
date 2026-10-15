@@ -69,14 +69,12 @@ $bashCmd
 }
 
 function Invoke-Ssh([string] $bashCmd, [string] $label) {
-  $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((New-RemoteScript $bashCmd)))
-  & ssh.exe @sshOpts $sshTarget ("echo '" + $payload + "' | base64 -d | sh")
+  New-RemoteScript $bashCmd | & ssh.exe @sshOpts $sshTarget 'bash -s'
   Assert-Ok $label
 }
 
 function Invoke-SshCapture([string] $bashCmd, [string] $label) {
-  $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((New-RemoteScript $bashCmd)))
-  $out = & ssh.exe @sshOpts $sshTarget ("echo '" + $payload + "' | base64 -d | sh") 2>&1 | Out-String
+  $out = New-RemoteScript $bashCmd | & ssh.exe @sshOpts $sshTarget 'bash -s' 2>&1 | Out-String
   Assert-Ok $label
   return $out
 }
