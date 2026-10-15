@@ -4,6 +4,17 @@ import { useMaybeAuth } from '../auth/AuthProvider';
 import { getHostSetupDownloads } from '../layout/hostSetupDownloads';
 import { buildErp2ClientIpHeaders, discoverNasHostCdpIp } from '../layout/hostCdpClient';
 import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../hostAgentRelease';
+import {
+	UNIFIED_STATE_LABEL,
+	UNIFIED_STATE_TONE,
+	classifyAgentFetchError,
+	deriveCollectorOverview,
+	deriveTaskState,
+	type AgentErrorKind,
+	type CollectorAction,
+	type Indicator,
+	type UnifiedState,
+} from './dataCollectionStatus';
 
 const HOST_AGENT_LOCAL_ORIGIN = 'http://127.0.0.1:9230';
 const HOST_AGENT_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start';
@@ -144,6 +155,8 @@ type CollectorStatus = {
 	chromeUserDataDir?: string;
 	chromeProfileDir?: string;
 	chromeProfileLabel?: string;
+	agentErrorKind?: AgentErrorKind;
+	errorCount?: number;
 };
 
 type CollectorEvent = {
@@ -262,9 +275,9 @@ const sourceLabel: Record<string, string> = {
 };
 
 const runtimeLabel: Record<string, string> = {
-	nas: 'NAS 단독',
-	collector_pc: '24시간 PC Collector',
-	web_manual: '웹 수동',
+	nas: 'NAS',
+	collector_pc: 'PC',
+	web_manual: '수동',
 };
 
 const activeCollectionStatuses = new Set(['STARTED', 'RUNNING', 'POLLING', 'QUEUED', 'CLAIMED']);
@@ -272,16 +285,6 @@ const activeCollectionStatuses = new Set(['STARTED', 'RUNNING', 'POLLING', 'QUEU
 function normalizeManageNo(value: unknown): string {
 	return String(value ?? '').replace(/[^0-9A-Za-z_.:-]+/g, '').trim();
 }
-
-const manualImportItems = [
-	{ name: '순위 엑셀 업로드', current: '내 상품 추적 상세', plan: 'OpenAPI/CDP 순위 수집 안정화 후 복구용으로 축소' },
-	{ name: '광고 검색어 보고서 업로드', current: '광고 검색어 분석', plan: 'SearchAd API 수집 우선, 누락 보정용 업로드로 유지' },
-	{ name: '광고 소재 보고서 업로드', current: '소재 분석', plan: 'SearchAd API 또는 리포트 API로 자동화 검토' },
-	{ name: 'GFA 성과보고서 업로드', current: '설정 > 데이터 수집', plan: 'Collector 작업 실패/누락 시 복구용 업로드로 유지' },
-	{ name: '구매 키워드 엑셀 업로드', current: '구매 키워드 분석', plan: 'Commerce/Bizdata API 수집 우선, 파일은 예외 복구용' },
-	{ name: '스마트스토어 리뷰 파일 업로드', current: '리뷰 분석', plan: 'Collector PC/CDP 리뷰 수집으로 단계적 대체' },
-	{ name: '카테고리 사전 업로드', current: '설정 > 카테고리 사전', plan: '운영 기준 데이터라 유지, 자동 수집 대상 아님' },
-];
 
 function errToMsg(e: any): string {
 	const detail = e?.response?.data?.detail;
@@ -399,35 +402,125 @@ function getNasApiHost(apiBaseUrl: string): string | null {
 	}
 }
 
-type BadgeTone = 'ok' | 'warn' | 'danger' | 'muted';
+type BadgeTone = 'ok' | 'info' | 'warn' | 'danger' | 'muted';
+
+const TONE_COLORS: Record<BadgeTone, { bg: string; fg: string; border: string; dot: string }> = {
+	ok: { bg: 'rgba(34, 197, 94, 0.14)', fg: '#86efac', border: 'rgba(34, 197, 94, 0.42)', dot: '#22c55e' },
+	info: { bg: 'rgba(59, 130, 246, 0.16)', fg: '#93c5fd', border: 'rgba(59, 130, 246, 0.45)', dot: '#3b82f6' },
+	warn: { bg: 'rgba(245, 158, 11, 0.14)', fg: '#fcd34d', border: 'rgba(245, 158, 11, 0.45)', dot: '#f59e0b' },
+	danger: { bg: 'rgba(239, 68, 68, 0.15)', fg: '#fca5a5', border: 'rgba(239, 68, 68, 0.5)', dot: '#ef4444' },
+	muted: { bg: 'rgba(148, 163, 184, 0.12)', fg: '#cbd5e1', border: 'rgba(148, 163, 184, 0.32)', dot: '#64748b' },
+};
+
+const TEXT_SECONDARY = '#a3b1c6';
+const SUBTLE_BORDER = '1px solid rgba(148, 163, 184, 0.22)';
 
 function badgeStyle(tone: BadgeTone): React.CSSProperties {
-	const colors = {
-		ok: ['#dcfce7', '#166534'],
-		warn: ['#fef3c7', '#92400e'],
-		danger: ['#fee2e2', '#991b1b'],
-		muted: ['#e5e7eb', '#374151'],
-	} as const;
+	const c = TONE_COLORS[tone];
 	return {
 		display: 'inline-flex',
 		alignItems: 'center',
+		gap: 6,
 		borderRadius: 999,
-		padding: '3px 8px',
+		padding: '3px 10px',
 		fontSize: 12,
 		fontWeight: 800,
-		background: colors[tone][0],
-		color: colors[tone][1],
+		background: c.bg,
+		color: c.fg,
+		border: `1px solid ${c.border}`,
 		whiteSpace: 'nowrap',
 	};
+}
+
+function alertStyle(tone: BadgeTone): React.CSSProperties {
+	const c = TONE_COLORS[tone];
+	return {
+		borderRadius: 10,
+		padding: '9px 12px',
+		fontSize: 13,
+		fontWeight: 700,
+		lineHeight: 1.5,
+		background: c.bg,
+		color: c.fg,
+		border: `1px solid ${c.border}`,
+		whiteSpace: 'pre-line',
+	};
+}
+
+const detailsSummaryStyle: React.CSSProperties = { cursor: 'pointer', fontSize: 13, fontWeight: 800, color: TEXT_SECONDARY };
+
+function StateBadge(props: { state: UnifiedState; reason?: string; large?: boolean }): JSX.Element {
+	const tone = UNIFIED_STATE_TONE[props.state];
+	const c = TONE_COLORS[tone];
+	return (
+		<span
+			data-testid="unified-state-badge"
+			data-state={props.state}
+			style={{
+				...badgeStyle(tone),
+				...(props.large ? { fontSize: 16, padding: '6px 14px', fontWeight: 900 } : {}),
+			}}
+		>
+			<span aria-hidden style={{ width: props.large ? 10 : 8, height: props.large ? 10 : 8, borderRadius: 999, background: c.dot }} />
+			{UNIFIED_STATE_LABEL[props.state]}
+			{props.reason ? <span style={{ fontWeight: 700, opacity: 0.9 }}>· {props.reason}</span> : null}
+		</span>
+	);
+}
+
+function IndicatorCell(props: { title: string; value: Indicator }): JSX.Element {
+	const c = TONE_COLORS[props.value.tone];
+	return (
+		<div style={{ display: 'grid', gap: 4, padding: '10px 12px', borderRadius: 10, border: `1px solid ${c.border}`, background: 'rgba(15, 23, 42, 0.55)' }}>
+			<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>{props.title}</span>
+			<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 15, fontWeight: 900, color: c.fg }}>
+				<span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: c.dot }} />
+				{props.value.label}
+			</span>
+		</div>
+	);
 }
 
 function statusTone(status?: string | null): BadgeTone {
 	const s = String(status || '').toUpperCase();
 	if (['SUCCESS', 'DONE'].includes(s)) return 'ok';
-	if (['STARTED', 'QUEUED', 'CLAIMED', 'UPLOADING', 'WAITING_USER'].includes(s)) return 'warn';
-	if (['FAILED', 'PARTIAL'].includes(s)) return 'danger';
-	if (s === 'CANCELLED') return 'muted';
+	if (['STARTED', 'RUNNING', 'QUEUED', 'CLAIMED', 'UPLOADING'].includes(s)) return 'info';
+	if (['WAITING_USER', 'PARTIAL'].includes(s)) return 'warn';
+	if (s === 'FAILED') return 'danger';
 	return 'muted';
+}
+
+const JOB_STATUS_LABELS: Record<string, string> = {
+	SUCCESS: '성공',
+	DONE: '완료',
+	PARTIAL: '일부 완료',
+	FAILED: '실패',
+	CANCELLED: '사용자 중단',
+	SKIPPED: '건너뜀',
+	STARTED: '진행 중',
+	RUNNING: '진행 중',
+	CLAIMED: '진행 중',
+	UPLOADING: '저장 중',
+	QUEUED: '대기열',
+	WAITING_USER: '사용자 확인 필요',
+	READY: '준비',
+	INFO: '정보',
+};
+
+function jobStatusLabel(status?: string | null): string {
+	const s = String(status || '').toUpperCase();
+	if (!s) return '대기';
+	return JOB_STATUS_LABELS[s] || s;
+}
+
+function shortDateTime(raw?: string | number | null): string {
+	if (raw === null || raw === undefined || raw === '') return '';
+	const d = new Date(raw);
+	if (!Number.isFinite(d.getTime())) return String(raw);
+	const sameDay = d.toDateString() === new Date().toDateString();
+	return sameDay
+		? d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+		: d.toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 function isTerminalCollectorStatus(status?: string | null): boolean {
@@ -1100,6 +1193,8 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const collectorAutoUpdateAttemptedRef = useRef(false);
 	const [taskProgress, setTaskProgress] = useState<Record<string, TaskProgress>>(() => readStoredTaskProgress());
 	const [hoveredDescriptionTaskId, setHoveredDescriptionTaskId] = useState<string | null>(null);
+	const [hostAgentStoppedByUser, setHostAgentStoppedByUser] = useState(false);
+	const [statusRefreshing, setStatusRefreshing] = useState(false);
 	const [gfaReportFile, setGfaReportFile] = useState<File | null>(null);
 	const [gfaBusy, setGfaBusy] = useState(false);
 	const [gfaMessage, setGfaMessage] = useState<string | null>(null);
@@ -1174,6 +1269,29 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		opacity: 0.45,
 		pointerEvents: 'none',
 		cursor: 'not-allowed',
+	};
+	const collectorOverview = deriveCollectorOverview({
+		checked: Boolean(collectorStatus),
+		agentReachable: isHostAgentReachable,
+		agentErrorKind: collectorStatus?.agentErrorKind ?? null,
+		agentStoppedByUser: hostAgentStoppedByUser,
+		workerRunning: collectorStatus?.running === true,
+		workerState: collectorStatus?.state,
+		workerError: collectorStatus?.error,
+		workerErrorCount: collectorStatus?.errorCount,
+		workerJobId: collectorStatus?.jobId,
+		workerUpdatedAt: collectorStatus?.updated_at,
+		targetMatched: isCollectorWorkerTargetMatched,
+		versionMatched: isCollectorAgentLatest && isCollectorWorkerLatest,
+		nowMs: Date.now(),
+	});
+	const collectorActionHint: Record<CollectorAction, string> = {
+		agent_start: 'Host Agent [시작]을 눌러 주세요. 열리지 않으면 [실행기 다운로드] 후 실행합니다.',
+		agent_check: '[상태 확인]으로 다시 확인해 주세요. 계속 확인되지 않으면 Host Agent [시작]을 눌러 주세요.',
+		worker_start: 'Worker [시작]을 눌러 주세요.',
+		relogin_worker_start: '다시 로그인한 뒤 Worker [시작]을 눌러 주세요.',
+		upgrade: '[업데이트]를 눌러 Host Agent를 최신 버전으로 바꿔 주세요.',
+		refresh: '[상태 확인]을 눌러 다시 확인해 주세요.',
 	};
 
 	const authHeaders = async (): Promise<Record<string, string>> => {
@@ -1493,7 +1611,13 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			};
 			setCollectorStatus(merged);
 		} catch (e: any) {
-			setCollectorStatus({ running: false, state: 'UNREACHABLE', agentReachable: false, error: String(e?.message || e || '') });
+			setCollectorStatus({
+				running: false,
+				state: 'UNREACHABLE',
+				agentReachable: false,
+				error: String(e?.message || e || ''),
+				agentErrorKind: accessMode === 'nas' && /bridge|브리지/i.test(String(e?.message || '')) ? 'unknown' : classifyAgentFetchError(e),
+			});
 		}
 	};
 
@@ -1536,6 +1660,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			await refreshCollectorStatus();
 			return;
 		}
+		setHostAgentStoppedByUser(false);
 		setCollectorBusy(true);
 		setError('Host Agent 재시작을 요청했습니다. 브라우저의 외부 앱 열기 확인창이 뜨면 허용해 주세요.');
 		try {
@@ -1639,7 +1764,8 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			} catch {
 				// Agent shutdown can close the connection before the response is fully read.
 			}
-			setCollectorStatus({ running: false, state: 'UNREACHABLE', agentReachable: false });
+			setHostAgentStoppedByUser(true);
+			setCollectorStatus({ running: false, state: 'UNREACHABLE', agentReachable: false, agentErrorKind: 'unknown' });
 		} catch (e) {
 			setError(`Host Agent 중지 실패: ${errToMsg(e)}`);
 		} finally {
@@ -1701,6 +1827,19 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	useEffect(() => {
 		writeStoredTaskProgress(taskProgress);
 	}, [taskProgress]);
+
+	useEffect(() => {
+		if (collectorStatus?.agentReachable) setHostAgentStoppedByUser(false);
+	}, [collectorStatus?.agentReachable]);
+
+	const refreshStatusOnly = async () => {
+		setStatusRefreshing(true);
+		try {
+			await Promise.all([refreshCollectorStatus(), load({ background: true })]);
+		} finally {
+			setStatusRefreshing(false);
+		}
+	};
 
 	useEffect(() => {
 		let cancelled = false;
@@ -2055,226 +2194,367 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		}
 	};
 
+	const buildTaskView = (task: CollectionTask) => {
+		const latest = task.latest_job;
+		const latestStatus = String(latest?.status || '').toUpperCase();
+		const rawLatestCollector = (latest?.detail?.collector_job || null) as CollectorJobPublic | null;
+		const latestCollector =
+			isTerminalCollectorStatus(latestStatus) ||
+			(String(rawLatestCollector?.created_by_device_id || '').trim() &&
+				String(rawLatestCollector?.created_by_device_id || '').trim() !== collectorDeviceId)
+				? null
+				: rawLatestCollector;
+		const transientProgress = taskProgress[task.task_id] || null;
+		const latestStartedAt = latest?.started_at ? new Date(latest.started_at).getTime() : 0;
+		const transientStartedAt = transientProgress?.createdAt || 0;
+		let progress =
+			transientProgress && (!latestStartedAt || transientStartedAt >= latestStartedAt)
+				? transientProgress
+				: latestCollector
+					? { collectorJob: latestCollector, collectorJobId: latestCollector.job_id }
+					: transientProgress;
+		if (
+			latestCollector?.job_id &&
+			progress?.collectorJobId &&
+			latestCollector.job_id !== progress.collectorJobId
+		) {
+			progress = { collectorJob: latestCollector, collectorJobId: latestCollector.job_id };
+		}
+		const persistedCollectorEvents = (collectionJobEventsByJobId[latest?.job_id || ''] || [])
+			.map(collectorEventFromJobEvent)
+			.filter(Boolean) as CollectorEvent[];
+		const collectorEventsForJob = [
+			...collectorEvents.filter((event) => event.job_id && event.job_id === progress?.collectorJobId),
+			...persistedCollectorEvents,
+		].sort((a, b) => collectorEventTimeMs(a) - collectorEventTimeMs(b));
+		const newestCollectorEvent = progress?.collectorJob?.last_event || collectorEventsForJob.slice(-1)[0] || null;
+		const eventWithProgress = [progress?.collectorJob?.last_event || null, ...collectorEventsForJob]
+			.filter(Boolean)
+			.reverse()
+			.find((event) => collectorProgressCount(null, event as CollectorEvent, null)) as CollectorEvent | undefined;
+		const lastProgressEvent = newestCollectorEvent;
+		const scopedCollectorStatus = collectorStatusForJob(collectorStatus, progress?.collectorJobId || null);
+		const resultSummary = formatCollectionResult(latest, task.latest_success_job || latestSuccessByTask.get(task.task_id) || null);
+		const savedRankProgressCount = collectionProgressFromTaskSavedRows(task);
+		const isTerminalHostCollectorJob = task.source_type === 'host_cdp' && isTerminalCollectorStatus(latestStatus);
+		const terminalProgressCount = isTerminalHostCollectorJob ? collectionProgressFromJob(latest) : null;
+		const terminalProgressMessage = isTerminalHostCollectorJob ? resultSummary.detail : null;
+		const progressStatus = isTerminalHostCollectorJob
+			? latestStatus
+			: progress?.collectorJob?.status || lastProgressEvent?.status || (task.source_type === 'host_cdp' ? latestStatus : null);
+		const progressMessage = isTerminalHostCollectorJob
+			? terminalProgressMessage
+			: progress?.message || (progress ? collectorProgressMessage(progress.collectorJob, lastProgressEvent, scopedCollectorStatus) : null) || terminalProgressMessage;
+		const liveProgressCount =
+			collectorProgressCount(progress?.collectorJob || null, lastProgressEvent, scopedCollectorStatus) ||
+			(eventWithProgress ? collectorProgressCount(null, eventWithProgress, null) : null);
+		const organicRankResumeBase = Number(
+			progress?.collectorJob?.params?.resume_skipped_keywords ??
+			latest?.detail?.collector_job?.params?.resume_skipped_keywords ??
+			savedRankProgressCount?.current ??
+			0,
+		);
+		const combinedOrganicRankProgressCount =
+			savedRankProgressCount && liveProgressCount && task.task_id === 'rank_openapi'
+				? formatProgressCount(organicRankResumeBase + liveProgressCount.current, savedRankProgressCount.total)
+				: savedRankProgressCount;
+		const progressCount =
+			combinedOrganicRankProgressCount ||
+			terminalProgressCount ||
+			liveProgressCount;
+		const isRetryProgress = isRetryIncompleteCollectorJob(progress?.collectorJob || null, lastProgressEvent || eventWithProgress || null, scopedCollectorStatus);
+		const progressDisplayPrefix = combinedOrganicRankProgressCount && liveProgressCount ? '수집진행' : savedRankProgressCount ? '수집완료' : isRetryProgress ? '이어받기 대상' : '수집현황';
+		const collectorDateRange = formatCollectorDateRange(progress?.collectorJob || latestCollector);
+		const savedDateSummary = formatSavedByDate(latest);
+		const pendingCollectionSummary = formatPendingCollection(task);
+		const nonOperatingCollectionNote = formatNonOperatingCollectionNote(task);
+		const isSaving = savingTaskId === task.task_id;
+		const isRunning = Boolean(runningTasks[task.task_id]);
+		const isCancelling = Boolean(cancellingTasks[task.task_id]);
+		const isNasRuntimeTask = String(task.preferred_runtime || '') === 'nas';
+		const canRunInCurrentAccess = task.runnable && (!isNasRuntimeTask || accessMode === 'local' || accessMode === 'nas');
+		const canEditScheduleInCurrentAccess = accessMode === 'local' || accessMode === 'nas';
+		const runDisabledReason = !task.runnable
+			? '아직 직접 실행이 연결되지 않은 작업입니다.'
+			: !canRunInCurrentAccess
+				? '접속 환경을 확인할 수 없어 NAS 작업 실행을 막았습니다.'
+				: accessMode === 'local' && isNasRuntimeTask
+					? '로컬 접속 기준으로 로컬 DB에 저장됩니다. 운영 NAS 설정은 NAS URL에서 별도로 관리됩니다.'
+					: undefined;
+		const isCollectorTask = task.source_type === 'host_cdp';
+		const isCollectorActive = isCollectorTask && Boolean(progress?.collectorJobId) && !isTerminalCollectorStatus(progressStatus);
+		const isRankOpenapiServerActive =
+			task.task_id === 'rank_openapi' &&
+			activeCollectionStatuses.has(latestStatus);
+		const canCancelActiveTask = isCollectorActive || isRankOpenapiServerActive;
+		const supportsRetryIncomplete = Boolean(task.supports_retry_incomplete) || task.task_id === 'ad_rank_diagnosis_cdp';
+		const hasAdRankResumeTargets = task.task_id === 'ad_rank_diagnosis_cdp' && Number(adRankRetryPreview?.retry_unit_count || 0) > 0;
+		const prefersResumeRun = task.task_id === 'ad_rank_diagnosis_cdp' && supportsRetryIncomplete && hasAdRankResumeTargets;
+		const isReviewReplyBackfillTask = task.task_id === 'review_reply_backfill';
+		const isOrganicRankTask = task.task_id === 'rank_openapi';
+		const showRetryIncompleteButton = supportsRetryIncomplete && !canCancelActiveTask && (task.task_id !== 'ad_rank_diagnosis_cdp' || hasAdRankResumeTargets);
+		const inlineError = formatInlineCollectionError(latest);
+		const displayResultSummary = canCancelActiveTask
+			? {
+				tone: 'info' as const,
+				title: '진행 중',
+				detail: isRankOpenapiServerActive
+					? '검색/쇼핑 순위 수집이 서버에서 진행 중입니다.'
+					: collectorDateRange
+						? `${collectorDateRange} 데이터를 수집 중입니다. 완료 후 저장 검증을 진행합니다.`
+						: 'PC 수집기가 수집 중입니다. 완료 후 저장 검증을 진행합니다.',
+			}
+			: resultSummary;
+		const isServerSideActive = !isCollectorTask && activeCollectionStatuses.has(latestStatus);
+		const unified = deriveTaskState({
+			enabled: task.enabled,
+			runnable: task.runnable,
+			sourceType: task.source_type,
+			active: canCancelActiveTask || isServerSideActive,
+			queuedWithoutWorker: isCollectorActive && String(progressStatus || '').toUpperCase() === 'QUEUED' && collectorStatus?.running !== true,
+			latestStatus,
+			hasLatest: Boolean(latest),
+			resultTone: resultSummary.tone,
+			resultTitle: resultSummary.title,
+			hasPendingCollection: Boolean(pendingCollectionSummary),
+		});
+		return {
+			task,
+			latest,
+			progress,
+			progressStatus,
+			progressMessage,
+			progressCount,
+			progressDisplayPrefix,
+			isRetryProgress,
+			collectorDateRange,
+			savedDateSummary,
+			pendingCollectionSummary,
+			nonOperatingCollectionNote,
+			lastProgressEvent,
+			isSaving,
+			isRunning,
+			isCancelling,
+			canRunInCurrentAccess,
+			canEditScheduleInCurrentAccess,
+			runDisabledReason,
+			isCollectorTask,
+			isCollectorActive,
+			isRankOpenapiServerActive,
+			canCancelActiveTask,
+			prefersResumeRun,
+			isReviewReplyBackfillTask,
+			isOrganicRankTask,
+			showRetryIncompleteButton,
+			inlineError,
+			displayResultSummary,
+			unified,
+		};
+	};
+	const taskViews = tasks.map(buildTaskView);
+	const collectorTaskViews = taskViews.filter((view) => view.task.source_type !== 'manual_import');
+	const manualTaskViews = taskViews.filter((view) => view.task.source_type === 'manual_import');
+	const taskStateCounts = taskViews.reduce(
+		(acc, view) => {
+			acc[view.unified.state] = (acc[view.unified.state] || 0) + 1;
+			return acc;
+		},
+		{} as Partial<Record<UnifiedState, number>>,
+	);
+	const activeWorkerJobId = String(collectorStatus?.jobId || '').trim();
+	const activeWorkerTaskView = activeWorkerJobId ? taskViews.find((view) => String(view.progress?.collectorJobId || '') === activeWorkerJobId) || null : null;
+	const activeWorkerProgress = collectorOverview.workerActive ? collectorProgressCount(null, null, collectorStatus) : null;
+	const taskLabelById = new Map(tasks.map((t) => [t.task_id, t.label] as const));
+	const collectorSubline = collectorOverview.workerActive
+		? [
+				activeWorkerTaskView?.task.label || '',
+				activeWorkerProgress ? formatProgressDisplay(activeWorkerProgress, '수집현황') : '수집현황 확인중/전체미확인',
+			]
+				.filter(Boolean)
+				.join(' · ')
+		: '';
+
 	return (
 		<div style={{ display: 'grid', gap: 16 }}>
-			<div className="card">
-				<div className="card-title">데이터 수집</div>
-				<p style={{ margin: '8px 0 0', color: '#64748b', lineHeight: 1.6 }}>
-					API, NAS 배치, CDP, 파일 업로드로 흩어진 수집을 중앙에서 관리합니다. NAS에서 가능한 작업은 NAS가 직접 실행하고,
-					로그인/브라우저가 필요한 작업은 24시간 켜진 일반 PC의 설치형 Collector가 백그라운드에서 가져가 실행합니다.
-				</p>
-				<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
-					<span style={badgeStyle('muted')}>전체 {summary.total}</span>
-					<span style={badgeStyle('ok')}>NAS 단독 {summary.nas}</span>
-					<span style={badgeStyle('warn')}>Collector PC {summary.collector}</span>
-					<span style={badgeStyle('danger')}>수동 업로드 잔존 {summary.manual}</span>
-					<span style={badgeStyle(accessMode === 'local' ? 'warn' : accessMode === 'nas' ? 'ok' : 'muted')}>{accessModeLabel}</span>
+			<div className="card" style={{ display: 'grid', gap: 10 }}>
+				<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+					<div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+						<div className="card-title">데이터 수집</div>
+						<span style={badgeStyle(accessMode === 'local' ? 'warn' : accessMode === 'nas' ? 'ok' : 'danger')} title={accessModeLabel}>
+							{accessMode === 'local' ? '로컬 DB에 저장' : accessMode === 'nas' ? 'NAS DB에 저장' : '접속 환경 확인 불가'}
+						</span>
+					</div>
+					<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }} data-testid="collection-state-counts">
+						<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>운영 현황</span>
+						<StateBadge state="running" reason={String(taskStateCounts.running || 0)} />
+						<StateBadge state="attention" reason={String(taskStateCounts.attention || 0)} />
+						<StateBadge state="failed" reason={String(taskStateCounts.failed || 0)} />
+					</div>
 				</div>
-				<div style={{ marginTop: 8, fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
-					{accessMode === 'local'
-						? '개발 PC 로컬 접속에서는 수집 결과가 로컬 DB에 저장됩니다. NAS DB와 맞출 때는 메뉴동기화의 양방향 DB 맞춤을 사용하세요.'
-						: accessMode === 'nas'
-							? 'NAS 접속 또는 24시간 운영 PC에서는 수집 결과와 자동 스케줄 설정이 NAS DB에 저장됩니다.'
-							: '접속 환경을 판별하지 못해 NAS 전용 작업 실행이 제한될 수 있습니다.'}
+				<div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, color: TEXT_SECONDARY }} data-testid="collection-type-counts">
+					<span>유형별 등록</span>
+					<span>전체 {summary.total}</span>
+					<span>NAS {summary.nas}</span>
+					<span>PC {summary.collector}</span>
+					<span>수동 업로드 {summary.manual}</span>
 				</div>
+				{accessMode === 'unknown' ? <div style={alertStyle('warn')}>접속 환경을 판별하지 못해 NAS 작업 실행이 제한될 수 있습니다.</div> : null}
 			</div>
 
-			{error ? <div className="card" style={{ color: '#b91c1c', fontWeight: 800 }}>{error}</div> : null}
-
-			<div className="card" style={{ display: 'grid', gap: 12 }}>
-				<div className="card-title">24시간 PC Collector</div>
-				<div style={{ color: '#64748b', lineHeight: 1.6 }}>
-					NAS에서 모든 수집이 가능하면 필요 없지만, 로그인/CDP/브라우저 세션이 필요한 작업은 개발 PC가 아닌 일반 PC에 Collector를
-					설치해 운영할 수 있습니다. 이 PC는 켜져 있기만 하면 중앙 작업을 백그라운드에서 가져갑니다.
-				</div>
-				<div style={{ display: 'grid', gap: 10 }}>
-					<div style={{ display: 'grid', gap: 6 }}>
-						<div style={{ fontSize: 12, fontWeight: 900, color: '#94a3b8' }}>상태</div>
-						<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-							<span style={badgeStyle(hostAgentHealthTone)}>
-								{hostAgentHealthLabel}
-							</span>
-							<span style={badgeStyle(workerHealthTone)}>
-								{workerHealthLabel}
-							</span>
-							<span style={badgeStyle('muted')}>
-								Web 요구 Agent No. {REQUIRED_HOST_AGENT_MANAGE_NO}
-							</span>
-							<span style={badgeStyle(isCollectorAgentLatest ? 'ok' : !isHostAgentReachable ? 'danger' : 'warn')}>
-								실행 Agent No. {collectorAgentManageNo || '미확인'}
-								{isCollectorAgentLatest ? ' · 적용됨' : ' · 미적용'}
-							</span>
-							{collectorStatus?.running ? (
-								<span style={badgeStyle(isCollectorWorkerReady ? 'ok' : 'warn')}>
-									실행 Worker No. {collectorWorkerManageNo || '미확인'}
-									{isCollectorWorkerReady ? ' · 적용됨' : !isCollectorWorkerTargetMatched ? ' · 연결 대상 재시작 필요' : ' · 미적용'}
-								</span>
-							) : null}
+			<div className="card" style={{ display: 'grid', gap: 14 }} data-testid="pc-collector-status">
+				<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+					<div style={{ display: 'grid', gap: 8 }}>
+						<div className="card-title">PC 수집기 운영 상태</div>
+						<div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+							<StateBadge state={collectorOverview.state} reason={collectorOverview.reason} large />
+							{collectorSubline ? <span style={{ fontSize: 13, fontWeight: 700, color: '#cbd5e1' }}>{collectorSubline}</span> : null}
 						</div>
 					</div>
-					<div style={{ display: 'grid', gap: 8, border: '1px solid rgba(148, 163, 184, 0.22)', borderRadius: 12, padding: 12, background: 'rgba(15, 23, 42, 0.38)' }}>
-						<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-							<div style={{ fontSize: 12, fontWeight: 900, color: '#94a3b8' }}>CDP 브라우저 환경</div>
-							<span style={badgeStyle('muted')}>기본 CDP 프로필 사용</span>
-						</div>
-						<div style={{ fontSize: 12, color: '#64748b', lineHeight: 1.5 }}>
-							계정별 Chrome 프로필 선택은 사용하지 않습니다. Collector는 Host Agent의 기본 CDP 브라우저 환경으로 실행되며,
-							필요한 로그인 세션은 해당 기본 CDP 창에 유지됩니다.
-						</div>
-						{collectorStatus?.chromeUserDataDir ? (
-							<div style={{ fontSize: 12, color: '#64748b' }}>
-								실행 CDP 경로: {collectorStatus.chromeUserDataDir} · {collectorStatus?.chromeProfileDir || 'Default'}
-							</div>
+					<button type="button" className="btn-ghost" onClick={() => void refreshStatusOnly()} disabled={statusRefreshing}>
+						{statusRefreshing ? '확인 중' : '상태 확인'}
+					</button>
+				</div>
+
+				<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+					<IndicatorCell title="Host Agent" value={collectorOverview.agent} />
+					<IndicatorCell title="Worker" value={collectorOverview.worker} />
+					<IndicatorCell title="서버 연결" value={collectorOverview.server} />
+					<IndicatorCell title="버전" value={collectorOverview.version} />
+				</div>
+
+				<div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12, color: TEXT_SECONDARY }}>
+					<span>마지막 Worker 갱신 {collectorStatus?.running && collectorStatus.updated_at ? shortDateTime(collectorStatus.updated_at) : '-'}</span>
+					<span>Agent 응답 {isHostAgentReachable && collectorStatus?.healthTime ? shortDateTime(collectorStatus.healthTime) : '-'}</span>
+				</div>
+
+				{collectorOverview.action ? (
+					<div style={alertStyle(UNIFIED_STATE_TONE[collectorOverview.state] === 'muted' ? 'warn' : UNIFIED_STATE_TONE[collectorOverview.state])}>
+						{collectorActionHint[collectorOverview.action]}
+					</div>
+				) : null}
+
+				<div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+					<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', padding: '6px 10px', borderRadius: 10, border: SUBTLE_BORDER }}>
+						<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>Host Agent</span>
+						{isHostAgentReachable ? (
+							<button type="button" className="btn-ghost" onClick={() => void stopHostAgent()} disabled={!hostAgentStopEnabled}>
+								중지
+							</button>
+						) : (
+							<button type="button" className="btn-primary" onClick={() => void checkOrRestartHostAgent()} disabled={collectorBusy || !collectorStatus}>
+								시작
+							</button>
+						)}
+						{!isHostAgentReachable && collectorStatus && hostAgentStartDownload ? (
+							<a
+								className="btn-ghost"
+								href={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.path}
+								download={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.downloadName}
+								aria-disabled={hostAgentLauncherDisabled}
+								style={hostAgentLauncherDisabled ? disabledActionStyle : undefined}
+								title={hostAgentLauncherTitle}
+							>
+								실행기 다운로드
+							</a>
+						) : null}
+						{isHostAgentReachable && (!isCollectorAgentLatest || !isCollectorWorkerLatest) ? (
+							<button type="button" className="btn-primary" onClick={() => void upgradeHostAgent()} disabled={collectorBusy}>
+								{collectorAutoUpdating ? '업데이트 중' : '업데이트'}
+							</button>
 						) : null}
 					</div>
-					<div style={{ display: 'grid', gap: 6 }}>
-						<div style={{ fontSize: 12, fontWeight: 900, color: '#94a3b8' }}>동작</div>
-						<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-							<div
-								style={{
-									display: 'flex',
-									gap: 8,
-									flexWrap: 'wrap',
-									alignItems: 'center',
-									border: '1px solid rgba(148, 163, 184, 0.28)',
-									borderRadius: 10,
-									padding: '8px 10px',
-									background: 'rgba(15, 23, 42, 0.55)',
-								}}
-							>
-								<span style={{ fontSize: 12, fontWeight: 900, color: '#94a3b8' }}>Host Agent</span>
-								<button type="button" className={isHostAgentReachable ? 'btn-ghost' : 'btn-primary'} onClick={() => void checkOrRestartHostAgent()} disabled={collectorBusy}>
-									{hostAgentStatusButtonLabel}
-								</button>
-								{isHostAgentReachable && (!isCollectorAgentLatest || !isCollectorWorkerLatest) ? (
-									<button type="button" className="btn-primary" onClick={() => void upgradeHostAgent()} disabled={collectorBusy}>
-										{collectorAutoUpdating ? '업그레이드 중' : '업그레이드'}
-									</button>
-								) : null}
-								{hostAgentStartDownload ? (
-									<a
-										className={hostAgentLauncherDisabled ? 'btn-ghost' : 'btn-primary'}
-										href={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.path}
-										download={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.downloadName}
-										aria-disabled={hostAgentLauncherDisabled}
-										style={hostAgentLauncherDisabled ? { ...disabledActionStyle, background: '#334155', color: '#94a3b8' } : undefined}
-										title={hostAgentLauncherTitle}
-									>
-										{hostAgentLauncherLabel}
-									</a>
-								) : null}
-								<button type="button" className={hostAgentStopEnabled ? 'btn-primary' : 'btn-ghost'} onClick={() => void stopHostAgent()} disabled={!hostAgentStopEnabled}>
-									중지
-								</button>
-							</div>
-							<div
-								style={{
-									display: 'flex',
-									gap: 8,
-									flexWrap: 'wrap',
-									alignItems: 'center',
-									border: '1px solid rgba(148, 163, 184, 0.28)',
-									borderRadius: 10,
-									padding: '8px 10px',
-									background: 'rgba(15, 23, 42, 0.55)',
-								}}
-							>
-								<span style={{ fontSize: 12, fontWeight: 900, color: '#94a3b8' }}>백그라운드</span>
-								<button type="button" className="btn-primary" onClick={() => void startCollector()} disabled={backgroundStartDisabled}>
-									시작
-								</button>
-								<button type="button" className={stopCollectorEnabled ? 'btn-primary' : 'btn-ghost'} onClick={() => void stopCollector()} disabled={!stopCollectorEnabled}>
-									중지
-								</button>
-							</div>
-						</div>
-					</div>
-				</div>
-				<div style={{ fontSize: 12, color: isCollectorAgentLatest && isCollectorWorkerReady ? '#64748b' : '#92400e', lineHeight: 1.6, display: 'grid', gap: 2 }}>
-					<div>
-						Web 이미지 요구값: Agent No. {REQUIRED_HOST_AGENT_MANAGE_NO} · 버전 {REQUIRED_HOST_AGENT_VERSION}
-					</div>
-					<div>
-						실제 실행 Agent: No. {collectorAgentManageNo || '미확인'} · 버전 {collectorAgentVersion || '미확인'}
-					</div>
-					{collectorStatus?.running ? (
-						<div>
-							실제 실행 Worker: No. {collectorWorkerManageNo || '미확인'} · 버전 {collectorWorkerVersion || '미확인'}
-						</div>
-					) : null}
-					{collectorStatus?.running && !isCollectorWorkerTargetMatched ? (
-						<div>
-							Worker API: 현재 {collectorApiBaseUrl || '미확인'} · 필요 {expectedCollectorApiBaseUrl}
-							{!isCollectorWorkerDeviceMatched ? ` · Worker Device: 현재 ${collectorStatusDeviceId || '미확인'} · 필요 ${collectorWorkerDeviceId}` : ''}
-						</div>
-					) : null}
-					<div>
-						{collectorStatus?.healthTime ? `Agent health 시각: ${collectorStatus.healthTime}` : ''}
-						{collectorStatus?.checkedAt ? ` · UI 확인 시각: ${collectorStatus.checkedAt}` : ''}
-						{collectorStatus?.updated_at ? ` · Worker 갱신 시각: ${collectorStatus.updated_at}` : ''}
-					</div>
-					<br />
-					{!isCollectorWorkerTargetMatched
-						? 'Worker가 현재 접속 환경과 다른 API 또는 브라우저 device id에 연결되어 있습니다. 백그라운드 시작을 누르면 현재 브라우저 기준으로 재시작합니다.'
-						: isWorkerAuthError
-							? 'Worker가 NAS API 인증에 실패했습니다. 중지 후 화면을 새로고침하거나 다시 로그인한 뒤 백그라운드 시작을 눌러 주세요.'
-						: isWorkerTransientAuthRetry
-							? 'Worker가 일시적인 인증 응답을 받아 자동 재시도 중입니다. 연속 실패가 누적될 때만 인증 오류로 전환됩니다.'
-						: 'Host Agent가 꺼져 있으면 브라우저 보안상 실행기 다운로드로 동작합니다. 실행기를 열면 상태가 자동 갱신됩니다.'}
-				</div>
-				{collectorStatus?.apiBaseUrl ? <div style={{ fontSize: 12, color: '#64748b' }}>연결 API: {collectorStatus.apiBaseUrl}</div> : null}
-				<div style={{ display: 'grid', gap: 6 }}>
-					<div style={{ fontSize: 12, fontWeight: 900, color: '#94a3b8' }}>설치/보조 실행 파일</div>
-					<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-					{otherHostSetupDownloads.map((d) => (
-						<a key={d.path} className="btn-ghost" href={d.path} download={d.downloadName}>
-							{d.label}
-						</a>
-					))}
-					</div>
-				</div>
-				<div style={{ display: 'grid', gap: 6 }}>
-					<div style={{ fontWeight: 900, fontSize: 13 }}>최근 Collector 이벤트</div>
-					{collectorEvents.length === 0 ? <div style={{ fontSize: 12, color: '#64748b' }}>아직 중앙 이벤트가 없습니다.</div> : null}
-					{collectorEvents.slice(-5).reverse().map((event, idx) => (
-						<div key={`${event.time || ''}-${event.device_id || ''}-${idx}`} style={{ fontSize: 12, color: '#64748b' }}>
-							<span style={badgeStyle(statusTone(event.status))}>{event.status || 'INFO'}</span>{' '}
-							{event.device_id || 'unknown'} · {formatCollectorNote(event.note, 240)} · {event.time ? new Date(event.time).toLocaleString() : '-'}
-						</div>
-					))}
-				</div>
-			</div>
-
-			<div className="card" style={{ display: 'grid', gap: 12 }}>
-				<div className="card-title">GFA 성과보고서 복구용 업로드</div>
-				<div style={{ color: '#64748b', lineHeight: 1.6 }}>
-					GFA 표준 수집은 아래 “수집 작업”의 GFA 성과보고서 작업에서 실행/스케줄/진행 상태를 관리합니다.
-					이 업로드는 Collector 실패나 누락 데이터 복구가 필요할 때만 `result.csv` 또는 `ReportDownload_*.zip`을 직접 넣는 예외 경로입니다.
-				</div>
-				<div
-					style={{
-						display: 'grid',
-						gap: 10,
-						border: '1px solid rgba(148, 163, 184, 0.28)',
-						borderRadius: 12,
-						padding: 12,
-						background: 'rgba(15, 23, 42, 0.55)',
-					}}
-				>
-					<div style={{ fontSize: 12, fontWeight: 900, color: '#94a3b8' }}>복구용 파일 업로드</div>
-					<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-						<input type="file" accept=".csv,.zip" onChange={(e) => setGfaReportFile(e.target.files?.[0] ?? null)} />
-						<button type="button" className="btn-primary" onClick={() => void uploadGfaReport()} disabled={gfaBusy}>
-							GFA 보고서 업로드
+					<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', padding: '6px 10px', borderRadius: 10, border: SUBTLE_BORDER }}>
+						<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>Worker</span>
+						<button type="button" className={backgroundStartDisabled ? 'btn-ghost' : 'btn-primary'} onClick={() => void startCollector()} disabled={backgroundStartDisabled}>
+							시작
+						</button>
+						<button type="button" className="btn-ghost" onClick={() => void stopCollector()} disabled={!stopCollectorEnabled}>
+							중지
 						</button>
 					</div>
 				</div>
-				{gfaMessage ? (
-					<div style={{ fontSize: 12, color: /완료|생성됨|생성했습니다/.test(gfaMessage) ? '#bbf7d0' : '#fecaca', lineHeight: 1.5 }}>
-						{gfaMessage}
+
+				<details>
+					<summary style={detailsSummaryStyle}>도움말 · 설치 파일</summary>
+					<div style={{ display: 'grid', gap: 10, marginTop: 10, padding: 12, borderRadius: 10, border: SUBTLE_BORDER, fontSize: 13, color: '#cbd5e1', lineHeight: 1.6 }}>
+						<div>
+							PC 수집기는 로그인·브라우저가 필요한 수집 작업을 이 PC에서 자동으로 처리합니다. NAS에서 가능한 작업은 NAS가 직접 실행합니다.
+							<br />
+							Host Agent(실행기)와 Worker(백그라운드 수집)가 모두 정상이어야 예약된 PC 작업이 실행됩니다.
+							<br />
+							로그인 세션은 Host Agent의 기본 CDP Chrome 창에 유지되며, 계정별 프로필 선택은 사용하지 않습니다.
+						</div>
+						<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+							{hostSetupDownloads.map((d) => (
+								<a key={d.path} className="btn-ghost" href={d.path} download={d.downloadName}>
+									{d.label}
+								</a>
+							))}
+						</div>
 					</div>
-				) : null}
+				</details>
+
+				<details data-testid="pc-collector-diagnostics">
+					<summary style={detailsSummaryStyle}>상세 진단</summary>
+					<div style={{ display: 'grid', gap: 12, marginTop: 10, padding: 12, borderRadius: 10, border: SUBTLE_BORDER, background: 'rgba(15, 23, 42, 0.45)' }}>
+						<div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '4px 14px', fontSize: 12, color: '#cbd5e1' }}>
+							<span style={{ color: TEXT_SECONDARY }}>Web 요구 Agent</span>
+							<span>No. {REQUIRED_HOST_AGENT_MANAGE_NO} · {REQUIRED_HOST_AGENT_VERSION}</span>
+							<span style={{ color: TEXT_SECONDARY }}>실행 Agent</span>
+							<span>No. {collectorAgentManageNo || '미확인'} · {collectorAgentVersion || '미확인'}</span>
+							<span style={{ color: TEXT_SECONDARY }}>실행 Worker</span>
+							<span>{collectorStatus?.running ? `No. ${collectorWorkerManageNo || '미확인'} · ${collectorWorkerVersion || '미확인'}` : '중지'}</span>
+							<span style={{ color: TEXT_SECONDARY }}>Worker 상태 코드</span>
+							<span>
+								{collectorStatus?.state || '-'}
+								{collectorStatus?.jobId ? ` · job ${collectorStatus.jobId}` : ''}
+								{collectorStatus?.reason ? ` · ${collectorStatus.reason}` : ''}
+								{collectorStatus?.attempt ? ` · ${collectorStatus.attempt}회차` : ''}
+							</span>
+							{collectorStatus?.error ? (
+								<>
+									<span style={{ color: TEXT_SECONDARY }}>최근 오류</span>
+									<span style={{ overflowWrap: 'anywhere' }}>{formatCollectorNote(collectorStatus.error, 240)}</span>
+								</>
+							) : null}
+							<span style={{ color: TEXT_SECONDARY }}>연결 API</span>
+							<span style={{ overflowWrap: 'anywhere' }}>
+								현재 {collectorApiBaseUrl || '미확인'} · 필요 {expectedCollectorApiBaseUrl}
+							</span>
+							<span style={{ color: TEXT_SECONDARY }}>Worker Device</span>
+							<span style={{ overflowWrap: 'anywhere' }}>
+								현재 {collectorStatusDeviceId || '미확인'} · 필요 {collectorWorkerDeviceId}
+							</span>
+							<span style={{ color: TEXT_SECONDARY }}>CDP 경로</span>
+							<span style={{ overflowWrap: 'anywhere' }}>
+								{collectorStatus?.chromeUserDataDir ? `${collectorStatus.chromeUserDataDir} · ${collectorStatus?.chromeProfileDir || 'Default'}` : '기본 CDP 프로필'}
+							</span>
+							<span style={{ color: TEXT_SECONDARY }}>Agent 주소</span>
+							<span>{HOST_AGENT_LOCAL_ORIGIN}</span>
+							<span style={{ color: TEXT_SECONDARY }}>시각</span>
+							<span>
+								{collectorStatus?.healthTime ? `Agent health ${collectorStatus.healthTime}` : 'Agent health -'}
+								{collectorStatus?.updated_at ? ` · Worker 갱신 ${collectorStatus.updated_at}` : ''}
+								{collectorStatus?.checkedAt ? ` · UI 확인 ${collectorStatus.checkedAt}` : ''}
+							</span>
+						</div>
+						<div style={{ display: 'grid', gap: 6 }}>
+							<div style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>최근 Collector 이벤트 (서버 heartbeat는 5분 주기)</div>
+							{collectorEvents.length === 0 ? <div style={{ fontSize: 12, color: TEXT_SECONDARY }}>이벤트 없음</div> : null}
+							{collectorEvents.slice(-5).reverse().map((event, idx) => (
+								<div key={`${event.time || ''}-${event.device_id || ''}-${idx}`} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, color: '#cbd5e1', flexWrap: 'wrap' }}>
+									<span style={badgeStyle(statusTone(event.status))}>{jobStatusLabel(event.status || 'INFO')}</span>
+									<span style={{ color: TEXT_SECONDARY }}>{event.device_id || 'unknown'}</span>
+									<span style={{ flex: '1 1 240px', minWidth: 0, overflowWrap: 'anywhere' }}>{formatCollectorNote(event.note, 240)}</span>
+									<span style={{ color: TEXT_SECONDARY, whiteSpace: 'nowrap' }}>{event.time ? new Date(event.time).toLocaleString() : '-'}</span>
+								</div>
+							))}
+						</div>
+					</div>
+				</details>
 			</div>
+
+			{error ? <div style={alertStyle('danger')}>{error}</div> : null}
 
 			<div className="card" style={{ display: 'grid', gap: 12 }}>
 				<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
@@ -2284,122 +2564,47 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 					</button>
 				</div>
 				<div style={{ display: 'grid', gap: 10 }}>
-					{tasks.map((task) => {
-						const latest = task.latest_job;
-						const latestStatus = String(latest?.status || '').toUpperCase();
-						const rawLatestCollector = (latest?.detail?.collector_job || null) as CollectorJobPublic | null;
-						const latestCollector =
-							isTerminalCollectorStatus(latestStatus) ||
-							(String(rawLatestCollector?.created_by_device_id || '').trim() &&
-								String(rawLatestCollector?.created_by_device_id || '').trim() !== collectorDeviceId)
-								? null
-								: rawLatestCollector;
-						const transientProgress = taskProgress[task.task_id] || null;
-						const latestStartedAt = latest?.started_at ? new Date(latest.started_at).getTime() : 0;
-						const transientStartedAt = transientProgress?.createdAt || 0;
-						let progress =
-							transientProgress && (!latestStartedAt || transientStartedAt >= latestStartedAt)
-								? transientProgress
-								: latestCollector
-									? { collectorJob: latestCollector, collectorJobId: latestCollector.job_id }
-									: transientProgress;
-						if (
-							latestCollector?.job_id &&
-							progress?.collectorJobId &&
-							latestCollector.job_id !== progress.collectorJobId
-						) {
-							progress = { collectorJob: latestCollector, collectorJobId: latestCollector.job_id };
-						}
-						const persistedCollectorEvents = (collectionJobEventsByJobId[latest?.job_id || ''] || [])
-							.map(collectorEventFromJobEvent)
-							.filter(Boolean) as CollectorEvent[];
-						const collectorEventsForJob = [
-							...collectorEvents.filter((event) => event.job_id && event.job_id === progress?.collectorJobId),
-							...persistedCollectorEvents,
-						].sort((a, b) => collectorEventTimeMs(a) - collectorEventTimeMs(b));
-						const newestCollectorEvent = progress?.collectorJob?.last_event || collectorEventsForJob.slice(-1)[0] || null;
-						const eventWithProgress = [progress?.collectorJob?.last_event || null, ...collectorEventsForJob]
-							.filter(Boolean)
-							.reverse()
-							.find((event) => collectorProgressCount(null, event as CollectorEvent, null)) as CollectorEvent | undefined;
-						const lastProgressEvent = newestCollectorEvent;
-						const scopedCollectorStatus = collectorStatusForJob(collectorStatus, progress?.collectorJobId || null);
-						const resultSummary = formatCollectionResult(latest, task.latest_success_job || latestSuccessByTask.get(task.task_id) || null);
-						const savedRankProgressCount = collectionProgressFromTaskSavedRows(task);
-						const isTerminalHostCollectorJob = task.source_type === 'host_cdp' && isTerminalCollectorStatus(latestStatus);
-						const terminalProgressCount = isTerminalHostCollectorJob ? collectionProgressFromJob(latest) : null;
-						const terminalProgressMessage = isTerminalHostCollectorJob ? resultSummary.detail : null;
-						const progressStatus = isTerminalHostCollectorJob
-							? latestStatus
-							: progress?.collectorJob?.status || lastProgressEvent?.status || (task.source_type === 'host_cdp' ? latestStatus : null);
-						const progressMessage = isTerminalHostCollectorJob
-							? terminalProgressMessage
-							: progress?.message || (progress ? collectorProgressMessage(progress.collectorJob, lastProgressEvent, scopedCollectorStatus) : null) || terminalProgressMessage;
-						const liveProgressCount =
-							collectorProgressCount(progress?.collectorJob || null, lastProgressEvent, scopedCollectorStatus) ||
-							(eventWithProgress ? collectorProgressCount(null, eventWithProgress, null) : null);
-						const organicRankResumeBase = Number(
-							progress?.collectorJob?.params?.resume_skipped_keywords ??
-							latest?.detail?.collector_job?.params?.resume_skipped_keywords ??
-							savedRankProgressCount?.current ??
-							0,
-						);
-						const combinedOrganicRankProgressCount =
-							savedRankProgressCount && liveProgressCount && task.task_id === 'rank_openapi'
-								? formatProgressCount(organicRankResumeBase + liveProgressCount.current, savedRankProgressCount.total)
-								: savedRankProgressCount;
-						const progressCount =
-							combinedOrganicRankProgressCount ||
-							terminalProgressCount ||
-							liveProgressCount;
-						const isRetryProgress = isRetryIncompleteCollectorJob(progress?.collectorJob || null, lastProgressEvent || eventWithProgress || null, scopedCollectorStatus);
-						const progressDisplayPrefix = combinedOrganicRankProgressCount && liveProgressCount ? '수집진행' : savedRankProgressCount ? '수집완료' : isRetryProgress ? '이어받기 대상' : '수집현황';
-						const collectorDateRange = formatCollectorDateRange(progress?.collectorJob || latestCollector);
-						const savedDateSummary = formatSavedByDate(latest);
-						const pendingCollectionSummary = formatPendingCollection(task);
-						const nonOperatingCollectionNote = formatNonOperatingCollectionNote(task);
-						const isSaving = savingTaskId === task.task_id;
-						const isRunning = Boolean(runningTasks[task.task_id]);
-						const isCancelling = Boolean(cancellingTasks[task.task_id]);
-						const isNasRuntimeTask = String(task.preferred_runtime || '') === 'nas';
-						const canRunInCurrentAccess = task.runnable && (!isNasRuntimeTask || accessMode === 'local' || accessMode === 'nas');
-						const canEditScheduleInCurrentAccess = accessMode === 'local' || accessMode === 'nas';
-						const runDisabledReason = !task.runnable
-							? '아직 직접 실행이 연결되지 않은 작업입니다.'
-							: !canRunInCurrentAccess
-								? '접속 환경을 확인할 수 없어 NAS 작업 실행을 막았습니다.'
-								: accessMode === 'local' && isNasRuntimeTask
-									? '로컬 접속 기준으로 로컬 DB에 저장됩니다. 운영 NAS 설정은 NAS URL에서 별도로 관리됩니다.'
-									: undefined;
-						const isCollectorTask = task.source_type === 'host_cdp';
-						const isCollectorActive = isCollectorTask && Boolean(progress?.collectorJobId) && !isTerminalCollectorStatus(progressStatus);
-						const isRankOpenapiServerActive =
-							task.task_id === 'rank_openapi' &&
-							activeCollectionStatuses.has(latestStatus);
-						const canCancelActiveTask = isCollectorActive || isRankOpenapiServerActive;
-						const supportsRetryIncomplete = Boolean(task.supports_retry_incomplete) || task.task_id === 'ad_rank_diagnosis_cdp';
-						const hasAdRankResumeTargets = task.task_id === 'ad_rank_diagnosis_cdp' && Number(adRankRetryPreview?.retry_unit_count || 0) > 0;
-						const prefersResumeRun = task.task_id === 'ad_rank_diagnosis_cdp' && supportsRetryIncomplete && hasAdRankResumeTargets;
-						const isReviewReplyBackfillTask = task.task_id === 'review_reply_backfill';
-						const isOrganicRankTask = task.task_id === 'rank_openapi';
-						const showRetryIncompleteButton = supportsRetryIncomplete && !canCancelActiveTask && (task.task_id !== 'ad_rank_diagnosis_cdp' || hasAdRankResumeTargets);
-						const inlineError = formatInlineCollectionError(latest);
-						const displayResultSummary = canCancelActiveTask
-							? {
-								tone: 'warn' as const,
-								title: '백그라운드 진행 중',
-								detail: isRankOpenapiServerActive
-									? '검색/쇼핑 순위 수집이 서버에서 진행 중입니다. 중단 버튼으로 현재 작업을 취소할 수 있습니다.'
-									: collectorDateRange
-										? `${collectorDateRange} 데이터를 백그라운드에서 수집 중입니다. 완료 후 저장 검증을 진행합니다.`
-										: 'Collector PC가 백그라운드에서 수집 중입니다. 완료 후 저장 검증을 진행합니다.',
-							}
-							: resultSummary;
+					{collectorTaskViews.map((view) => {
+						const {
+							task,
+							latest,
+							progress,
+							progressStatus,
+							progressMessage,
+							progressCount,
+							progressDisplayPrefix,
+							isRetryProgress,
+							collectorDateRange,
+							savedDateSummary,
+							pendingCollectionSummary,
+							nonOperatingCollectionNote,
+							lastProgressEvent,
+							isSaving,
+							isRunning,
+							isCancelling,
+							canRunInCurrentAccess,
+							canEditScheduleInCurrentAccess,
+							runDisabledReason,
+							isCollectorTask,
+							isCollectorActive,
+							isRankOpenapiServerActive,
+							canCancelActiveTask,
+							prefersResumeRun,
+							isReviewReplyBackfillTask,
+							isOrganicRankTask,
+							showRetryIncompleteButton,
+							inlineError,
+							displayResultSummary,
+							unified,
+						} = view;
 						return (
 							<div
 								key={task.task_id}
+								data-testid="collection-task-card"
+								data-task-id={task.task_id}
 								style={{
-									border: '1px solid rgba(148, 163, 184, 0.28)',
+									border: '1px solid rgba(148, 163, 184, 0.24)',
+									borderLeft: `4px solid ${TONE_COLORS[UNIFIED_STATE_TONE[unified.state]].dot}`,
 									borderRadius: 12,
 									padding: 14,
 									display: 'grid',
@@ -2466,14 +2671,34 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 											) : null}
 										</div>
 									</div>
-									<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-										<span style={badgeStyle(task.enabled ? 'ok' : 'muted')}>{task.enabled ? '활성' : '비활성'}</span>
-										<span style={badgeStyle(task.requires_installed_collector ? 'warn' : 'ok')}>
+									<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+										<span style={badgeStyle('muted')} title={sourceLabel[task.source_type] || task.source_type}>
 											{runtimeLabel[String(task.preferred_runtime || '')] || task.preferred_runtime || '미정'}
 										</span>
-										<span style={badgeStyle('muted')}>{sourceLabel[task.source_type] || task.source_type}</span>
+										<StateBadge state={unified.state} reason={unified.reason} />
 									</div>
 								</div>
+
+								<div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'baseline', fontSize: 13, lineHeight: 1.5 }}>
+									{canCancelActiveTask || unified.state === 'running' ? (
+										<span style={badgeStyle('info')}>
+											{progressCount ? formatProgressDisplay(progressCount, progressDisplayPrefix) : '수집현황 확인중/전체미확인'}
+										</span>
+									) : null}
+									<span style={{ flex: '1 1 420px', minWidth: 0, color: '#cbd5e1', overflowWrap: 'anywhere' }}>
+										{!latest && !canCancelActiveTask ? '실행 기록 없음' : displayResultSummary.detail || displayResultSummary.title}
+									</span>
+									<span style={{ color: TEXT_SECONDARY, fontSize: 12, whiteSpace: 'nowrap' }}>
+										{latest?.started_at ? `마지막 실행 ${shortDateTime(latest.started_at)}` : '최근 실행 없음'}
+									</span>
+								</div>
+								{inlineError ? <div style={{ fontSize: 12, color: '#fca5a5', overflowWrap: 'anywhere' }}>{inlineError}</div> : null}
+								{pendingCollectionSummary && !canCancelActiveTask ? (
+									<div style={{ fontSize: 12, color: '#fcd34d', lineHeight: 1.5 }}>추가 수집 필요 날짜: {pendingCollectionSummary}</div>
+								) : null}
+								{isCollectorTask && canCancelActiveTask && collectorStatus?.running !== true ? (
+									<div style={{ fontSize: 12, color: '#fca5a5' }}>Worker가 중지되어 있어 이 작업이 진행되지 않습니다. 상단에서 Worker를 시작하세요.</div>
+								) : null}
 
 								<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
 									<label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
@@ -2653,171 +2878,142 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										</div>
 									</div>
 								) : null}
-								{runDisabledReason ? <div style={{ fontSize: 12, color: accessMode === 'local' && isNasRuntimeTask ? '#fbbf24' : '#94a3b8' }}>{runDisabledReason}</div> : null}
+								{runDisabledReason && !canRunInCurrentAccess ? <div style={{ fontSize: 12, color: '#fcd34d' }}>{runDisabledReason}</div> : null}
 
-								<div style={{ fontSize: 12, color: '#cbd5e1', display: 'flex', gap: 8, flexWrap: 'wrap', lineHeight: 1.5, alignItems: 'center' }}>
-									<span style={badgeStyle(displayResultSummary.tone)}>{displayResultSummary.title}</span>
-									<span style={{ flex: '1 1 520px', minWidth: 0, overflowWrap: 'anywhere' }}>{displayResultSummary.detail}</span>
-									{latest ? (
-										<>
-											<span>{latest.started_at ? new Date(latest.started_at).toLocaleString() : ''}</span>
-											{inlineError ? <span style={{ color: '#b91c1c' }}>{inlineError}</span> : null}
-										</>
-									) : (
-										<span>최근 실행 없음</span>
-									)}
-								</div>
-								{task.source_type === 'host_cdp' ? (
-									<div
-										style={{
-											border: '1px solid rgba(251, 191, 36, 0.35)',
-											background: 'rgba(15, 23, 42, 0.65)',
-											borderRadius: 10,
-											padding: 10,
-											display: 'grid',
-											gap: 6,
-											color: '#e5e7eb',
-										}}
-									>
-										<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-											<span style={{ fontWeight: 900 }}>Collector 진행 상황</span>
-											<span style={badgeStyle(statusTone(progressStatus))}>{progressStatus || '대기/없음'}</span>
-											{progressCount ? <span style={badgeStyle('ok')}>{formatProgressDisplay(progressCount, progressDisplayPrefix)}</span> : null}
-											{progress?.collectorJobId ? <span style={{ color: '#94a3b8' }}>job: {progress.collectorJobId}</span> : null}
-											{progress?.collectorJob?.claimed_by ? <span style={{ color: '#94a3b8' }}>PC: {progress.collectorJob.claimed_by}</span> : null}
-											{progress?.collectorJob?.created_by_device_id ? <span style={{ color: '#94a3b8' }}>생성 PC: {progress.collectorJob.created_by_device_id}</span> : null}
+								<details>
+									<summary style={{ ...detailsSummaryStyle, fontSize: 12 }}>자세히</summary>
+									<div style={{ display: 'grid', gap: 5, marginTop: 8, padding: 10, borderRadius: 10, border: SUBTLE_BORDER, fontSize: 12, lineHeight: 1.5, color: '#cbd5e1' }}>
+										<div>
+											최근 결과: {displayResultSummary.title}
+											{latest?.started_at ? ` · ${new Date(latest.started_at).toLocaleString()}` : ''}
+											{latest?.status ? ` · ${jobStatusLabel(latest.status)}` : ''}
 										</div>
-										{isRetryProgress ? (
-											<div style={{ fontSize: 12, color: '#fbbf24', lineHeight: 1.5 }}>
-												이어받기는 이미 정상 저장된 조건을 제외하고 누락/실패 조건만 새 작업으로 다시 수집합니다.
-											</div>
-										) : null}
-										<div style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 1.5, overflowWrap: 'anywhere' }}>
-											{progressMessage || '아직 생성된 Collector 작업이 없습니다. 버튼을 누르면 진행 상태가 여기에 표시됩니다.'}
+										<div style={{ color: TEXT_SECONDARY }}>
+											실행 환경: {runtimeLabel[String(task.preferred_runtime || '')] || task.preferred_runtime || '미정'} · {sourceLabel[task.source_type] || task.source_type}
+											{task.schedule_enabled && task.schedule_time ? ` · 매일 ${task.schedule_time} 자동 실행` : ' · 자동 실행 꺼짐'}
 										</div>
-										{collectorDateRange ? (
-											<div style={{ fontSize: 12, color: '#93c5fd', lineHeight: 1.5 }}>
-												수집 대상 날짜: {collectorDateRange}
-											</div>
+										{runDisabledReason && canRunInCurrentAccess ? <div style={{ color: TEXT_SECONDARY }}>{runDisabledReason}</div> : null}
+										{isCollectorTask ? (
+											<>
+												<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+													<span>PC 작업 상태</span>
+													<span style={badgeStyle(statusTone(progressStatus))}>{jobStatusLabel(progressStatus)}</span>
+													{progressCount ? <span>{formatProgressDisplay(progressCount, progressDisplayPrefix)}</span> : null}
+													{progress?.collectorJobId ? <span style={{ color: TEXT_SECONDARY }}>job: {progress.collectorJobId}</span> : null}
+													{progress?.collectorJob?.claimed_by ? <span style={{ color: TEXT_SECONDARY }}>PC: {progress.collectorJob.claimed_by}</span> : null}
+													{progress?.collectorJob?.created_by_device_id ? <span style={{ color: TEXT_SECONDARY }}>생성 PC: {progress.collectorJob.created_by_device_id}</span> : null}
+												</div>
+												{progressMessage ? <div style={{ overflowWrap: 'anywhere' }}>{progressMessage}</div> : null}
+												{isRetryProgress ? (
+													<div style={{ color: '#fcd34d' }}>이어받기: 이미 정상 저장된 조건을 제외하고 누락/실패 조건만 새 작업으로 다시 수집합니다.</div>
+												) : null}
+												{lastProgressEvent ? (
+													<div style={{ color: TEXT_SECONDARY, overflowWrap: 'anywhere' }}>
+														마지막 이벤트: {jobStatusLabel(lastProgressEvent.status || '-')} · {formatCollectorNote(lastProgressEvent.note, 240)} ·{' '}
+														{lastProgressEvent.time ? new Date(lastProgressEvent.time).toLocaleString() : '-'}
+													</div>
+												) : null}
+												{progress?.collectorJob?.error && isTerminalCollectorStatus(progress.collectorJob.status) ? (
+													<div style={{ color: '#fca5a5', overflowWrap: 'anywhere' }}>오류: {progress.collectorJob.error}</div>
+												) : null}
+											</>
 										) : null}
-										{savedDateSummary ? (
-											<div style={{ fontSize: 12, color: '#bbf7d0', lineHeight: 1.5 }}>
-												저장 완료 날짜: {savedDateSummary}
-											</div>
-										) : null}
-										{pendingCollectionSummary ? (
-											<div style={{ fontSize: 12, color: '#fbbf24', lineHeight: 1.5 }}>
-												추가 수집 필요 날짜: {pendingCollectionSummary}
-											</div>
-										) : null}
-										{nonOperatingCollectionNote ? (
-											<div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
-												ADVoost 미운영 기간: {nonOperatingCollectionNote}
-											</div>
-										) : null}
-										{scopedCollectorStatus?.running ? (
-											<div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
-												로컬 Collector: {scopedCollectorStatus.state || 'UNKNOWN'}
-												{scopedCollectorStatus.jobId ? ` · 현재 job ${scopedCollectorStatus.jobId}` : ''}
-												{scopedCollectorStatus.reason ? ` · ${scopedCollectorStatus.reason}` : ''}
-												{scopedCollectorStatus.attempt ? ` · ${scopedCollectorStatus.attempt}회차` : ''}
-											</div>
-										) : collectorStatus?.running && collectorStatus.jobId ? (
-											<div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
-												로컬 Collector: 다른 Collector 작업 진행 중
-												{collectorStatus.jobId ? ` · 현재 job ${collectorStatus.jobId}` : ''}
-											</div>
-										) : collectorStatus?.running ? (
-											<div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
-												로컬 Collector: {collectorStatus.state || 'POLLING'}
-											</div>
-										) : (
-											<div style={{ fontSize: 12, color: '#fca5a5' }}>로컬 Collector가 실행 중이 아닙니다. 위의 “백그라운드 시작”을 먼저 눌러주세요.</div>
-										)}
-										{lastProgressEvent ? (
-											<div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
-												마지막 이벤트: {lastProgressEvent.status || '-'} · {formatCollectorNote(lastProgressEvent.note, 240)} ·{' '}
-												{lastProgressEvent.time ? new Date(lastProgressEvent.time).toLocaleString() : '-'}
-											</div>
-										) : null}
-										{progress?.collectorJob?.error && isTerminalCollectorStatus(progress.collectorJob.status) ? (
-											<div style={{ fontSize: 12, color: '#fca5a5' }}>오류: {progress.collectorJob.error}</div>
-										) : null}
+										{collectorDateRange ? <div style={{ color: '#93c5fd' }}>수집 대상 날짜: {collectorDateRange}</div> : null}
+										{savedDateSummary ? <div style={{ color: '#86efac' }}>저장 완료 날짜: {savedDateSummary}</div> : null}
+										{pendingCollectionSummary ? <div style={{ color: '#fcd34d' }}>추가 수집 필요 날짜: {pendingCollectionSummary}</div> : null}
+										{nonOperatingCollectionNote ? <div style={{ color: TEXT_SECONDARY }}>ADVoost 미운영 기간: {nonOperatingCollectionNote}</div> : null}
 									</div>
-								) : null}
+								</details>
 							</div>
 						);
 					})}
 				</div>
 			</div>
 
-			<div className="card" style={{ display: 'grid', gap: 10 }}>
-				<div className="card-title">DB 수집 범위</div>
-				{Object.entries(coverage || {}).map(([domain, rows]) => (
-					<div key={domain} style={{ display: 'grid', gap: 4 }}>
-						<div style={{ fontWeight: 900 }}>{domain}</div>
-						<div style={{ display: 'grid', gap: 4 }}>
-							{(rows || []).map((r) => (
-								<div key={`${domain}-${r.table}`} style={{ fontSize: 12, color: '#64748b' }}>
-									{r.table}: {r.rows.toLocaleString()}건 · {r.min_date || '-'} ~ {r.max_date || '-'}
-									{r.error ? ` · ${r.error}` : ''}
-								</div>
-							))}
+			<div className="card" style={{ display: 'grid', gap: 10 }} data-testid="manual-upload-section">
+				<div className="card-title">수동 업로드</div>
+				{manualTaskViews.map(({ task, unified, isSaving }) => (
+					<div
+						key={task.task_id}
+						data-testid="manual-import-task"
+						style={{ display: 'grid', gap: 6, padding: 12, borderRadius: 10, border: SUBTLE_BORDER, background: 'rgba(15, 23, 42, 0.55)' }}
+					>
+						<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+							<span style={{ fontWeight: 900, color: '#f8fafc' }}>{task.label}</span>
+							<StateBadge state={unified.state} reason={unified.reason} />
 						</div>
+						{task.description ? <div style={{ fontSize: 12, color: TEXT_SECONDARY, lineHeight: 1.5 }}>{task.description}</div> : null}
+						<label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
+							<input type="checkbox" checked={task.enabled} disabled={isSaving} onChange={(e) => void saveSchedule(task, { enabled: e.target.checked })} />
+							작업 활성화
+						</label>
 					</div>
 				))}
+				<div data-testid="gfa-recovery-upload" style={{ display: 'grid', gap: 8, padding: 12, borderRadius: 10, border: SUBTLE_BORDER, background: 'rgba(15, 23, 42, 0.55)' }}>
+					<div style={{ fontWeight: 900, color: '#f8fafc' }}>GFA 성과보고서 복구 업로드</div>
+					<div style={{ fontSize: 12, color: TEXT_SECONDARY, lineHeight: 1.5 }}>
+						GFA 성과보고서 수집이 실패·누락됐을 때만 `result.csv` 또는 `ReportDownload_*.zip`을 직접 올립니다.
+					</div>
+					<div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+						<input type="file" accept=".csv,.zip" onChange={(e) => setGfaReportFile(e.target.files?.[0] ?? null)} />
+						<button type="button" className="btn-primary" onClick={() => void uploadGfaReport()} disabled={gfaBusy}>
+							GFA 보고서 업로드
+						</button>
+					</div>
+					{gfaMessage ? (
+						<div style={{ fontSize: 12, color: /완료|생성됨|생성했습니다/.test(gfaMessage) ? '#86efac' : '#fca5a5', lineHeight: 1.5 }}>
+							{gfaMessage}
+						</div>
+					) : null}
+				</div>
 			</div>
 
-			<div className="card" style={{ display: 'grid', gap: 10 }}>
-				<div className="card-title">기존 수동 수집 정리</div>
-				<div style={{ color: '#64748b', lineHeight: 1.6 }}>
-					기존 메뉴의 업로드/수동 수집 버튼은 당장 삭제하지 않고 복구용으로 유지합니다. 운영 기준은 이 화면의 작업 활성화,
-					자동 실행, Collector 대기열로 이전하며 안정화가 끝난 항목부터 원래 메뉴에서는 상태 표시와 이동 링크만 남기는 방식으로 줄입니다.
-				</div>
-				<div style={{ display: 'grid', gap: 8 }}>
-					{manualImportItems.map((item) => (
-						<div
-							key={item.name}
-							style={{
-								border: '1px solid rgba(148, 163, 184, 0.28)',
-								borderRadius: 10,
-								padding: 10,
-								background: 'rgba(15, 23, 42, 0.55)',
-								display: 'grid',
-								gap: 4,
-							}}
-						>
-							<div style={{ color: '#f8fafc', fontWeight: 900 }}>{item.name}</div>
-							<div style={{ color: '#cbd5e1', fontSize: 12 }}>현재 위치: {item.current}</div>
-							<div style={{ color: '#94a3b8', fontSize: 12 }}>정리 방향: {item.plan}</div>
+			<details className="card">
+				<summary style={{ ...detailsSummaryStyle, fontSize: 15, color: '#e5e7eb' }}>DB 수집 범위</summary>
+				<div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+					{Object.entries(coverage || {}).map(([domain, rows]) => (
+						<div key={domain} style={{ display: 'grid', gap: 4 }}>
+							<div style={{ fontWeight: 900 }}>{domain}</div>
+							<div style={{ display: 'grid', gap: 4 }}>
+								{(rows || []).map((r) => (
+									<div key={`${domain}-${r.table}`} style={{ fontSize: 12, color: TEXT_SECONDARY }}>
+										{r.table}: {r.rows.toLocaleString()}건 · {r.min_date || '-'} ~ {r.max_date || '-'}
+										{r.error ? ` · ${r.error}` : ''}
+									</div>
+								))}
+							</div>
 						</div>
 					))}
 				</div>
-			</div>
+			</details>
 
-			<div className="card" style={{ display: 'grid', gap: 10 }}>
-				<div className="card-title">최근 실행 로그</div>
-				{jobs.length === 0 ? <div style={{ color: '#64748b' }}>아직 실행 이력이 없습니다.</div> : null}
-				{jobs.map((job) => {
-					const summary0 = formatCollectionResult(job, latestSuccessByTask.get(job.task_id) || null);
-					const recovered = summary0.title === '이후 재수집 성공';
-					const showDetail = recovered || ['FAILED', 'PARTIAL'].includes(String(job.status || '').toUpperCase());
-					return (
-						<div key={job.job_id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, borderTop: '1px solid #e5e7eb', paddingTop: 8 }}>
-							<div style={{ minWidth: 0 }}>
-								<div style={{ fontWeight: 800 }}>{job.task_id}</div>
-								<div style={{ fontSize: 12, color: '#64748b' }}>{job.started_at ? new Date(job.started_at).toLocaleString() : ''}</div>
-								{showDetail ? (
-									<div style={{ fontSize: 12, color: summary0.tone === 'danger' ? '#fca5a5' : '#94a3b8', marginTop: 3, lineHeight: 1.45 }}>
-										{summary0.detail}
+			<details className="card">
+				<summary style={{ ...detailsSummaryStyle, fontSize: 15, color: '#e5e7eb' }}>최근 실행 로그 ({jobs.length})</summary>
+				<div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
+					{jobs.length === 0 ? <div style={{ color: TEXT_SECONDARY }}>실행 기록 없음</div> : null}
+					{jobs.map((job) => {
+						const summary0 = formatCollectionResult(job, latestSuccessByTask.get(job.task_id) || null);
+						const recovered = summary0.title === '이후 재수집 성공';
+						const showDetail = recovered || ['FAILED', 'PARTIAL'].includes(String(job.status || '').toUpperCase());
+						return (
+							<div key={job.job_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, borderTop: SUBTLE_BORDER, paddingTop: 8 }}>
+								<div style={{ minWidth: 0 }}>
+									<div style={{ fontWeight: 800 }} title={job.task_id}>
+										{taskLabelById.get(job.task_id) || job.task_id}
 									</div>
-								) : null}
+									<div style={{ fontSize: 12, color: TEXT_SECONDARY }}>{job.started_at ? new Date(job.started_at).toLocaleString() : ''}</div>
+									{showDetail ? (
+										<div style={{ fontSize: 12, color: summary0.tone === 'danger' ? '#fca5a5' : TEXT_SECONDARY, marginTop: 3, lineHeight: 1.45 }}>
+											{summary0.detail}
+										</div>
+									) : null}
+								</div>
+								<span style={badgeStyle(recovered ? 'ok' : statusTone(job.status))}>{recovered ? '복구됨' : jobStatusLabel(job.status)}</span>
 							</div>
-							<span style={badgeStyle(recovered ? 'ok' : statusTone(job.status))}>{recovered ? 'RECOVERED' : job.status}</span>
-						</div>
-					);
-				})}
-			</div>
+						);
+					})}
+				</div>
+			</details>
 		</div>
 	);
 }

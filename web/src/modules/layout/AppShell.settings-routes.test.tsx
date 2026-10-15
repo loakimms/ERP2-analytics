@@ -99,7 +99,7 @@ describe('AppShell settings routes', () => {
 
 		expect(await screen.findByText('데이터 수집', { selector: '.card-title' })).toBeTruthy();
 		expect(await screen.findByText('상품 상세 메트릭(CDP)')).toBeTruthy();
-		expect(await screen.findByText('24시간 PC Collector', { selector: '.card-title' })).toBeTruthy();
+		expect(await screen.findByText('PC 수집기 운영 상태', { selector: '.card-title' })).toBeTruthy();
 	});
 
 	it('메뉴6(설정) - 사용자관리 경로에서는 사용자관리 화면을 렌더링한다', async () => {
