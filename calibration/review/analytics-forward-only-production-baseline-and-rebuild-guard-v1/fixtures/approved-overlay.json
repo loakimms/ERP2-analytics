@@ -1,0 +1,16 @@
+﻿{
+  "sprint": "ANALYTICS_FORWARD_ONLY_PRODUCTION_BASELINE_AND_REBUILD_GUARD_V1",
+  "note": "Dry-run fixture only. Not Product Replacement overlay.",
+  "baseRuntimeTag": "__CURRENT_BASELINE_RUNTIME_TAG__",
+  "baseSourceManifestSha256": "__CURRENT_BASELINE_MANIFEST_SHA256__",
+  "files": [
+    {
+      "relativePath": "source/web/src/modules/ads/_forward_only_dryrun_approved.txt",
+      "classification": "APPROVED_NEW"
+    },
+    {
+      "relativePath": "source/api/main.py",
+      "classification": "BASELINE_UNCHANGED"
+    }
+  ]
+}

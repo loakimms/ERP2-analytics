@@ -1,0 +1,12 @@
+﻿{
+  "sprint": "ANALYTICS_FORWARD_ONLY_PRODUCTION_BASELINE_AND_REBUILD_GUARD_V1",
+  "note": "Dry-run fixture: one unapproved file must block build.",
+  "baseRuntimeTag": "__CURRENT_BASELINE_RUNTIME_TAG__",
+  "baseSourceManifestSha256": "__CURRENT_BASELINE_MANIFEST_SHA256__",
+  "files": [
+    {
+      "relativePath": "UNAPPROVED_DRYRUN.txt",
+      "classification": "UNEXPECTED"
+    }
+  ]
+}

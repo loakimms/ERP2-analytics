@@ -56,15 +56,24 @@ if ($DryRun) {
     gate3_canonicalBaseline = 'BASELINE_ACCEPTED'
     gate4_approvedOverlay = 'CANDIDATE_ALLOWED'
     gate5_unexpected = 'BUILD_BLOCKED'
+    gate_fixtureResolved = 'FIXTURE_RESOLVED'
+    gate4b_wrongBaseTag = 'FAIL_PRODUCTION_BASELINE_REGRESSION'
+    gate4c_wrongBaseSha = 'FAIL_PRODUCTION_BASELINE_REGRESSION'
+    gate5b_unexpectedWrongBase = 'FAIL_PRODUCTION_BASELINE_REGRESSION'
+    baselineConsistency = 'FROZEN_CONSISTENT'
   }
   foreach ($k in $need.Keys) {
     if ([string]$gateResults[$k] -ne $need[$k]) {
       throw ("FAIL_PRODUCTION_BASELINE_REGRESSION_GUARD: " + $k + "=" + $gateResults[$k] + " expected=" + $need[$k])
     }
   }
+  if ($gateResults.runtimeTag -ne $baseline.RuntimeTag -or $gateResults.sourceManifestSha256 -ne $baseline.SourceManifestSha256) {
+    throw ("HOLD_BASELINE_CHANGED_DURING_DRYRUN: authority check tag=" + $baseline.RuntimeTag + " gates tag=" + $gateResults.runtimeTag)
+  }
   if ($CandidateSnapshot) {
     Write-Info 'DryRun CASE 4: valid CandidateSnapshot preflight (actual build NOT_RUN)'
     Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_rebuild_and_verify.ps1'
+    Assert-DryRunBaselineUnchanged -RepoRoot $repoRoot -Frozen $baseline -FrozenPointerSha256 $gateResults.baselinePointerSha256
     Write-Info 'CANDIDATE_ALLOWED actualBuild=NOT_RUN'
   }
   Write-Info 'DryRun gates PASS (actual Production rebuild=0)'

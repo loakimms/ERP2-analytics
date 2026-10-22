@@ -350,11 +350,104 @@ function Test-GitHeadEqualsCanonicalBaseline([string] $RepoRoot, [hashtable] $Ba
   return $false
 }
 
+# DryRun fixtures carry these tokens instead of a literal baseline, so a baseline promotion does not
+# require editing them. Each token is valid only in its own field; anything else stays literal.
+$script:DryRunFixtureTokens = @{
+  baseRuntimeTag = @{ Token = '__CURRENT_BASELINE_RUNTIME_TAG__'; BaselineKey = 'RuntimeTag' }
+  baseSourceManifestSha256 = @{ Token = '__CURRENT_BASELINE_MANIFEST_SHA256__'; BaselineKey = 'SourceManifestSha256' }
+}
+$script:DryRunPlaceholderPattern = '__[A-Z0-9_]+__'
+$script:DryRunSyntheticWrongTag = 'analytics_00000000_000000'
+
+function Assert-DryRunFixtureResolved($Manifest) {
+  $json = $Manifest | ConvertTo-Json -Depth 20 -Compress
+  if ($json -match $script:DryRunPlaceholderPattern) {
+    throw ("FAIL_DRYRUN_FIXTURE_PLACEHOLDER_UNRESOLVED: " + $Matches[0])
+  }
+}
+
+# DryRun only. Real candidate manifests go straight to Assert-ApprovedChangeManifestSafe, where a token
+# can never equal the baseline and is therefore blocked.
+function Resolve-DryRunFixture {
+  param(
+    [Parameter(Mandatory = $true)][string] $Path,
+    [Parameter(Mandatory = $true)][hashtable] $Baseline
+  )
+  $manifest = Read-ApprovedChangeManifest -Path $Path
+  foreach ($field in @('baseRuntimeTag', 'baseSourceManifestSha256')) {
+    $value = [string]$manifest.$field
+    if ($value -notmatch ('^' + $script:DryRunPlaceholderPattern + '$')) { continue }
+    $spec = $script:DryRunFixtureTokens[$field]
+    if ($value -ne $spec.Token) {
+      throw ("FAIL_DRYRUN_FIXTURE_UNKNOWN_PLACEHOLDER: " + $field + "=" + $value)
+    }
+    $manifest.$field = [string]$Baseline[$spec.BaselineKey]
+  }
+  Assert-DryRunFixtureResolved -Manifest $manifest
+  return $manifest
+}
+
+# Negative gates tamper a copy of an already resolved manifest, so the token resolver cannot undo it.
+function New-DryRunTamperedManifest {
+  param(
+    [Parameter(Mandatory = $true)] $Manifest,
+    [Parameter(Mandatory = $true)][hashtable] $Values
+  )
+  $copy = ($Manifest | ConvertTo-Json -Depth 20) | ConvertFrom-Json
+  foreach ($k in $Values.Keys) { $copy.$k = [string]$Values[$k] }
+  return $copy
+}
+
+function Get-DryRunWrongBaseTag([hashtable] $Baseline) {
+  $previous = $Baseline.Previous
+  if ($previous -and -not ($previous -is [string])) { $previous = [string]$previous.runtimeTag }
+  $previous = ([string]$previous).Trim()
+  if ($previous -and $previous -ne $Baseline.RuntimeTag) {
+    return @{ Tag = $previous; Source = 'previousProductionBaseline' }
+  }
+  if ($script:DryRunSyntheticWrongTag -eq $Baseline.RuntimeTag) {
+    throw 'HOLD_DRYRUN_WRONG_BASELINE_UNAVAILABLE: synthetic tag equals CURRENT_PRODUCTION_BASELINE'
+  }
+  return @{ Tag = $script:DryRunSyntheticWrongTag; Source = 'synthetic_dryrun_only' }
+}
+
+function Get-DryRunWrongManifestSha([string] $Sha) {
+  $last = $Sha.Substring($Sha.Length - 1)
+  $flip = if ($last -eq '0') { '1' } else { '0' }
+  return $Sha.Substring(0, $Sha.Length - 1) + $flip
+}
+
+function Get-DryRunWrongBaselineGateResult($Manifest, [hashtable] $Baseline) {
+  try {
+    Assert-ApprovedChangeManifestSafe -Manifest $Manifest -Baseline $Baseline
+    return 'FAIL_WRONG_BASELINE_NOT_BLOCKED'
+  } catch {
+    $msg = '' + $_.Exception.Message
+    if ($msg -match '^FAIL_PRODUCTION_BASELINE_REGRESSION:') { return 'FAIL_PRODUCTION_BASELINE_REGRESSION' }
+    return $msg
+  }
+}
+
+function Assert-DryRunBaselineUnchanged {
+  param(
+    [Parameter(Mandatory = $true)][string] $RepoRoot,
+    [Parameter(Mandatory = $true)][hashtable] $Frozen,
+    [Parameter(Mandatory = $true)][string] $FrozenPointerSha256
+  )
+  $pointerSha = Get-FileSha256Hex $Frozen.PointerPath
+  $now = Assert-CurrentProductionBaselineIntegrity -RepoRoot $RepoRoot
+  if ($pointerSha -ne $FrozenPointerSha256 -or $now.RuntimeTag -ne $Frozen.RuntimeTag -or $now.SourceManifestSha256 -ne $Frozen.SourceManifestSha256) {
+    throw ("HOLD_BASELINE_CHANGED_DURING_DRYRUN: frozen tag=" + $Frozen.RuntimeTag + " now tag=" + $now.RuntimeTag + " pointerSha frozen=" + $FrozenPointerSha256 + " now=" + $pointerSha)
+  }
+}
+
 function Invoke-ForwardOnlyDryRunGates([string] $RepoRoot) {
   $results = @{}
   Assert-RuntimeComposeIsImageOnly -RepoRoot $RepoRoot
   $results.runtimeComposeImageOnly = 'NO_WORKTREE_BUILD_POSSIBLE'
+  # Frozen for the whole run: every gate below uses this one verified baseline.
   $baseline = Assert-CurrentProductionBaselineIntegrity -RepoRoot $RepoRoot
+  $baselinePointerSha256 = Get-FileSha256Hex $baseline.PointerPath
   $results.baselineIntegrity = 'PASS'
 
   # Gate 1: Git HEAD as base
@@ -398,7 +491,7 @@ function Invoke-ForwardOnlyDryRunGates([string] $RepoRoot) {
   $fixDir = Join-Path $RepoRoot 'calibration\review\analytics-forward-only-production-baseline-and-rebuild-guard-v1\fixtures'
   $okMan = Join-Path $fixDir 'approved-overlay.json'
   try {
-    $m = Read-ApprovedChangeManifest -Path $okMan
+    $m = Resolve-DryRunFixture -Path $okMan -Baseline $baseline
     Assert-ApprovedChangeManifestSafe -Manifest $m -Baseline $baseline
     $results.gate4_approvedOverlay = 'CANDIDATE_ALLOWED'
   } catch {
@@ -408,7 +501,7 @@ function Invoke-ForwardOnlyDryRunGates([string] $RepoRoot) {
   # Gate 5: unexpected file
   $badMan = Join-Path $fixDir 'unexpected-file.json'
   try {
-    $m2 = Read-ApprovedChangeManifest -Path $badMan
+    $m2 = Resolve-DryRunFixture -Path $badMan -Baseline $baseline
     Assert-ApprovedChangeManifestSafe -Manifest $m2 -Baseline $baseline
     $results.gate5_unexpected = 'FAIL_UNEXPECTED_CANDIDATE_DIFF_NOT_BLOCKED'
   } catch {
@@ -417,6 +510,36 @@ function Invoke-ForwardOnlyDryRunGates([string] $RepoRoot) {
     } else {
       $results.gate5_unexpected = ('' + $_.Exception.Message)
     }
+  }
+
+  # Fixture tokens resolved to the frozen baseline, nothing left over.
+  try {
+    $okResolved = Resolve-DryRunFixture -Path $okMan -Baseline $baseline
+    $badResolved = Resolve-DryRunFixture -Path $badMan -Baseline $baseline
+    foreach ($r in @($okResolved, $badResolved)) {
+      if ([string]$r.baseRuntimeTag -ne $baseline.RuntimeTag -or ([string]$r.baseSourceManifestSha256).ToLowerInvariant() -ne $baseline.SourceManifestSha256) {
+        throw 'FAIL_DRYRUN_FIXTURE_NOT_BOUND_TO_FROZEN_BASELINE'
+      }
+    }
+    $results.gate_fixtureResolved = 'FIXTURE_RESOLVED'
+  } catch {
+    $okResolved = $null
+    $badResolved = $null
+    $results.gate_fixtureResolved = ('' + $_.Exception.Message)
+  }
+
+  # Gates 4b/4c/5b: a wrong baseline must be blocked by the real check.
+  if ($okResolved -and $badResolved) {
+    $wrong = Get-DryRunWrongBaseTag -Baseline $baseline
+    $results.wrongBaseTagSource = $wrong.Source
+    $wrongSha = Get-DryRunWrongManifestSha -Sha $baseline.SourceManifestSha256
+    $results.gate4b_wrongBaseTag = Get-DryRunWrongBaselineGateResult -Baseline $baseline -Manifest (New-DryRunTamperedManifest -Manifest $okResolved -Values @{ baseRuntimeTag = $wrong.Tag })
+    $results.gate4c_wrongBaseSha = Get-DryRunWrongBaselineGateResult -Baseline $baseline -Manifest (New-DryRunTamperedManifest -Manifest $okResolved -Values @{ baseSourceManifestSha256 = $wrongSha })
+    $results.gate5b_unexpectedWrongBase = Get-DryRunWrongBaselineGateResult -Baseline $baseline -Manifest (New-DryRunTamperedManifest -Manifest $badResolved -Values @{ baseRuntimeTag = $wrong.Tag; baseSourceManifestSha256 = $wrongSha })
+  } else {
+    $results.gate4b_wrongBaseTag = 'HOLD_FIXTURE_NOT_RESOLVED'
+    $results.gate4c_wrongBaseSha = 'HOLD_FIXTURE_NOT_RESOLVED'
+    $results.gate5b_unexpectedWrongBase = 'HOLD_FIXTURE_NOT_RESOLVED'
   }
 
   # Promotion artifacts missing
@@ -468,5 +591,8 @@ function Invoke-ForwardOnlyDryRunGates([string] $RepoRoot) {
   $results.actualBuild = 'NOT_RUN'
   $results.actualPromotion = 'NOT_RUN'
   $results.runtimeTagChange = 'NOT_RUN'
+  Assert-DryRunBaselineUnchanged -RepoRoot $RepoRoot -Frozen $baseline -FrozenPointerSha256 $baselinePointerSha256
+  $results.baselinePointerSha256 = $baselinePointerSha256
+  $results.baselineConsistency = 'FROZEN_CONSISTENT'
   return $results
 }
