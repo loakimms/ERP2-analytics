@@ -5,9 +5,14 @@ param(
   # Analytics 레포 루트(기본: 이 스크립트가 있는 레포)
   [string] $AnalyticsRoot = '',
 
-  # 어떤 lock을 갱신할지 (local만 우선 지원; nas는 추후 추가)
-  [ValidateSet('local')]
+  # 어떤 lock을 갱신할지
+  # - local: CURRENT_PRODUCTION_BASELINE 위 Candidate → docker/analytics.candidate.lock
+  # - nas: NAS 운영 기준선(보호 스냅샷) 위 Candidate → docker/analytics.nas.candidate.lock 만 갱신.
+  #   로컬 candidate/master lock·CURRENT 포인터는 건드리지 않는다. NAS 실제 태그는 배포 시 NAS lock으로 재확인한다.
+  [ValidateSet('local', 'nas')]
   [string] $Target = 'local',
+  [string] $NasBaseRuntimeTag = '',
+  [string] $NasBaseManifestSha256 = '',
 
   # Production docker build context. Must be releases/_candidates/<tag> (never the dirty worktree).
   [string] $CandidateSnapshot = '',
@@ -115,6 +120,85 @@ function Update-LockTag([string] $LockPath, [string] $Tag, [string] $BuildTime, 
   $out | Set-Content -Encoding UTF8 -LiteralPath $LockPath
 }
 
+# NAS lineage gate: same checks as Assert-ProductionRebuildPreflight, but the base is the protected NAS
+# snapshot instead of CURRENT, and the candidate source tree must differ from it only by approved entries.
+function Assert-NasCandidatePreflight {
+  param(
+    [Parameter(Mandatory = $true)][string] $RepoRoot,
+    [Parameter(Mandatory = $true)][hashtable] $LocalBaseline,
+    [string] $CandidateSnapshot = '',
+    [string] $ApprovedChangeManifest = '',
+    [string] $BaseTag = '',
+    [string] $BaseSha = ''
+  )
+  if ($BaseTag -notmatch '^analytics_[0-9]{8}_[0-9]{6}$') { throw 'HOLD_NAS_BASELINE_UNSPECIFIED: -NasBaseRuntimeTag is required for -Target nas' }
+  $BaseSha = ([string]$BaseSha).Trim().ToLowerInvariant()
+  if ($BaseSha -notmatch '^[0-9a-f]{64}$') { throw 'HOLD_NAS_BASELINE_UNSPECIFIED: -NasBaseManifestSha256 is required for -Target nas' }
+  Assert-NotDirectWorktreeBuildContext -RepoRoot $RepoRoot -BuildContext $CandidateSnapshot -Entrypoint 'analytics_build_candidate.ps1 -Target nas'
+  if (Test-ReleaseSnapshotProtected -RepoRoot $RepoRoot -TargetPath $CandidateSnapshot -Baseline $LocalBaseline) {
+    throw 'FAIL_PRODUCTION_BASELINE_REGRESSION: CURRENT/PREVIOUS baseline snapshots are immutable; overlay into releases/_candidates/<tag>/'
+  }
+  Assert-BuildContextIsCandidateSnapshot -RepoRoot $RepoRoot -BuildContext $CandidateSnapshot
+  Get-CandidateFolderName -RepoRoot $RepoRoot -CandidateSnapshot $CandidateSnapshot | Out-Null
+
+  $baseSnap = Join-Path $RepoRoot ('releases\_candidates\' + $BaseTag)
+  if ((ConvertTo-NormalizedFullPath $baseSnap) -eq (ConvertTo-NormalizedFullPath $CandidateSnapshot)) {
+    throw 'FAIL_PRODUCTION_BASELINE_REGRESSION: the NAS base snapshot is immutable; overlay into a new releases/_candidates/<tag>/'
+  }
+  $baseMan = Join-Path $baseSnap 'manifests\source-manifest.json'
+  if (-not (Test-Path -LiteralPath $baseMan)) { throw ('HOLD_NAS_BASELINE_NOT_REPRODUCIBLE: NAS base source manifest missing: ' + $baseMan) }
+  $actualBaseSha = Get-FileSha256Hex $baseMan
+  if ($actualBaseSha -ne $BaseSha) {
+    throw ('HOLD_NAS_BASELINE_INTEGRITY_FAILURE: NAS base manifest sha mismatch expected=' + $BaseSha + ' actual=' + $actualBaseSha)
+  }
+  $nasBaseline = @{ RuntimeTag = $BaseTag; SourceManifestSha256 = $BaseSha }
+
+  $ident = Read-CandidateIdentity -CandidateSnapshot $CandidateSnapshot
+  $lineage = $ident.PSObject.Properties['lineage']
+  if (-not $lineage -or ([string]$lineage.Value) -ne 'nas') {
+    throw 'FAIL_PRODUCTION_BASELINE_REGRESSION: candidate-identity.json lineage must be "nas" for -Target nas'
+  }
+  Assert-CandidateBaseIdentity -Baseline $nasBaseline -BaseRuntimeTag ([string]$ident.baseRuntimeTag) -BaseSourceManifestSha256 ([string]$ident.baseSourceManifestSha256)
+  if (-not $ApprovedChangeManifest) { $ApprovedChangeManifest = Join-Path $CandidateSnapshot 'manifests\approved-change-manifest.json' }
+  $m = Read-ApprovedChangeManifest -Path $ApprovedChangeManifest
+  Assert-ApprovedChangeManifestSafe -Manifest $m -Baseline $nasBaseline
+  if (-not (Test-Path -LiteralPath (Join-Path $CandidateSnapshot 'manifests\source-manifest.json'))) {
+    throw 'HOLD_CURRENT_PRODUCTION_BASELINE_NOT_REPRODUCIBLE: candidate source-manifest.json missing'
+  }
+
+  $base = @{}
+  foreach ($f in (Get-Content -LiteralPath $baseMan -Raw -Encoding UTF8 | ConvertFrom-Json).files) {
+    $p = [string]$f.relativePath
+    if ($p.StartsWith('source/')) { $base[$p] = ([string]$f.sha256).ToLowerInvariant() }
+  }
+  $approved = @{}
+  foreach ($f in @($m.files)) { $approved[[string]$f.relativePath] = $f }
+  $srcRoot = ConvertTo-NormalizedFullPath (Join-Path $CandidateSnapshot 'source')
+  $seen = @{}
+  foreach ($file in (Get-ChildItem -LiteralPath $srcRoot -Recurse -File -Force)) {
+    $rel = 'source/' + $file.FullName.Substring($srcRoot.Length + 1).Replace('\', '/')
+    $seen[$rel] = $true
+    $sha = Get-FileSha256Hex $file.FullName
+    if ($base.ContainsKey($rel) -and $base[$rel] -eq $sha) {
+      if ($approved.ContainsKey($rel)) { throw ('BUILD_BLOCKED: approved entry is unchanged from the NAS base: ' + $rel) }
+      continue
+    }
+    $want = if ($base.ContainsKey($rel)) { 'APPROVED_MODIFIED' } else { 'APPROVED_NEW' }
+    if (-not $approved.ContainsKey($rel)) { throw ('BUILD_BLOCKED: UNEXPECTED source diff against the NAS base: ' + $rel) }
+    $entry = $approved[$rel]
+    if ([string]$entry.classification -ne $want -or ([string]$entry.sha256).ToLowerInvariant() -ne $sha) {
+      throw ('BUILD_BLOCKED: approved entry does not match the candidate file: ' + $rel)
+    }
+  }
+  foreach ($rel in $base.Keys) {
+    if (-not $seen.ContainsKey($rel)) { throw ('BUILD_BLOCKED: file deleted from the NAS base: ' + $rel) }
+  }
+  foreach ($rel in $approved.Keys) {
+    if (-not $seen.ContainsKey($rel)) { throw ('BUILD_BLOCKED: approved entry missing from the candidate: ' + $rel) }
+  }
+  return $nasBaseline
+}
+
 $repoRoot = Get-RepoRoot
 Set-Location -Path $repoRoot | Out-Null
 Assert-CanonicalRoot -RepoRoot $repoRoot
@@ -132,12 +216,23 @@ if ($DryRun) {
   if (-not $CandidateSnapshot) {
     Assert-NotDirectWorktreeBuildContext -RepoRoot $repoRoot -BuildContext $repoRoot -Entrypoint 'analytics_build_candidate.ps1'
   }
-  Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_build_candidate.ps1'
+  if ($Target -eq 'nas') {
+    $nasBase = Assert-NasCandidatePreflight -RepoRoot $repoRoot -LocalBaseline $baseline -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -BaseTag $NasBaseRuntimeTag -BaseSha $NasBaseManifestSha256
+    Write-Info ('NAS_BASELINE=' + $nasBase.RuntimeTag + ' (live NAS lock is re-checked at deploy time)')
+  } else {
+    Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_build_candidate.ps1'
+  }
   Write-Info 'DryRun PASS: docker build not executed'
   exit 0
 }
 
-Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_build_candidate.ps1'
+$buildBase = $baseline
+if ($Target -eq 'nas') {
+  $buildBase = Assert-NasCandidatePreflight -RepoRoot $repoRoot -LocalBaseline $baseline -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -BaseTag $NasBaseRuntimeTag -BaseSha $NasBaseManifestSha256
+  Write-Info ('NAS_BASELINE=' + $buildBase.RuntimeTag + ' (live NAS lock is re-checked at deploy time)')
+} else {
+  Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_build_candidate.ps1'
+}
 $snapRoot = (Resolve-Path -LiteralPath $CandidateSnapshot).Path
 $apiContext = Join-Path $snapRoot 'source\api'
 $webContext = Join-Path $snapRoot 'source\web'
@@ -164,6 +259,14 @@ $gitSha = ''
 try { $gitSha = ((git -C $AnalyticsRoot rev-parse --short HEAD) | Out-String).Trim() } catch { $gitSha = '' }
 
 $candidateLock = 'docker\\analytics.candidate.lock'
+$candidateLockArchive = ("docker\\analytics.candidate.{0}.lock" -f $tag)
+if ($Target -eq 'nas') {
+  $candidateLock = 'docker\\analytics.nas.candidate.lock'
+  $candidateLockArchive = ("docker\\analytics.nas.candidate.{0}.lock" -f $tag)
+  if (-not (Test-Path -LiteralPath $candidateLock)) {
+    Set-Content -Encoding UTF8 -LiteralPath $candidateLock -Value '# Analytics NAS candidate lock (NAS lineage verification tag; never the local runtime lock)'
+  }
+}
 $firebaseProjectId = ([string]($env:VITE_FIREBASE_PROJECT_ID)).Trim()
 if (-not $firebaseProjectId) { throw 'VITE_FIREBASE_PROJECT_ID is required (firebase_project_id_missing)' }
 Write-Info ("TAG=" + $tag)
@@ -171,7 +274,6 @@ Write-Info ("Update lock: " + $candidateLock)
 Update-LockTag -LockPath $candidateLock -Tag $tag -BuildTime $buildTime -GitSha $gitSha -FirebaseProjectId $firebaseProjectId
 
 # 사람이 복사/검증하기 쉬운 "태그 포함" 사본을 남긴다. (실행 SoT는 analytics.candidate.lock 그대로 유지)
-$candidateLockArchive = ("docker\\analytics.candidate.{0}.lock" -f $tag)
 try {
   if (-not (Test-Path -LiteralPath $candidateLockArchive)) {
     Copy-Item -LiteralPath $candidateLock -Destination $candidateLockArchive -Force
@@ -219,14 +321,23 @@ docker compose -p analytics_candidate_build -f $candidateCompose build
 Assert-LastExitOk 'docker compose build (analytics candidate snapshot)'
 
 $identOut = Join-Path $snapRoot 'manifests\build-output-identity.json'
-@{
+$buildIdentity = @{
   candidateTag = $tag
-  baseRuntimeTag = $baseline.RuntimeTag
-  baseSourceManifestSha256 = $baseline.SourceManifestSha256
+  baseRuntimeTag = $buildBase.RuntimeTag
+  baseSourceManifestSha256 = $buildBase.SourceManifestSha256
   apiBuildContext = $apiContext
   webBuildContext = $webContext
   builtAt = $buildTime
-} | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $identOut
+}
+if ($Target -eq 'nas') {
+  $buildIdentity.lineage = 'nas'
+  $buildIdentity.lock = 'docker/analytics.nas.candidate.lock'
+  foreach ($img in @(@('apiImageDigest', "analytics-analytics-api:$tag"), @('webImageDigest', "analytics-analytics-web:$tag"))) {
+    $buildIdentity[$img[0]] = ((& docker image inspect --format '{{.Id}}' $img[1]) | Out-String).Trim()
+    Assert-LastExitOk ('docker image inspect ' + $img[1])
+  }
+}
+$buildIdentity | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $identOut
 
 Write-Info 'Done.'
 
