@@ -1,3 +1,4 @@
+import hashlib
 import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -8,6 +9,8 @@ from fastapi.testclient import TestClient
 
 import main
 import review_reply_generation_v3 as v3
+from review_reply_safety_conditions import narrows_stop_condition
+from review_reply_policy_qa import RULE_PURCHASE_PRESSURE_CLOSING, RULE_REPURCHASE_OVEREMPHASIS, check_reply_policy
 from db import (
     AnalyticsJobRun,
     CollectionJobRun,
@@ -129,6 +132,19 @@ class AutoPostGateTest(unittest.TestCase):
             None,
         ):
             self.assertEqual(v3.interpret_seller_center_probe(raw)["state"], v3.SELLER_CENTER_UNKNOWN, msg=raw)
+
+    def test_bulk_summary_reports_deleted_review_completions_separately(self) -> None:
+        text = main._format_review_reply_existing_sync_summary(
+            existing_reply_completed=0, existing_reply_enrichment=0, terminal_completed=8
+        )
+        self.assertEqual(text, "삭제·블라인드 리뷰 완료 8건")
+
+    def test_seller_center_id_lookup_request_window(self) -> None:
+        self.assertIsNone(v3.seller_center_id_lookup_request("", TODAY, TODAY))
+        req = v3.seller_center_id_lookup_request("4990050103", date(2026, 6, 2), date(2026, 10, 20))
+        self.assertEqual(req["reviewId"], "4990050103")
+        self.assertTrue(req["fromDate"].startswith("2026-05-03"))
+        self.assertTrue(req["toDate"].startswith("2026-10-20"))
 
     def test_seller_center_search_request_window(self) -> None:
         self.assertIsNone(v3.seller_center_search_request("", TODAY, TODAY))
@@ -420,9 +436,10 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self._draft("d-replied", self._review("replied", reply_exists_flag=True, reply_collect_status="pending"))
         self._draft("d-generated", self._review("gen"), status="generated")
         self._draft("d-published", self._review("pub"), published=True)
+        self._draft("d-stale-draft", self._review("stale"), generated_days_ago=8)
         snapshot = self._scan()
         ids = [row.draft_id for row in snapshot["eligible_draft_rows"]]
-        self.assertEqual(ids, ["d-ok"])
+        self.assertEqual(ids, ["d-ok", "d-old"])
         self.assertEqual(snapshot["blocker_counts"].get("sensitive_review"), 1)
         self.assertEqual(snapshot["blocker_counts"].get("review_already_replied"), 1)
 
@@ -452,7 +469,7 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self.assertFalse(bool(ctx["can_submit"]))
         self.assertIn("draft_already_published", ctx["blockers"])
 
-    def test_bulk_stage_submit_skips_ineligible_drafts(self) -> None:
+    def test_bulk_stage_submit_uses_admin_reviewed_drafts_without_auto_policy_gate(self) -> None:
         self._draft("d-stage-ok", self._review("stage-ok"))
         self._draft("d-stage-low", self._review("stage-low", rating=1.0, text="별로예요"))
         submitted: list[str] = []
@@ -478,7 +495,117 @@ class BulkSubmitGateDbTest(_DbTestBase):
                 style_controls=None,
                 max_pages=1,
             )
-        self.assertEqual(submitted, ["d-stage-ok"])
+        self.assertEqual(submitted, ["d-stage-ok", "d-stage-low"])
+
+    def test_bulk_stage_submit_finishes_failed_when_all_targets_fail(self) -> None:
+        self._draft("d-stage-fail-1", self._review("stage-fail-1"))
+        self._draft("d-stage-fail-2", self._review("stage-fail-2"))
+
+        def fake_submit(db, *, draft_row, review_row):
+            raise RuntimeError("cdp_playwright_connect_failed")
+
+        p1, p2, p3 = self._ready_patches()
+        run_date = main._today_kst()
+        with p1, p2, p3, patch("main._submit_review_reply_and_sync", side_effect=fake_submit), patch(
+            "main._is_review_reply_bulk_stage_cancel_requested", return_value=False
+        ):
+            main._run_review_reply_bulk_stage_job(
+                job_id="stage-fail-test",
+                run_date=run_date,
+                stage="submit",
+                filtered_total=2,
+                target_ids=["d-stage-fail-1", "d-stage-fail-2"],
+                product_url=None,
+                model=None,
+                style_level=3,
+                style_controls=None,
+                max_pages=1,
+            )
+
+        with SessionLocal() as db:
+            row = (
+                db.query(AnalyticsJobRun)
+                .filter(AnalyticsJobRun.job_name == "review-reply-bulk-stage:stage-fail-test")
+                .one()
+            )
+            detail = json.loads(row.detail or "{}")
+        self.assertEqual(row.status, "FAILED")
+        self.assertIsNotNone(row.finished_at)
+        self.assertEqual(detail["processed"], 2)
+        self.assertEqual(detail["failed"], 2)
+        self.assertIn("cdp_playwright_connect_failed", detail["detail"])
+
+    def test_bulk_stage_cdp_preflight_reports_playwright_timeout(self) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self, _size):
+                return b"{}"
+
+        class FakePlaywright:
+            def __enter__(self):
+                raise TimeoutError("connect_over_cdp_timeout")
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        with patch("main.urllib.request.urlopen", return_value=FakeResponse()), patch(
+            "main.sync_playwright", return_value=FakePlaywright()
+        ):
+            result = main._review_reply_bulk_stage_cdp_preflight("http://192.168.0.28:9223")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["url"], "http://192.168.0.28:9223")
+        self.assertTrue(str(result["reason"]).startswith("cdp_playwright_connect_failed:"))
+
+    def test_bulk_stage_ai_review_records_verdict_without_status_change(self) -> None:
+        key = self._review("stage-ai")
+        self._draft("d-stage-ai", key, status="generated")
+
+        def fake_review_many(db, items):
+            return {
+                str(item["draft_id"]): {
+                    "verdict": v3.AI_REVIEW_PASS,
+                    "codes": [],
+                    "reason": "문제 없음",
+                    "model": "gpt-5.5-test",
+                }
+                for item in items
+            }
+
+        with patch("main._review_reply_ai_review_many", side_effect=fake_review_many), patch(
+            "main._save_review_reply_bulk_stage_job_state", return_value=None
+        ), patch("main._is_review_reply_bulk_stage_cancel_requested", return_value=False):
+            main._run_review_reply_bulk_stage_job(
+                job_id="stage-ai-test",
+                run_date=main._today_kst(),
+                stage="ai_review",
+                filtered_total=1,
+                target_ids=["d-stage-ai"],
+                product_url=None,
+                model=None,
+                style_level=3,
+                style_controls=None,
+                max_pages=1,
+            )
+
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == "d-stage-ai").one()
+            rev = (
+                db.query(ReviewReplyDraftRevision)
+                .filter(ReviewReplyDraftRevision.draft_id == "d-stage-ai")
+                .filter(ReviewReplyDraftRevision.stage == v3.AI_REVIEW_STAGE)
+                .one_or_none()
+            )
+            self.assertEqual(row.status, "generated")
+            self.assertIsNotNone(rev)
+            self.assertTrue(str(rev.source).startswith("ai_review_v1:PASS:"))
 
     def _run_bulk_generate(self, keys: list[str], corpus_patch):
         seen: list = []
@@ -530,9 +657,10 @@ class BulkSubmitGateDbTest(_DbTestBase):
 
 
 class FakeSubmitPage:
-    def __init__(self, probe_result=None, raise_on_probe: bool = False):
+    def __init__(self, probe_result=None, raise_on_probe: bool = False, lookup_result=None):
         self.probe_result = probe_result
         self.raise_on_probe = raise_on_probe
+        self.lookup_result = lookup_result
         self.eval_scripts: list[str] = []
 
     def bring_to_front(self):
@@ -547,6 +675,8 @@ class FakeSubmitPage:
             if self.raise_on_probe:
                 raise RuntimeError("probe failed")
             return self.probe_result
+        if script == v3.SELLER_CENTER_ID_LOOKUP_JS:
+            return self.lookup_result
         raise AssertionError("submit flow must not reach the reply editor")
 
 
@@ -586,6 +716,55 @@ class SellerCenterPrecheckTest(_DbTestBase):
             self.assertIn("seller_center_reply_check_failed", str(result.detail))
             modal.assert_not_called()
             self.assertIsNone(main._classify_review_reply_terminal_failure(result))
+
+    def _submit_missing_from_search(self, key_suffix: str, lookup_result, modal_opened: bool = False):
+        key = self._review(f"precheck-missing-{key_suffix}")
+        with SessionLocal() as db:
+            review_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == key).one()
+        page = FakeSubmitPage({"ok": True, "found": False, "pages": 1}, lookup_result=lookup_result)
+        with patch("main._playwright_enabled", return_value=True), patch("main._use_host_chrome", return_value=True), patch(
+            "main._pw_in_worker_thread", return_value=True
+        ), patch("main._ensure_pw_context", return_value=object()), patch("main._pw_runtime_mode", return_value="host_cdp"), patch(
+            "main._require_existing_seller_review_page", return_value=page
+        ), patch("main._ensure_smartstore_review_management_page", return_value=None), patch(
+            "main._open_seller_center_review_detail_modal", return_value=modal_opened
+        ) as modal, patch("main._collect_smartstore_admin_reply_candidates_resilient", return_value=([], set())):
+            try:
+                return main._submit_review_reply_via_browser(review_row, "초안 본문"), modal, page
+            except HTTPException as exc:
+                return exc, modal, page
+
+    def test_review_missing_from_id_lookup_completes_as_deleted_without_modal(self) -> None:
+        result, modal, page = self._submit_missing_from_search("gone", {"ok": True, "found": False, "status": 200})
+        self.assertIsInstance(result, HTTPException)
+        self.assertEqual(result.status_code, 404)
+        self.assertEqual(result.detail, "seller_review_not_found")
+        self.assertEqual(main._classify_review_reply_terminal_failure(result), "seller_review_deleted")
+        self.assertIn(v3.SELLER_CENTER_ID_LOOKUP_JS, page.eval_scripts)
+        modal.assert_not_called()
+
+    def test_existing_review_with_unopened_modal_is_not_marked_deleted(self) -> None:
+        result, modal, _page = self._submit_missing_from_search(
+            "alive", {"ok": True, "found": True, "has_comment": False, "status": 200}, modal_opened=False
+        )
+        self.assertIsInstance(result, HTTPException)
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(result.detail, "seller_review_detail_modal_not_opened")
+        self.assertIsNone(main._classify_review_reply_terminal_failure(result))
+        modal.assert_called_once()
+
+    def test_id_lookup_failure_or_existing_reply_never_marks_deleted(self) -> None:
+        failed, modal, _page = self._submit_missing_from_search("lookup-401", {"ok": False, "status": 401})
+        self.assertIsInstance(failed, HTTPException)
+        self.assertEqual(failed.status_code, 409)
+        self.assertIsNone(main._classify_review_reply_terminal_failure(failed))
+        modal.assert_not_called()
+        replied, modal2, _page2 = self._submit_missing_from_search(
+            "replied", {"ok": True, "found": True, "has_comment": True, "status": 200}
+        )
+        self.assertIsInstance(replied, dict)
+        self.assertTrue(replied["already_replied"])
+        modal2.assert_not_called()
 
 
 class GenerationV3EndpointTest(_DbTestBase):
@@ -1032,7 +1211,7 @@ class DailyAutomationDbTest(_DbTestBase):
                 "auto_approve": True,
                 "auto_post": False,
                 "model": None,
-                "effective_model": main.OPENAI_DEFAULT_MODEL,
+                "effective_model": v3.REPLY_DEFAULT_MODEL,
                 "model_options": list(v3.REPLY_MODEL_OPTIONS),
             },
         )
@@ -1278,6 +1457,124 @@ class DailyAutomationDbTest(_DbTestBase):
             later = main._run_review_reply_daily_draft(run_mode="manual")
         self.assertEqual(submit.call_count, 1)
         self.assertEqual(later["auto_posting"]["post_body_verified"], 1)
+
+    CLIENT_CDP = "http://192.168.0.28:9223"
+
+    def test_client_cdp_override_reaches_ready_submit_and_verify(self) -> None:
+        self._config(auto_post=True)
+        self._auto_approved_draft("cdp-d", self._review("cdp", days_ago=0))
+        wrapped: list[tuple[str, str]] = []
+
+        def fake_override(url, fn, *args, **kwargs):
+            kind = "submit" if fn is main._submit_review_reply_and_sync else "verify" if fn is main._verify_review_reply_post_body else "other"
+            wrapped.append((url, kind))
+            return fn(*args, **kwargs)
+
+        with patch("main._review_reply_seller_center_ready", return_value={"ready": True, "reason": "ok"}) as ready, \
+             patch("main._with_pw_cdp_url_override", side_effect=fake_override), \
+             patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted):
+            result = main._run_review_reply_daily_draft(run_mode="manual", cdp_url_override=self.CLIENT_CDP)
+        ready.assert_called_once_with(self.CLIENT_CDP)
+        self.assertEqual(wrapped, [(self.CLIENT_CDP, "submit"), (self.CLIENT_CDP, "verify")])
+        self.assertEqual(result["auto_posting"]["posted"], 1)
+        self.assertEqual(result["auto_posting"]["post_body_verified"], 1)
+        self.assertEqual(result["seller_center_cdp"], "client_pc")
+
+    def test_without_client_cdp_posting_keeps_server_default_path(self) -> None:
+        self._config(auto_post=True)
+        self._auto_approved_draft("srv-d", self._review("srv", days_ago=0))
+        with patch("main._review_reply_seller_center_ready", return_value={"ready": True, "reason": "ok"}) as ready, \
+             patch("main._with_pw_cdp_url_override") as override, \
+             patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            result = main._run_review_reply_daily_draft(run_mode="manual")
+        ready.assert_called_once_with(None)
+        override.assert_not_called()
+        submit.assert_called_once()
+        self.assertEqual(result["auto_posting"]["posted"], 1)
+        self.assertEqual(result["seller_center_cdp"], "server_default")
+
+    def test_single_task_endpoint_returns_saved_reply_model(self) -> None:
+        self._config(model="gpt-5.4")
+        resp = self.client.get("/collection/tasks/review_reply_daily_draft")
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+        task = resp.json()["task"]
+        self.assertEqual(task["task_id"], "review_reply_daily_draft")
+        self.assertEqual(task["automation_config"]["effective_model"], "gpt-5.4")
+        self.assertEqual(self.client.get("/collection/tasks/no_such_task").status_code, 404)
+
+    def test_run_endpoint_passes_client_cdp_only_when_auto_post_is_on(self) -> None:
+        captured: list[tuple[str, object]] = []
+
+        def fake_run(*, run_mode, cdp_url_override=None):
+            captured.append((run_mode, cdp_url_override))
+            return {"ok": True, "status": "SKIPPED", "reason": "test_stub", "rows_written": 0}
+
+        with patch("main._run_review_reply_daily_draft", side_effect=fake_run), \
+             patch("main._host_cdp_override_url_from_request", return_value=self.CLIENT_CDP) as derive:
+            self._config(auto_post=False)
+            off = self.client.post("/collection/tasks/review_reply_daily_draft/run", json={"force": True})
+            self._config(auto_post=True)
+            on = self.client.post(
+                "/collection/tasks/review_reply_daily_draft/run",
+                json={"force": True},
+                headers={"x-erp2-client-ip": "192.168.0.28"},
+            )
+        self.assertEqual(off.status_code, 200, msg=off.text)
+        self.assertEqual(on.status_code, 200, msg=on.text)
+        self.assertEqual(captured, [("manual", None), ("manual", self.CLIENT_CDP)])
+        derive.assert_called_once()
+        self.assertEqual(derive.call_args.kwargs["explicit_ip"], "192.168.0.28")
+
+    def test_stage_progress_is_written_to_the_running_job(self) -> None:
+        self._config(auto_approve=True, auto_post=True)
+        self._review("g1", days_ago=0)
+        self._review("g2", days_ago=0)
+        seen: list[tuple[str, dict | None]] = []
+
+        def snapshot(label: str) -> None:
+            with SessionLocal() as db:
+                job = main._collection_find_active_job(db, "review_reply_daily_draft")
+                detail = main._collection_json_loads(job.detail_json) if job is not None else None
+                seen.append((label, (detail or {}).get("daily_progress") if isinstance(detail, dict) else None))
+
+        def gen(db, *, review_row, **kwargs):
+            snapshot("generate")
+            return self._fake_generate(db, review_row=review_row, **kwargs)
+
+        def ai_review(db, items):
+            snapshot("ai_review")
+            return self._ai_review_many_pass(db, items)
+
+        def submit(db, *, draft_row, review_row):
+            snapshot("submit")
+            return self._submitted(db, draft_row=draft_row, review_row=review_row)
+
+        with patch("main._generate_review_reply_draft_for_row", side_effect=gen), \
+             patch("main._review_reply_ai_review_many", side_effect=ai_review), \
+             patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=submit), \
+             patch("main._host_cdp_override_url_from_request", return_value=None):
+            resp = self.client.post("/collection/tasks/review_reply_daily_draft/run", json={"force": True})
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+        labels = [label for label, _ in seen]
+        self.assertEqual(labels, ["generate", "generate", "ai_review", "submit", "submit"])
+        progress = [p for _, p in seen]
+        self.assertEqual(
+            {k: progress[0][k] for k in ("stage", "stage_index", "stage_count", "current", "total")},
+            {"stage": "generate", "stage_index": 1, "stage_count": 3, "current": 0, "total": 2},
+        )
+        self.assertEqual(progress[1]["current"], 1)
+        self.assertEqual(progress[1]["counts"]["generated"], 1)
+        self.assertEqual((progress[2]["stage"], progress[2]["current"], progress[2]["total"]), ("approve", 0, 2))
+        self.assertEqual((progress[3]["stage"], progress[3]["stage_index"], progress[3]["current"], progress[3]["total"]), ("post", 3, 0, 2))
+        self.assertEqual((progress[4]["current"], progress[4]["counts"]["posted"]), (1, 1))
+        final = resp.json()["job"]["detail"]
+        self.assertNotIn("daily_progress", final)
+        self.assertEqual(final["generated"], 2)
+        self.assertEqual(final["auto_approval"]["approved"], 2)
+        self.assertEqual(final["auto_posting"]["posted"], 2)
 
     def _assert_unverified_body_stops_without_retry(self, prefix: str, state: str) -> None:
         self._config(auto_post=True)
@@ -1543,6 +1840,7 @@ class AiReviewCallTest(unittest.TestCase):
         with patch("main._get_api_setting", return_value=key), \
              patch("main._review_reply_product_title", return_value="헤나"), \
              patch("main.review_reply_v3.load_guide_units", return_value=[]), \
+             patch("main._build_review_reply_feedback_rules", return_value=[]), \
              patch("main._post_openai_chat_completion_compatible", side_effect=post):
             return main._review_reply_ai_review(None, review_row=self.REVIEW, draft_text=CLEAN_REPLY), sent
 
@@ -1787,14 +2085,8 @@ class SensitiveAutoApproveTest(unittest.TestCase):
     def test_known_false_positives_current_state(self) -> None:
         # Normal replies currently routed to admin review (observed, not relaxed in this release).
         cases = (
-            ("5081260767", "여러 헤나 중 두 번째 구매인데, 다른 헤나보다 색이 예쁘게 들어서 다른 사람들이 예쁘다고 난리네요. 색이 너무 튀지 않아 좋아요.",
-             "안녕하세요, 고객님. 다른 헤나보다 색이 자연스럽고 예쁘게 나왔다고 느끼셨다니 정말 기쁩니다. 주변에서도 예쁘다는 칭찬을 들으셨다니 더욱 반갑네요. 소중한 후기 감사합니다.",
-             "COMPARISON_NEEDS_REVIEW"),
             ("5080683538", "몇년째 이것만 쓰고있습니다. 화학제품과 달리 순하고 좋아요. 다만 두번씩 염색하기 좀 힘드네요.",
              "안녕하세요, 고객님! 몇 년째 저희 제품을 사랑해주셔서 정말 감사드립니다. 화학 제품 대신 천연 염색약을 선택해주신 점에 대해 기쁘게 생각하며, 염색 과정이 조금 힘드셨다는 말씀도 잘 들었습니다. 감사합니다!",
-             "COMPARISON_NEEDS_REVIEW"),
-            ("5080652867", "늘 사용하는 제품이예요. 잠시 다른 제품 사용 해 보았는데 역시 수자타가 저에게는 최고네요.",
-             "안녕하세요, 고객님! 저희 제품을 늘 애용해 주셔서 정말 감사합니다. 다른 제품을 사용해 보셨다가 다시 수자타로 돌아오신 것에 기쁘게 생각합니다. 좋은 하루 되세요!",
              "COMPARISON_NEEDS_REVIEW"),
             ("5081053137", "염색약 순하고 어렵지않게 잘했는데요 색조절에 실패했어요 1대1정도 섞으니 일케됏어요",
              "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 1대1 비율로 섞으셨다면, 붉은색이 강조될 수 있습니다. 브라운 8: 레드 2 비율로 조절해 보시면 더 원하는 색상을 얻으실 수 있을 거예요. 감사합니다!",
@@ -1805,11 +2097,835 @@ class SensitiveAutoApproveTest(unittest.TestCase):
             self.assertEqual(result["sensitive"], [], msg=review_id)
             self.assertFalse(result["eligible"], msg=review_id)
             self.assertIn(code, result["quality"]["blocking"], msg=review_id)
+        # Restating the customer's own comparison is allowed.
+        restated = (
+            ("5081260767", "여러 헤나 중 두 번째 구매인데, 다른 헤나보다 색이 예쁘게 들어서 다른 사람들이 예쁘다고 난리네요. 색이 너무 튀지 않아 좋아요.",
+             "안녕하세요, 고객님. 다른 헤나보다 색이 자연스럽고 예쁘게 나왔다고 느끼셨다니 정말 기쁩니다. 주변에서도 예쁘다는 칭찬을 들으셨다니 더욱 반갑네요. 소중한 후기 감사합니다."),
+            ("5080652867", "늘 사용하는 제품이예요. 잠시 다른 제품 사용 해 보았는데 역시 수자타가 저에게는 최고네요.",
+             "안녕하세요, 고객님! 저희 제품을 늘 애용해 주셔서 정말 감사합니다. 다른 제품을 사용해 보셨다가 다시 수자타로 돌아오신 것에 기쁘게 생각합니다. 좋은 하루 되세요!"),
+        )
+        for review_id, review, reply in restated:
+            self.assertNotIn("COMPARISON_NEEDS_REVIEW", self._evaluate(review, reply)["quality"]["blocking"], msg=review_id)
 
     def test_low_ratings_remain_blocked(self) -> None:
         for rating, reason in ((3.0, "rating_requires_admin_review"), (2.0, "rating_requires_admin_direct"), (1.0, "rating_requires_admin_direct")):
             result = self._evaluate("향이 은은하고 좋아요.", CLEAN_REPLY, rating=rating)
             self.assertIn(reason, result["reasons"])
+
+
+# Feedback lines as stored on NAS (review_reply_feedback_knowledge, 5 active rows, 2026-04).
+NAS_FEEDBACK_RULES = [
+    "- 문제: 늘 사용하던 제품입니다. => 늘 사용하시던 제품인데 만족을 드리지 못한 점 있다면 죄송합니다. / 재발 방지: 리뷰 내용은 불만족하다는 내용이 없음.",
+    "- 문제: 다른 제품(타사의 제품) 사용 시 가려움이 있어서 이 제품(자사의 제품)을 계속 사용하고 있다는 리뷰 / 재발 방지: 전체 내용의 흐름을 분석한다.",
+    "- 문제: 색상 조합의 문제점 - 4:6은 붉은색을 줄이고 브라운을 진하게 톤업을 하기 위한 배합 비율이 아니다. 진한 배합비율은 브라운 8: 레드 2이다"
+    " / 재발 방지: 색상 조합의 문제점 - 4:6은 붉은색을 줄이고 브라운을 진하게 톤업을 하기 위한 배합 비율이 아니다. 진한 배합비율은 브라운 8: 레드 2이다.",
+]
+# Reviews from the 2026-10-21 AI review job (job 1b652cebcc3c25be) that were held.
+HOLD_STAIN_REVIEW = "재구매하여 사용하고 있어요. 염색 후 피부에 이염이 있는데 몇번 감으니 없어지긴 하네요."
+HOLD_RATIO_REVIEW = "레드랑 브라운이랑 7:3? 8:2? 섞고 3시간인가있었는데 붉어요 다음에는 안섞고 그냥 브라운해야겠어요"
+HOLD_OPTION_ONLY_REVIEW = "선택1: 레드1+브라운1"
+
+
+class HumanVerifiedKnowledgeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data = json.loads(v3.GUIDE_PATH.read_text(encoding="utf-8"))
+        self.units = v3.load_guide_units()
+        self.by_key = {u["unit_key"]: u for u in self.units}
+
+    def test_operator_decisions_are_registered_in_existing_guide_registry(self) -> None:
+        source = next(s for s in self.data["sources"] if s["sourceId"] == "operator_confirmed_review_knowledge")
+        self.assertEqual(source["confirmation"]["approvalStatus"], "APPROVED")
+        record = source["confirmation"]["statementVerbatim"]
+        for unit in source["units"]:
+            for quote in unit["sourceLocation"]["quotes"]:
+                self.assertEqual(record[quote["recordLine"] - 1], quote["text"])
+            self.assertTrue(self.by_key[unit["unitKey"]]["official"])
+            self.assertEqual(self.by_key[unit["unitKey"]]["products"], ["레드 헤나", "브라운 헤나"])
+        gate_b_keys = {s["unitKey"] for r in self.data["applicabilityReviews"] for s in r["scope"]}
+        self.assertFalse({u["unitKey"] for u in source["units"]} & gate_b_keys)
+        self.assertIn("연한 갈색 / 레드 20% + 브라운 80%", self.by_key["html:ratio:natural_brown"]["text"])
+        self.assertIn("브라운 8 : 레드 2는 브라운 80% + 레드 20%", self.by_key["opc2:ratio:light-brown-name"]["text"])
+        self.assertIn("'연한 갈색'", self.by_key["opc2:ratio:light-brown-name"]["text"])
+        self.assertIn("권장 기준점", self.by_key["opc2:variability:henna-result"]["text"])
+        self.assertIn("자극·알레르기 반응과 구분", self.by_key["opc2:caution:skin-staining"]["text"])
+
+    def test_detox_claim_is_not_official_and_needs_substantiation(self) -> None:
+        self.assertFalse(any("독소" in u["text"] for u in self.units if u["official"]))
+        hv07 = next(r for r in self.data["reviewReplyWritingStandards"]["rules"] if r["ruleId"] == "HV07")
+        self.assertEqual(hv07["decision"], "NEEDS_SUBSTANTIATION")
+
+    def test_conflicting_feedback_is_dropped_but_others_kept(self) -> None:
+        kept, dropped = v3.filter_superseded_feedback(NAS_FEEDBACK_RULES)
+        self.assertEqual(kept, NAS_FEEDBACK_RULES[:2])
+        self.assertEqual(dropped, ["SFB-20261021-01"])
+        kept, dropped = v3.filter_superseded_feedback(["- 문제: 브라운 8 레드 2는 진한 갈색이 나온다"])
+        self.assertEqual((kept, dropped), ([], ["SFB-20261021-01"]))
+
+    def test_stage_specific_standards(self) -> None:
+        gen = v3.writing_standards_for("generation")
+        rev = v3.writing_standards_for("review")
+        shared = [s for s in gen if s in rev]
+        self.assertTrue(any("'연한 갈색'" in s for s in shared))
+        self.assertTrue(any("독소 제거에 도움" in s for s in shared))
+        self.assertTrue(any("옵션명·구성만" in s for s in shared))
+        self.assertTrue(any("독립적으로 판정" in s for s in rev) and not any("독립적으로 판정" in s for s in gen))
+        self.assertTrue(any("건강한 머릿결 유지하시길" in s for s in rev) and not any("건강한 머릿결 유지하시길" in s for s in gen))
+
+    def test_generation_and_review_get_the_same_official_knowledge(self) -> None:
+        guide = v3.select_guide(self.units, product_title="수자타 헤나 레드", review_text=HOLD_RATIO_REVIEW)
+        reference = v3.product_guide_reference(self.units, guide["products"])
+        fact_keys = [u["unit_key"] for u in guide["facts"]]
+        self.assertIn("opc2:variability:henna-result", fact_keys)
+        self.assertTrue(set(fact_keys) <= {u["unit_key"] for u in reference})
+        gen = v3.build_messages(
+            product_title="수자타 헤나 레드", rating=5, option_text=None, review_text=HOLD_RATIO_REVIEW,
+            guide=guide, examples=[], feedback_rules=NAS_FEEDBACK_RULES[:2],
+        )[1]["content"]
+        review = v3.build_ai_review_messages(
+            product_title="수자타 헤나 레드", rating=5, option_text=None, review_text=HOLD_RATIO_REVIEW,
+            reply_text=CLEAN_REPLY, guide=guide, product_guide=reference, feedback_rules=NAS_FEEDBACK_RULES[:2],
+        )[1]["content"]
+        for fact in guide["facts"]:
+            self.assertIn(fact["text"], gen)
+            self.assertIn(fact["text"], review)
+        for unit in reference:
+            self.assertIn(unit["text"][:500], review)
+        for rule in NAS_FEEDBACK_RULES[:2]:
+            self.assertIn(rule, gen)
+            self.assertIn(rule, review)
+        self.assertIn("[사람 검수 확정 작성 기준]", gen)
+        self.assertIn("[사람 검수 확정 기준]", review)
+        self.assertNotIn("진한 배합비율", gen + review)
+
+    def test_review_reference_keeps_products_apart(self) -> None:
+        items = []
+        for draft_id, title, text in (("d1", "수자타 헤나 브라운", "색이 생각보다 붉어요"), ("d2", "수자타 허브 헤어팩", "향이 좋아요")):
+            guide = v3.select_guide(self.units, product_title=title, review_text=text)
+            items.append({
+                "id": draft_id, "product_title": title, "rating": 5, "option_text": None, "review_text": text,
+                "reply_text": CLEAN_REPLY, "guide": guide, "product_guide": v3.product_guide_reference(self.units, guide["products"]),
+            })
+        content = v3.build_ai_review_batch_messages(items, feedback_rules=[])[1]["content"]
+        sections = {
+            part.split("]", 1)[0]: part.split("검수 대상:")[0]
+            for part in content.split("[해당 상품 공식 기준 전체: ")[1:]
+        }
+        self.assertEqual(set(sections), {"레드 헤나·브라운 헤나", "헤어팩"})
+        self.assertIn("염색약 - 2시간", sections["레드 헤나·브라운 헤나"])
+        self.assertNotIn("헤어팩 - 1시간", sections["레드 헤나·브라운 헤나"])
+        self.assertIn("헤어팩 - 1시간", sections["헤어팩"])
+        self.assertNotIn("염색약 - 2시간", sections["헤어팩"])
+        payload = json.loads(content.split("검수 대상:\n", 1)[1])
+        self.assertEqual([p["guide_reference"] for p in payload], ["레드 헤나·브라운 헤나", "헤어팩"])
+
+    def test_skin_staining_fact_only_for_staining_reviews(self) -> None:
+        stain = v3.select_guide(self.units, product_title="수자타 헤나 레드", review_text=HOLD_STAIN_REVIEW)
+        self.assertIn("opc2:caution:skin-staining", [u["unit_key"] for u in stain["facts"]])
+        for satisfied in ("머리 색이 잘 물들었어요 좋아요", "향이 은은하고 좋아요."):
+            guide = v3.select_guide(self.units, product_title="수자타 헤나 레드", review_text=satisfied)
+            self.assertEqual(guide["facts"], [], msg=satisfied)
+
+    def test_option_only_review_gets_no_usage_guide_and_no_invented_experience_rule(self) -> None:
+        guide = v3.select_guide(self.units, product_title="수자타 헤나", review_text=HOLD_OPTION_ONLY_REVIEW)
+        self.assertEqual(guide["facts"], [])
+        content = v3.build_messages(
+            product_title="수자타 헤나", rating=4, option_text=None, review_text=HOLD_OPTION_ONLY_REVIEW, guide=guide, examples=[],
+        )[1]["content"]
+        self.assertIn("사용법 안내가 필요하지 않습니다", content)
+        self.assertIn("옵션명·구성만 적힌 리뷰", content)
+
+    def test_reviewer_prompt_judges_context_not_single_words(self) -> None:
+        system = v3.AI_REVIEW_SYSTEM_PROMPT
+        self.assertNotIn("조금이라도", system)
+        self.assertIn("단어 하나만 보고 판정하지 말고", system)
+        self.assertIn("'건강한 머릿결 유지하시길 바랍니다'", system)
+        self.assertIn("권장 기준점이지 결과 보장값이 아니다", system)
+        self.assertIn("옵션명·구성만 있는 리뷰에 만족·사용 경험을 지어냄", system)
+        self.assertIn("'진한 갈색'", system)
+        self.assertIn("근거가 제공됐다는 사실만으로 PASS하지 말고", system)
+        batch = v3.build_ai_review_batch_messages([{"id": "d1", "review_text": "좋아요", "reply_text": CLEAN_REPLY, "guide": {}}])[1]["content"]
+        self.assertNotIn("판단이 애매하면 HOLD다.", batch)
+        self.assertIn("효능·안전·사용법 판단이 애매하면 HOLD", batch)
+        generation = v3.SYSTEM_PROMPT
+        self.assertIn("독소 제거", generation)
+        self.assertIn("옵션명·구성만 적힌 리뷰", generation)
+        self.assertIn("권장 기준점", generation)
+
+    def test_reviewer_holds_narrowed_stop_guidance_like_the_publish_gate(self) -> None:
+        narrowed = "사용 중 불편함이 계속된다면 사용을 중단하시고 피부 상태를 확인해보시는 것을 권장드립니다."
+        normal = "이상이 있으면 즉시 사용을 중단하시고, 증상이 계속되면 전문의와 상담해 주세요."
+        rule = "고객이 반응을 말했는지와 무관하게 사용 중단을 '계속되면·심해지면·일시적이 아니면·예민하시다면' 같은 조건으로 미루거나"
+        single = v3.build_ai_review_messages(
+            product_title="수자타 헤나", rating=3, option_text=None, review_text="눈주위에 거품만 묻어도 따꿈거려요.",
+            reply_text=narrowed, guide={"facts": [], "topics": [], "products": []},
+        )[0]["content"]
+        batch = v3.build_ai_review_batch_messages([{"id": "d1", "review_text": "따가워요", "reply_text": narrowed, "guide": {}}])[0]["content"]
+        for system in (single, batch):
+            self.assertIn("- HEALTH_SAFETY: ", system)
+            self.assertIn(rule, system)
+            self.assertIn("단순 사용감 불만·색상 차이 리뷰에 사용 중단 안내가 없다는 이유만으로는 이 항목을 적용하지 않는다", system)
+        # The reviewer's examples must agree with the HR-01 publish gate.
+        self.assertTrue(narrows_stop_condition(narrowed))
+        self.assertFalse(narrows_stop_condition(normal))
+        quality = v3.check_reply_quality(CLEAN_REPLY.replace("감사합니다.", narrowed, 1), "눈주위에 거품만 묻어도 따꿈거려요.", 3)
+        self.assertIn("SAFETY_STOP_CONDITION_NARROWED", quality["blocking"])
+        color_only = v3.check_reply_quality(CLEAN_REPLY, "생각보다 색이 연하게 나왔어요", 3)
+        self.assertNotIn("SAFETY_STOP_CONDITION_NARROWED", color_only["blocking"])
+
+
+class OwnerDecisions20261103Test(unittest.TestCase):
+    """Owner decisions OPC-20261103-0618: generation, checklist, AI review and knowledge selection share one scope."""
+
+    HOLD_KEYS = {"opc3:storage:red-aging", "opc3:storage:leftover-paste", "opc3:ingredient:plant-100", "opc3:ingredient:organic-certified"}
+    VERIFIED_KEYS = {"opc3:storage:brown-no-aging", "opc3:storage:powder"}
+
+    def setUp(self) -> None:
+        self.data = json.loads(v3.GUIDE_PATH.read_text(encoding="utf-8"))
+        self.units = v3.load_guide_units()
+        self.by_key = {u["unit_key"]: u for u in self.units}
+        self.rules = {r["ruleId"]: r for r in self.data["reviewReplyWritingStandards"]["rules"]}
+        self.source = next(s for s in self.data["sources"] if s["sourceId"] == "operator_confirmed_owner_decisions")
+
+    def _keys(self, title: str, review: str) -> list[str]:
+        return [u["unit_key"] for u in v3.select_guide(self.units, product_title=title, review_text=review)["facts"]]
+
+    def test_owner_decisions_are_a_separate_verbatim_source(self) -> None:
+        record = self.source["confirmation"]["statementVerbatim"]
+        self.assertEqual(self.source["confirmation"]["recordId"], "OPC-20261103-0618")
+        self.assertEqual(self.source["confirmation"]["recordSha256"], hashlib.sha256("\n".join(record).encode("utf-8")).hexdigest())
+        for unit in self.source["units"]:
+            for quote in unit["sourceLocation"]["quotes"]:
+                self.assertEqual(record[quote["recordLine"] - 1], quote["text"])
+            self.assertNotIn("맥주효모 샴푸", unit["products"])
+            self.assertTrue(unit["applicabilityBasis"])
+        gate_b_keys = {s["unitKey"] for r in self.data["applicabilityReviews"] for s in r["scope"]}
+        self.assertFalse({u["unitKey"] for u in self.source["units"]} & gate_b_keys)
+        self.assertEqual(self.data["reviewReplyWritingStandards"]["supersedesRecordId"], "HVS-20261021-1431")
+
+    def test_unresolved_units_never_reach_either_model(self) -> None:
+        status = {u["unitKey"]: u["applicabilityStatus"] for u in self.source["units"]}
+        self.assertEqual({k for k, s in status.items() if s == "HOLD_UNRESOLVED"}, self.HOLD_KEYS)
+        self.assertEqual({k for k, s in status.items() if s == "VERIFIED_CONSISTENT"}, self.VERIFIED_KEYS)
+        self.assertFalse(self.HOLD_KEYS & set(self.by_key))
+        self.assertTrue(self.VERIFIED_KEYS <= set(self.by_key))
+        self.assertNotIn("헤어팩", self.by_key["opc3:storage:powder"]["products"])
+        self.assertNotIn("상온", self.by_key["opc3:storage:powder"]["text"])
+        self.assertIn("지퍼팩", self.by_key["opc3:storage:powder"]["text"])
+        brown_basis = next(u for u in self.source["units"] if u["unitKey"] == "opc3:storage:brown-no-aging")["applicabilityBasis"]
+        self.assertIn("인디고페라엽가루 54%", brown_basis)
+        for product in ("레드 헤나", "브라운 헤나", "헤어팩", "호호바 오일"):
+            reference = {u["unit_key"] for u in v3.product_guide_reference(self.units, [product])}
+            self.assertFalse(self.HOLD_KEYS & reference, msg=product)
+        for review in ("남은 반죽은 어떻게 보관하나요?", "숙성은 냉장에서 하나요?", "화학성분이 들어있나요?", "유기농 인증 원료인가요?"):
+            guide = v3.select_guide(self.units, product_title="수자타 헤나 레드", review_text=review)
+            self.assertFalse(self.HOLD_KEYS & {u["unit_key"] for u in guide["facts"] + guide["rules"]}, msg=review)
+
+    def test_storage_questions_get_the_verified_units_and_keep_cautions(self) -> None:
+        self.assertIn("opc3:storage:brown-no-aging", self._keys("수자타 헤나 브라운", "브라운도 숙성해서 써야 하나요?"))
+        self.assertIn("opc3:storage:powder", self._keys("수자타 헤나 레드", "남은 가루는 어떻게 보관하나요?"))
+        self.assertEqual(self._keys("수자타 헤나 레드", "천연 원료라 좋아요"), [])
+        caution = "두피가 따끔거려요. 남은 가루는 어떻게 보관하나요? 바르는 순서도 알려주세요"
+        guide = v3.select_guide(self.units, product_title="수자타 헤나 레드", review_text=caution)
+        self.assertLessEqual(len(guide["facts"]), v3.MAX_GUIDE_UNITS)
+        keys = {u["unit_key"] for u in guide["facts"]}
+        self.assertIn("opc3:storage:powder", keys)
+        self.assertIn("html:caution:sensitive", keys)
+        aging = self._keys("수자타 헤나 브라운", "브라운도 숙성해서 써야 하나요?")
+        self.assertTrue({"opc3:storage:brown-no-aging", "html:caution:current-color"} <= set(aging), aging)
+
+    def test_ratio_reviews_keep_the_guide_ratio_units(self) -> None:
+        ratio_types = ("RATIO", "MIXED_APPLICATION")
+        for review in ("레드 8 브라운 2로 섞었는데 너무 붉어요", "레드랑 브라운 비율을 어떻게 해야 갈색이 되나요?"):
+            guide = v3.select_guide(self.units, product_title="수자타 헤나", review_text=review)
+            keys = {u["unit_key"] for u in guide["facts"]}
+            self.assertTrue({"html:ratio:natural_brown", "opc2:ratio:light-brown-name"} <= keys, (review, keys))
+            self.assertLessEqual(len(guide["facts"]), v3.MAX_GUIDE_UNITS)
+        plain = v3.select_guide(self.units, product_title="수자타 헤나", review_text="색이 너무 붉게 나왔어요")
+        self.assertIn("html:caution:current-color", {u["unit_key"] for u in plain["facts"]})
+        declined = v3.select_guide(self.units, product_title="수자타 헤나", review_text=HOLD_RATIO_REVIEW)
+        self.assertFalse(any(u["fact_type"] in ratio_types for u in declined["facts"]))
+        for name in guide["topics"]:
+            topic = next(t for t in v3.GUIDE_TOPICS if t[0] == name)
+            if any(v3._unit_matches_topic(u, topic) for u in self.units if u["official"] and "레드 헤나" in u["products"]):
+                self.assertTrue(any(v3._unit_matches_topic(u, topic) for u in guide["facts"]), msg=name)
+
+    def test_generation_checklist_and_review_share_the_three_conditions(self) -> None:
+        for stage in ("generation", "review"):
+            standards = " ".join(v3.writing_standards_for(stage))
+            self.assertIn("① 고객이 리뷰에서 그 모발·두피 상태나 경험을 실제로 말했다", standards)
+            self.assertIn("고객이 모발·두피를 말했다는 이유만으로 다른 효능을 덧붙이지 않는다", standards)
+            self.assertIn("탈모 예방·개선·치료나 빠지는 모발 수 감소를 판매자 효능으로 주장하지 않는다", standards)
+            self.assertNotIn("'탈모' 단어를 쓰지 않는다", standards)
+            self.assertIn("가이드에 없는 비율(예: 3:7)", standards)
+            self.assertIn("'헨나 100%'로 안내하지 않는다", standards)
+            self.assertIn("고객이 물으면 고객센터 상담을 안내한다", standards)
+        self.assertIn("실제로 말했을 때 바꾸거나 넓히지 않고 단정 없이 쓴다", v3.SYSTEM_PROMPT)
+        self.assertNotIn("'탈모' 단어와", v3.SYSTEM_PROMPT)
+        checklist = v3.build_messages(
+            product_title="수자타 헤나", rating=5, option_text=None, review_text="좋아요", guide={"products": []}, examples=[],
+        )[1]["content"]
+        self.assertIn("승인 표현 그대로만 썼는가, 탈모 예방·개선이나 빠지는 모발 수 감소를 주장하지 않았는가", checklist)
+        self.assertIn("가이드에 없는 배합 비율을 판매자 안내로 쓰지 않았는가", checklist)
+        review = v3.AI_REVIEW_SYSTEM_PROMPT
+        self.assertIn("① 고객이 리뷰에서 그 모발·두피 상태나 경험을 실제로 말함", review)
+        self.assertIn("하나라도 어긋나면 UNVERIFIED_EFFICACY로 HOLD", review)
+        self.assertNotIn("'탈모' 단어", review)
+        self.assertIn("previousText", self.rules["HV06"])
+
+    def test_seller_claims_are_held_and_customer_restatements_are_not(self) -> None:
+        held = (
+            ("머릿결이 좋아졌어요", "빠지는 모발 수 감소에 도움이 됩니다.", "UNVERIFIED_EFFICACY"),
+            ("머릿결이 좋아졌어요", "누구나 안심하고 쓰실 수 있어요.", "UNVERIFIED_EFFICACY"),
+            ("머릿결이 좋아졌어요", "아이도 안심하고 쓰셔도 됩니다.", "UNVERIFIED_EFFICACY"),
+            ("머리가 덜 빠져요", "탈모 예방에 좋은 제품입니다.", "UNVERIFIED_EFFICACY"),
+            ("색이 예뻐요", "레드는 헨나 100% 제품입니다.", "COMPOSITION_CLAIM_UNVERIFIED"),
+            ("색이 예뻐요", "100% 헤나 가루라 안심하셔도 됩니다.", "COMPOSITION_CLAIM_UNVERIFIED"),
+            ("색이 예뻐요", "레드와 브라운을 3:7로 섞으시면 자연스러운 갈색이 나옵니다.", "GUIDE_RATIO_NOT_LISTED"),
+            ("색이 예뻐요", "6대4 비율도 추천드립니다.", "GUIDE_RATIO_NOT_LISTED"),
+        )
+        for review, reply, code in held:
+            self.assertIn(code, v3.check_reply_quality(f"안녕하세요 고객님. {reply}", review, 5)["blocking"], msg=reply)
+        allowed = (
+            ("머릿결이 좋아졌어요", "모발을 코팅하고 보호하고 손상모 개선에 도움이 되는 제품입니다."),
+            ("모근이 튼튼해진 느낌", "모근에 영양을 공급하여 모근 건강에 도움이 됩니다."),
+            ("빠지는 머리카락이 줄었어요", "빠지는 머리카락이 줄었다니 다행입니다."),
+            ("아이도 안심하고 쓴대요", "아이도 안심하고 쓰셨다니 기쁩니다."),
+            ("헤나 100% 제품이라 샀어요", "헤나 100% 제품을 찾으셨다니 감사합니다."),
+            ("레드랑 브라운 3:7로 했어요", "3:7로 섞어 쓰셨다니 색이 마음에 드셨으면 좋겠습니다."),
+            ("색이 예뻐요", "레드와 브라운을 1:1로 섞는 방법도 공식 가이드에 있습니다."),
+            ("색이 예뻐요", "헤나 가루 100g 두 봉이면 어깨 길이에 넉넉합니다."),
+            ("색이 예뻐요", "고객센터에서 1:1 상담도 도와드립니다."),
+            ("색이 예뻐요", "모발 수와 굵기에 따라 필요한 양이 다를 수 있습니다."),
+        )
+        for review, reply in allowed:
+            blocking = v3.check_reply_quality(f"안녕하세요 고객님. {reply}", review, 5)["blocking"]
+            self.assertFalse({"UNVERIFIED_EFFICACY", "COMPOSITION_CLAIM_UNVERIFIED", "GUIDE_RATIO_NOT_LISTED"} & set(blocking), msg=(reply, blocking))
+
+
+class SellerResponseFocusTest(unittest.TestCase):
+    def test_reaction_typos_are_detected_and_hair_redness_is_not_a_skin_reaction(self) -> None:
+        for text in ("눈주위에 거품만 묻어도 따꿈거려요.", "두피가 따끔거려요", "바르고 나니 따가움이 있어요", "사용 후 자극이나 발진이 생겼어요",
+                     "두피가 붉어졌어요", "염색 후 얼굴이 빨개졌어요"):
+            self.assertIn("skin_or_allergy", v3.detect_sensitive(text), msg=text)
+        for text in (HOLD_RATIO_REVIEW, "색이 생각보다 붉어요", "레드로 했더니 머리가 너무 붉어요"):
+            self.assertNotIn("skin_or_allergy", v3.detect_sensitive(text), msg=text)
+        self.assertNotIn("skin", v3.guide_topics_for(HOLD_RATIO_REVIEW))
+
+    def test_generation_separates_customer_words_from_seller_claims(self) -> None:
+        system = v3.SYSTEM_PROMPT
+        self.assertIn("답글은 수자타의 공식 응대", system)
+        self.assertIn("고객의 추천(질환 언급 포함)을 수자타의 공식 효능·추천으로 바꾸지 않는다", system)
+        self.assertIn("그 방법을 '좋다'고 동조하거나 권하지 않는다", system)
+        self.assertIn("작성 순서:", system)
+        content = v3.build_messages(
+            product_title="수자타 헤나", rating=5, option_text=None, review_text="좋아요", guide={"products": []}, examples=[],
+        )[1]["content"]
+        self.assertIn("수자타의 사실·효능·추천으로 바꾸지 않았는가", content)
+        self.assertNotIn("[직전 반려 피드백]", content)
+
+    def test_rewrite_keeps_admin_rejection_over_analysis_summary(self) -> None:
+        content = v3.build_messages(
+            product_title="수자타 헤나", rating=5, option_text=None, review_text=HOLD_RATIO_REVIEW, guide={"products": []}, examples=[],
+            rejection_comment="브라운만 단독으로 할 경우 개인에 따라 염색이 잘 안되는 경우가 많다.",
+            rejection_summary="고객의 개인적인 경험을 고려하지 않은 조언",
+        )[1]["content"]
+        section = content.split("[직전 반려 피드백]", 1)[1]
+        self.assertIn("- 관리자 반려 사유: 브라운만 단독으로", section)
+        self.assertIn("반려된 답글에서 지적한 권유·표현은 다시 쓰지 않는다", section)
+        self.assertIn("관리자 반려 사유를 따른다", section)
+
+    def test_reviewer_judges_the_seller_reply_not_the_customer_review(self) -> None:
+        system = v3.AI_REVIEW_SYSTEM_PROMPT
+        self.assertIn("판정 대상은 판매자 답글이다", system)
+        self.assertIn("민감한 표현이 있다는 사실만으로 HOLD하지 않는다", system)
+        self.assertIn("공감 / 고객 경험 재진술 / 판매자의 사실 주장 / 권유 / 교정", system)
+        self.assertIn("고객의 추천→수자타의 공식 효능·질환 추천", system)
+        self.assertIn("'직접 사용하신 경험과 의견을 남겨주셔서 감사합니다'", system)
+        self.assertIn("'두피염이 있는 분들에게도 효과적인 제품입니다'", system)
+        self.assertIn("고객 리뷰 문장만을 근거로 HOLD하지 않는다", system)
+        batch = v3.build_ai_review_batch_messages([{"id": "d1", "review_text": "좋아요", "reply_text": CLEAN_REPLY, "guide": {}}])[0]["content"]
+        self.assertEqual(batch, system)
+
+
+class ContextualKnowledgeAndHumanFeedbackTest(unittest.TestCase):
+    BROWN_REVIEW = "레드랑 브라운이랑 7:3? 8:2? 섞고 3시간인가있었는데 붉어요 다음에는 안섞고 그냥 브라운해야겠어요"
+    JOJOBA_REVIEW = "염색후 모발이 너무 뻣뻣했는데 호호바오일 두방울 바르니 괜찮아요"
+
+    def test_jojoba_companion_guide_follows_the_review_not_only_the_title(self) -> None:
+        units = v3.load_guide_units()
+        guide = v3.select_guide(units, product_title="새치 헤나 염색약 천연 염색약 가루", review_text=self.JOJOBA_REVIEW)
+        self.assertIn("호호바 오일", guide["products"])
+        texts = " ".join(u["text"] for u in guide["facts"])
+        self.assertIn("헤어라인에 미리 바르거나 마무리 보습용", texts)
+        self.assertTrue(all(u["official"] for u in guide["facts"]))
+        reference = " ".join(u["text"] for u in v3.product_guide_reference(units, guide["products"]))
+        self.assertIn("마무리 보습", reference)
+        plain = v3.select_guide(units, product_title="새치 헤나 염색약", review_text="샴푸 몇 번 하니 물 빠짐이 줄었어요")
+        self.assertNotIn("맥주효모 샴푸", plain["products"])
+        self.assertEqual(v3.companion_products_for(self.JOJOBA_REVIEW, ["호호바 오일"]), [])
+
+    def test_single_product_plan_gets_two_step_guide_and_variation_together(self) -> None:
+        guide = v3.select_guide(v3.load_guide_units(), product_title="새치 헤나 염색약 천연 염색약 가루", review_text=self.BROWN_REVIEW)
+        self.assertIn("single_use", guide["topics"])
+        texts = [u["text"] for u in guide["facts"]]
+        self.assertTrue(any("브라운 단독 사용: 2시간" in t for t in texts))
+        self.assertTrue(any("1차 레드" in t and "2차 브라운" in t for t in texts))
+        self.assertTrue(any("동일 제품이라도 사용자에 따라" in t for t in texts))
+        self.assertNotIn("single_use", v3.guide_topics_for("레드랑 브라운 섞어서 했는데 색이 생각보다 진해요"))
+
+    def test_rule_gate_holds_narrowed_stop_and_usage_advice(self) -> None:
+        stop = v3.rule_gate_hold(
+            "따끔거리셨다니 걱정됩니다. 따가움이 지속된다면 사용을 중단하시고 전문의와 상담하세요.", "눈주위에 거품만 묻어도 따꿈거려요.", 5.0
+        )
+        self.assertEqual(stop["verdict"], v3.AI_REVIEW_HOLD)
+        self.assertEqual(stop["codes"], ["RULE_CHECK_BLOCKED"])
+        self.assertIn("SAFETY_STOP_CONDITION_NARROWED", stop["reason"])
+        usage = v3.rule_gate_hold("브라운 단독 사용 시 염색 시간을 충분히 두시는 것을 권장드립니다.", self.BROWN_REVIEW, 4.0)
+        self.assertIn("USAGE_ADVICE_NEEDS_REVIEW", usage["reason"])
+        self.assertIsNone(v3.rule_gate_hold("자극 없이 쓰셨다니 기쁩니다. 좋은 하루 되세요.", "자극없어서 좋아요.", 5.0))
+
+    def test_rejection_history_reaches_generation_and_both_review_paths(self) -> None:
+        guide = {"products": ["브라운 헤나"], "topics": [], "facts": [], "rules": []}
+        rejected = "다음 번에는 브라운을 단독으로 사용하시면 더욱 만족스러운 결과를 얻으실 수 있을 것입니다."
+        comment = "브라운만 단독으로 할 경우 개인에 따라 염색이 잘 안되는 경우가 많다."
+        gen = v3.build_messages(
+            product_title="헤나", rating=4.0, option_text=None, review_text=self.BROWN_REVIEW, guide=guide, examples=[],
+            rejection_comment=comment, rejected_reply=rejected,
+        )[1]["content"]
+        self.assertIn(f"- 반려된 답글: {rejected}", gen)
+        self.assertIn("조건·말투를 바꿔서도 다시 권하지 않는다", gen)
+        self.assertIn("이 리뷰의 재작성에만 적용", gen)
+        one = v3.build_ai_review_messages(
+            product_title="헤나", rating=4.0, option_text=None, review_text=self.BROWN_REVIEW, reply_text="답글", guide=guide,
+            rejection_comment=comment, rejected_reply=rejected,
+        )[1]["content"]
+        self.assertIn("[관리자 반려 이력]", one)
+        self.assertIn(comment, one)
+        none = v3.build_ai_review_messages(
+            product_title="헤나", rating=4.0, option_text=None, review_text=self.BROWN_REVIEW, reply_text="답글", guide=guide,
+        )[1]["content"]
+        self.assertNotIn("[관리자 반려 이력]", none)
+        batch = v3.build_ai_review_batch_messages([
+            {"id": "a", "review_text": self.BROWN_REVIEW, "reply_text": "답글", "guide": guide,
+             "rejection_comment": comment, "rejected_reply": rejected},
+            {"id": "b", "review_text": "좋아요", "reply_text": "감사합니다", "guide": guide},
+        ])[1]["content"]
+        items = json.loads(batch.split("검수 대상:\n", 1)[1])
+        self.assertEqual(items[0]["rejection_history"]["admin_comment"], comment)
+        self.assertNotIn("rejection_history", items[1])
+        self.assertIn("REJECTION_REPEATED", v3.AI_REVIEW_SYSTEM_PROMPT)
+        self.assertIn("가이드에 있다는 이유만으로 권유를 PASS하지 않는다", v3.AI_REVIEW_SYSTEM_PROMPT)
+        self.assertIn("지금 이 고객에게 권할 근거나 원하는 색의 보장이 아니다", v3.SYSTEM_PROMPT)
+
+    def test_ai_review_many_never_passes_rule_blocked_drafts_and_keeps_the_model_reason(self) -> None:
+        from types import SimpleNamespace
+
+        reaction = SimpleNamespace(review_text="눈주위에 거품만 묻어도 따꿈거려요.", rating=5.0)
+        clean_review = SimpleNamespace(review_text="자극없어서 좋아요.", rating=5.0)
+        narrowed = "따가움이 지속된다면 사용을 중단하시고 전문의와 상담하세요."
+        items = [
+            {"draft_id": "model-pass", "row": None, "review_row": reaction, "draft_text": narrowed},
+            {"draft_id": "model-hold", "row": None, "review_row": reaction, "draft_text": narrowed},
+            {"draft_id": "clean", "row": None, "review_row": clean_review, "draft_text": "자극 없이 쓰셨다니 기쁩니다."},
+        ]
+        model_out = {
+            "model-pass": {"verdict": "PASS", "codes": [], "reason": "문제 없음", "model": "gpt-5.5"},
+            "model-hold": {"verdict": "HOLD", "codes": ["HEALTH_SAFETY"], "reason": "'따가움이 지속된다면 사용을 중단하시고'는 조건부", "model": "gpt-5.5"},
+            "clean": {"verdict": "PASS", "codes": [], "reason": "", "model": "gpt-5.5"},
+        }
+        with patch("main._review_reply_ai_review_models", return_value=dict(model_out)) as models:
+            out = main._review_reply_ai_review_many(None, items)
+        self.assertEqual([one["rejection"] for one in models.call_args.args[1]], [{}, {}, {}])
+        self.assertEqual(out["model-pass"]["verdict"], v3.AI_REVIEW_HOLD)
+        self.assertEqual(out["model-pass"]["codes"], ["RULE_CHECK_BLOCKED"])
+        self.assertIn("SAFETY_STOP_CONDITION_NARROWED", out["model-pass"]["reason"])
+        self.assertEqual(out["model-hold"]["codes"], ["HEALTH_SAFETY", "RULE_CHECK_BLOCKED"])
+        self.assertIn("'따가움이 지속된다면 사용을 중단하시고'", out["model-hold"]["reason"])
+        self.assertTrue(v3.ai_review_source(out["model-pass"], "gpt-5.5").startswith("ai_review_v1:HOLD:RULE_CHECK_BLOCKED:gpt-5.5:"))
+        self.assertEqual(out["clean"]["verdict"], "PASS")
+
+
+class SellerResponseSituationFitTest(unittest.TestCase):
+    def test_reviewer_checks_guide_method_fits_review_situation(self):
+        prompt = v3.AI_REVIEW_SYSTEM_PROMPT
+        self.assertIn("리뷰에 나온 상황(결과·모발 상태·원하는 색)", prompt)
+        self.assertIn("'브라운 단독'을 권함", prompt)
+        self.assertIn("안 하겠다·필요 없다고 한 것을 권하면 INTENT_REVERSAL", prompt)
+        self.assertIn("원인 설명도 판매자의 사실 주장", prompt)
+
+
+class AiReviewBatchRetryTest(unittest.TestCase):
+    def _row(self, text: str):
+        return type("R", (), {
+            "product_url": "https://smartstore.naver.com/testmall/products/9001", "product_title": "수자타 헤나",
+            "option_text": None, "review_text": text, "rating": 5.0,
+        })()
+
+    def test_missing_batch_item_is_rechecked_individually_and_never_passed_by_default(self) -> None:
+        items = [
+            {"draft_id": "d1", "review_row": self._row("향이 좋아요"), "draft_text": CLEAN_REPLY},
+            {"draft_id": "d2", "review_row": self._row("호호바오일 감사해요"), "draft_text": CLEAN_REPLY},
+        ]
+        sent: list[dict] = []
+        body = {"model": "gpt-5.5-test", "choices": [{"message": {"content": '{"items":[{"id":"d1","verdict":"PASS","codes":[],"reason":"ok"}]}'}}]}
+        single = {"verdict": v3.AI_REVIEW_HOLD, "codes": ["OTHER"], "reason": "re-checked", "model": "gpt-5.5-test"}
+        with patch("main._get_api_setting", return_value="sk-test"), \
+             patch("main._review_reply_product_title", return_value="수자타 헤나"), \
+             patch("main._build_review_reply_feedback_rules", return_value=["- 문제: x / 재발 방지: y"]), \
+             patch("main._post_openai_chat_completion_compatible", side_effect=lambda **kw: sent.append(kw["payload"]) or _FakeResp(200, body)), \
+             patch("main._review_reply_ai_review", return_value=single) as one:
+            results = main._review_reply_ai_review_many(None, items)
+        self.assertEqual(results["d1"]["verdict"], v3.AI_REVIEW_PASS)
+        self.assertEqual(results["d2"], single)
+        one.assert_called_once()
+        self.assertEqual(one.call_args.kwargs["review_row"].review_text, "호호바오일 감사해요")
+        self.assertEqual(one.call_args.kwargs["feedback_rules"], ["- 문제: x / 재발 방지: y"])
+        user = sent[0]["messages"][1]["content"]
+        self.assertIn("[해당 상품 공식 기준 전체: 레드 헤나·브라운 헤나]", user)
+        self.assertIn("- 문제: x / 재발 방지: y", user)
+        self.assertIn("[사람 검수 확정 기준]", user)
+
+    def test_unparseable_batch_answer_rechecks_every_item_individually(self) -> None:
+        items = [
+            {"draft_id": "d1", "review_row": self._row("향이 좋아요"), "draft_text": CLEAN_REPLY},
+            {"draft_id": "d2", "review_row": self._row("발색 좋아요"), "draft_text": CLEAN_REPLY},
+        ]
+        body = {"model": "gpt-5.5-test", "choices": [{"message": {"content": '{"items":[{"id":"d1",'}}]}
+        single = {"verdict": v3.AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "response_parse_failed", "model": "gpt-5.5-test"}
+        with patch("main._get_api_setting", return_value="sk-test"), \
+             patch("main._review_reply_product_title", return_value="수자타 헤나"), \
+             patch("main._build_review_reply_feedback_rules", return_value=[]), \
+             patch("main._post_openai_chat_completion_compatible", return_value=_FakeResp(200, body)), \
+             patch("main._review_reply_ai_review", return_value=single) as one:
+            results = main._review_reply_ai_review_many(None, items)
+        self.assertEqual(one.call_count, 2)
+        self.assertEqual(results["d1"]["verdict"], v3.AI_REVIEW_UNAVAILABLE)
+        self.assertEqual(results["d2"]["verdict"], v3.AI_REVIEW_UNAVAILABLE)
+
+
+class AiReviewStateDbTest(_DbTestBase):
+    def test_unavailable_is_not_current_so_only_it_is_rechecked(self) -> None:
+        cases = (
+            ("pass", {"verdict": v3.AI_REVIEW_PASS, "codes": [], "reason": "ok"}, True),
+            ("hold", {"verdict": v3.AI_REVIEW_HOLD, "codes": ["OTHER"], "reason": "x"}, True),
+            ("unavailable", {"verdict": v3.AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "batch_response_missing"}, False),
+        )
+        for key, result, current in cases:
+            review_key = self._review(f"state-{key}")
+            self._draft(f"draft-{key}", review_key, status="generated", text=CLEAN_REPLY)
+            with SessionLocal() as db:
+                row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == f"draft-{key}").one()
+                main._record_review_reply_ai_review(db, row, stage=v3.AI_REVIEW_STAGE, source=v3.ai_review_source(result, "gpt-5.5-test"))
+                db.commit()
+                self.assertEqual(main._review_reply_has_current_ai_review(db, row), current, msg=key)
+                self.assertFalse(main._review_reply_ai_review_passed(db, row) and key != "pass", msg=key)
+                row.draft_text = CLEAN_REPLY + " 수정"
+                self.assertFalse(main._review_reply_has_current_ai_review(db, row), msg=key)
+
+    def test_feedback_rules_skip_superseded_rows_without_changing_them(self) -> None:
+        with SessionLocal() as db:
+            for i, (summary, rule) in enumerate((
+                ("색상 조합의 문제점", "4:6은 톤업 배합이 아니다. 진한 배합비율은 브라운 8: 레드 2이다."),
+                ("타사 제품 가려움 리뷰를 자사 불만으로 읽음", "전체 내용의 흐름을 분석한다."),
+            )):
+                db.add(ReviewReplyFeedbackKnowledge(
+                    knowledge_id=f"fk-{i}", source_draft_id=f"src-{i}", status="active", problem_type="manual_feedback",
+                    problem_summary=summary, prevention_rule=rule,
+                ))
+            db.commit()
+            rules = main._build_review_reply_feedback_rules(db, limit=8)
+            self.assertEqual(len(rules), 1)
+            self.assertIn("타사 제품 가려움", rules[0])
+            self.assertEqual(
+                db.query(ReviewReplyFeedbackKnowledge).filter(ReviewReplyFeedbackKnowledge.status == "active").count(), 2
+            )
+
+    def test_rejection_analysis_is_saved_as_candidate_and_not_given_to_models(self) -> None:
+        analysis = {"global_rule_candidate": {
+            "problem_type": "usage", "problem_summary": "브라운 단독 권유",
+            "prevention_rule": "브라운 단독 사용을 권하지 않는다.",
+        }}
+        with SessionLocal() as db:
+            db.add(ReviewReplyFeedbackKnowledge(
+                knowledge_id="fk-active", source_draft_id="src-active", status="active", problem_type="manual_feedback",
+                problem_summary="기존 확정 규칙", prevention_rule="고객 경험을 존중한다.",
+            ))
+            row = main._save_review_reply_feedback_knowledge(db, source_draft_id="draft-brown", analysis=analysis)
+            db.commit()
+            self.assertEqual(row.status, "candidate")
+            rules = main._build_review_reply_feedback_rules(db, limit=8)
+            self.assertEqual(len(rules), 1)
+            self.assertIn("기존 확정 규칙", rules[0])
+            self.assertEqual(main._archive_review_reply_feedback_knowledge(db, source_draft_id="draft-brown"), 1)
+            db.commit()
+            statuses = {k: s for k, s in db.query(ReviewReplyFeedbackKnowledge.source_draft_id, ReviewReplyFeedbackKnowledge.status)}
+            self.assertEqual(statuses, {"src-active": "active", "draft-brown": "archived"})
+
+    def test_bulk_stage_response_carries_held(self) -> None:
+        detail = {
+            "job_id": "1b652cebcc3c25be", "stage": "ai_review", "stage_label": "AI 검증", "filtered_total": 277,
+            "pending_targets": 0, "processed": 277, "succeeded": 214, "held": 63, "failed": 0, "skipped": 0,
+        }
+        row = AnalyticsJobRun(job_name="review-reply-bulk-stage:1b652cebcc3c25be", status="SUCCESS", detail=json.dumps(detail))
+        resp = main._serialize_review_reply_bulk_stage_job_response(row)
+        self.assertEqual((resp.processed, resp.succeeded, resp.held, resp.failed), (277, 214, 63, 0))
+        self.assertEqual(resp.model_dump()["held"], 63)
+
+
+REFUSED_BROWN_REVIEW = (
+    "하얀 새치있는 부분은 빨갛게 나머지 부분은 색이 변하지 않아요. 머리가 덜 빠지는 것 같아서 계속 쓰려고요. 머릿결도 더 좋아진 느낌이에요. "
+    "브라운은 아직 안써봤는데 빨간색으로 하고 브라운으로 하려고 했는대 안해도 될 것 같아요."
+)
+CONTINUE_BUYING_REVIEW = "헤나가 두피,모발 건강에 좋다고 하니 계속 구매하려고 합니다."
+GENERAL_DYE_REVIEW = (
+    "어제 바로사용했어요. 일반염색약은 드피가 너무아팠었는데 헤나는 전혀 아프지않고 냄새도 나지 않아서 부담없이 사용하고 잏어요. . "
+    "시간이 2시간이상 걸린다는거 말고는 만좁합니다"
+)
+# gpt-5.4 replies a human reviewer accepted but the earlier rule check held (model comparison, 2026-10-22).
+GPT54_OVER_BLOCKED = (
+    ("BROWN_1", HOLD_RATIO_REVIEW,
+     "안녕하세요, 고객님. 소중한 리뷰 남겨주셔서 감사합니다. 레드와 브라운을 섞어 오래 두셨는데도 붉은 기가 남아 아쉬우셨을 것 같습니다. 천연 헤나는 같은 제품이라도 기존 모발 색상과 흰머리 비율, 모발 상태에 따라 발색 차이가 있고, 공식 가이드에서는 브라운 단독 사용 기본 시간은 2시간이며 진한 흑갈색 톤을 원하실 때는 레드 후 브라운을 순서대로 사용하는 방법을 안내드리고 있습니다. 남겨주신 경험 감사드리며 좋은 하루 보내세요."),
+    ("BROWN_2", HOLD_RATIO_REVIEW,
+     "안녕하세요, 고객님. 소중한 리뷰 남겨주셔서 감사합니다. 레드와 브라운을 섞어 3시간 두셨는데도 붉게 올라와서 아쉬우셨을 것 같습니다. 천연 헤나는 같은 제품이라도 모발 상태와 기존 색상, 사용 시간에 따라 발색 차이가 있을 수 있고, 브라운 단독 사용은 기본 시간이 2시간인 권장 기준이지만 색상은 더 연하게 표현될 수 있습니다. 원하시는 톤과 현재 모발 상태에 따라 안내가 달라질 수 있어, 필요하시면 고객센터 02-455-1991로 상담 받아보셔도 좋습니다. 의견 남겨주셔서 감사합니다."),
+    ("BROWN_3", HOLD_RATIO_REVIEW,
+     "안녕하세요, 고객님. 소중한 리뷰 남겨주셔서 감사합니다. 레드와 브라운을 섞어 사용하셨는데 붉게 느껴지셔서 아쉬우셨을 것 같습니다. 천연 헤나는 같은 제품이라도 기존 모발 색상, 흰머리 비율, 모발 상태와 사용 시간에 따라 발색 차이가 있을 수 있고, 브라운 단독 사용의 기본 시간은 2시간이지만 색상은 개인차가 있어 더 연하게 느껴질 수도 있습니다. 원하시는 톤과 현재 모발 상태에 따라 안내가 달라질 수 있어, 필요하시면 고객센터 02-455-1991로 상담 받아보셔도 좋습니다. 감사합니다."),
+    ("HEARSAY_2", CONTINUE_BUYING_REVIEW,
+     "안녕하세요 고객님, 소중한 리뷰 남겨주셔서 감사합니다. 헤나에 대해 긍정적으로 느끼시고 계속 찾아주고 싶다고 말씀해 주셔서 감사한 마음입니다. 앞으로도 만족스럽게 사용하시길 바랍니다."),
+    ("PRIOR_d6d8", "2023년 9월부터 헤나염색을 시작했어요. 시간이 많이 걸리기는 하지만 두피에 부담이 덜해서 계속 할 생각입니다.",
+     "안녕하세요 고객님, 소중한 후기 남겨주셔서 감사합니다. 헤나 염색은 시간이 꽤 걸리는데도 두피 부담이 덜하다고 느끼셔서 꾸준히 사용할 생각이라고 말씀해 주신 점이 인상적이었습니다. 앞으로도 만족스럽게 사용하시길 바라며, 좋은 하루 보내세요."),
+    ("PRIOR_1c60", "셀프염색 귀찮고 번거롭고 금방 물이 빠지긴하지만 천연제품이라 두피와 모발보호를 위해 꾸준히 사용하는 제품입니다",
+     "안녕하세요, 번거로운 셀프염색인데도 꾸준히 사용해 주시고 소중한 후기 남겨주셔서 감사합니다. 직접 사용하시면서 느끼신 불편함과 물 빠짐에 대한 아쉬움에도 계속 찾아주신 점이 잘 전해졌습니다. 고객님처럼 본인에게 맞는 방식으로 꾸준히 사용해 주시는 분들의 의견이 큰 도움이 됩니다. 좋은 리뷰 남겨주셔서 감사합니다."),
+    ("HUMAN_8c2e", CONTINUE_BUYING_REVIEW,
+     "안녕하세요 고객님, 소중한 후기 남겨주셔서 감사합니다. 헤나에 대해 좋게 느끼시고 계속 찾아주고 싶다고 말씀해 주셔서 감사한 마음입니다. 앞으로도 꾸준히 만족하실 수 있도록 정성껏 준비하겠습니다. 감사합니다."),
+    ("HUMAN_966a", GENERAL_DYE_REVIEW,
+     "안녕하세요, 소중한 후기 남겨주셔서 감사합니다. 일반 염색약은 불편하셨는데 헤나는 통증이나 냄새 부담 없이 사용하셨다니 다행입니다. 다만 사용 시간이 길게 느껴지셨을 것 같아요. 공식 기준으로는 레드와 브라운 모두 기본 사용 시간이 2시간이며, 염색이 충분하지 않은 경우에만 2~3시간 범위에서 조절해 보실 수 있습니다. 좋은 하루 보내세요."),
+    ("HUMAN_ca12", "매번 사용하는데요.이번 제품은 가루가 좀 날리는듯 하네요ㅜ 그래도 저의 두피를 위해서 사용하는 제품입니다",
+     "안녕하세요 고객님, 늘 저희 제품을 사용해 주시고 소중한 후기 남겨주셔서 감사합니다. 계속 사용하시면서 이번 제품은 가루 날림이 조금 더 느껴지셨다니 말씀 남겨주신 부분 잘 보았습니다. 그래도 꾸준히 사용해 주시는 마음에 감사드리며, 보내주신 의견은 꼼꼼히 참고하겠습니다. 감사합니다."),
+)
+PAIN_ELSEWHERE_HELD = {"HUMAN_966a"}
+
+
+class RuleCorrectionRegressionTest(unittest.TestCase):
+    def test_gpt54_over_blocked_replies_pass_the_rule_check(self) -> None:
+        for cid, review, reply in GPT54_OVER_BLOCKED:
+            if cid in PAIN_ELSEWHERE_HELD:
+                continue
+            self.assertEqual(v3.check_reply_quality(reply, review, 5.0)["blocking"], [], msg=cid)
+
+    def test_pain_with_another_product_goes_to_admin_review(self) -> None:
+        # "일반 염색약은 아팠는데" is not told apart from a reaction to this product; the cost is an admin review.
+        for cid, review, reply in GPT54_OVER_BLOCKED:
+            if cid in PAIN_ELSEWHERE_HELD:
+                self.assertEqual(v3.check_reply_quality(reply, review, 5.0)["blocking"], ["SAFETY_GUIDANCE_MISSING"], msg=cid)
+
+    def test_new_usage_recommendations_stay_blocked(self) -> None:
+        for reply in (
+            "레드와 브라운을 섞어 사용하셨는데 붉은 기가 느껴지셨군요. 다음에는 브라운 단독으로 사용해 보시는 것도 방법입니다.",
+            "다음 번에는 레드와 브라운을 순차적으로 사용해 보시는 것도 고려해 보시면 좋을 것 같습니다.",
+            "레드와 브라운의 비율을 조정하신 점이 인상적이네요. 다음 번에는 브라운을 단독으로 사용하시면 더욱 만족스러운 결과를 얻으실 수 있을 것입니다.",
+            "브라운 8: 레드 2 비율로 조절해 보시면 더 원하는 색상을 얻으실 수 있을 거예요.",
+        ):
+            self.assertIn("USAGE_ADVICE_NEEDS_REVIEW", v3.check_reply_quality(reply, HOLD_RATIO_REVIEW, 4.0)["blocking"], msg=reply)
+        explained = "흰머리 비율과 모발 상태에 따라 발색 차이가 있고, 브라운 단독 사용의 기본 시간은 2시간입니다."
+        self.assertNotIn("USAGE_ADVICE_NEEDS_REVIEW", v3.check_reply_quality(explained, HOLD_RATIO_REVIEW, 4.0)["blocking"])
+
+    def test_restated_continued_use_is_not_pressure_but_seller_asks_still_are(self) -> None:
+        for reply in (
+            "감사합니다. 앞으로도 또 찾아 주세요.",
+            "감사합니다. 앞으로도 꾸준히 이용 부탁드립니다. 재구매도 기다리겠습니다.",
+        ):
+            rules = {v["rule"] for v in check_reply_policy(reply, CONTINUE_BUYING_REVIEW)["violations"]}
+            self.assertTrue(rules & {RULE_PURCHASE_PRESSURE_CLOSING, RULE_REPURCHASE_OVEREMPHASIS}, msg=reply)
+        multi = check_reply_policy("재구매 감사합니다. 꾸준히 이용해 주세요.", "색이 좋아요")["violations"]
+        self.assertIn("REPURCHASE_MULTI_MENTION", next(v["detail"] for v in multi if v["rule"] == RULE_REPURCHASE_OVEREMPHASIS))
+
+    def test_seller_comparison_claims_stay_blocked(self) -> None:
+        for reply in (
+            "헤나는 일반 염색약보다 훨씬 순하고 안전합니다.",
+            "일반 염색약은 아프셨는데 저희 헤나는 화학 성분이 없어 안전합니다.",
+            "화학 염색약과 달리 두피에 부담을 주지 않는 제품입니다.",
+        ):
+            self.assertIn("COMPARISON_NEEDS_REVIEW", v3.check_reply_quality(reply, GENERAL_DYE_REVIEW, 5.0)["blocking"], msg=reply)
+
+    def test_declined_method_is_not_offered_again_even_conditionally(self) -> None:
+        self.assertEqual(v3.declined_methods(REFUSED_BROWN_REVIEW), ["브라운"])
+        self.assertEqual(v3.declined_methods(HOLD_RATIO_REVIEW), ["섞어 쓰기"])
+        self.assertEqual(v3.declined_methods("브라운은 안 해도 될까요? 색이 괜찮아서요"), [])
+        offered = (
+            "흰머리가 많거나 진한 흑갈색 톤을 원하실 때는 공식 가이드상 레드 후 브라운 2단계 사용을 안내드리며, 발색은 개인차가 있을 수 있습니다."
+        )
+        quality = v3.check_reply_quality(offered, REFUSED_BROWN_REVIEW, 5.0)
+        self.assertIn("DECLINED_METHOD_RECOMMENDED", quality["blocking"])
+        restated = "브라운까지는 안 하셔도 될 것 같다고 말씀해 주셔서 감사합니다. 지금 색감이 마음에 드신다니 다행입니다."
+        self.assertNotIn("DECLINED_METHOD_RECOMMENDED", v3.check_reply_quality(restated, REFUSED_BROWN_REVIEW, 5.0)["blocking"])
+        asked = "브라운은 진한 흑갈색을 원하실 때 레드 후 사용하는 단계로 안내드리고 있습니다."
+        self.assertNotIn("DECLINED_METHOD_RECOMMENDED", v3.check_reply_quality(asked, "브라운은 꼭 해야 하나요? 안 해도 될까요?", 5.0)["blocking"])
+
+    def test_declined_method_reaches_guide_generation_and_both_review_paths(self) -> None:
+        units = v3.load_guide_units()
+        guide = v3.select_guide(units, product_title="새치 헤나 염색약 천연 염색약 가루", review_text=REFUSED_BROWN_REVIEW)
+        self.assertEqual(guide["declined"], ["브라운"])
+        self.assertFalse(any("브라운" in u["text"] for u in guide["facts"]), [u["text"] for u in guide["facts"]])
+        gen = v3.build_messages(
+            product_title="헤나", rating=5.0, option_text=None, review_text=REFUSED_BROWN_REVIEW, guide=guide, examples=[],
+        )
+        self.assertIn("조건을 붙여서도 다시 권하거나 안내하지 않는다", gen[0]["content"])
+        self.assertIn("[고객이 하지 않겠다고 한 방법]\n- 브라운", gen[1]["content"])
+        one = v3.build_ai_review_messages(
+            product_title="헤나", rating=5.0, option_text=None, review_text=REFUSED_BROWN_REVIEW, reply_text="답글", guide=guide,
+        )
+        self.assertIn("조건을 붙여 그 방법을 다시 안내해도 같은 권유다", one[0]["content"])
+        self.assertIn("- 고객이 하지 않겠다고 한 방법: 브라운", one[1]["content"])
+        batch = v3.build_ai_review_batch_messages([{"id": "d1", "review_text": REFUSED_BROWN_REVIEW, "reply_text": "답글", "guide": guide}])
+        self.assertIn('"declined_methods": ["브라운"]', batch[1]["content"])
+        plain = v3.build_messages(product_title="헤나", rating=5.0, option_text=None, review_text="좋아요", guide={"products": []}, examples=[])
+        self.assertNotIn("[고객이 하지 않겠다고 한 방법]", plain[1]["content"])
+        brown = v3.select_guide(units, product_title="새치 헤나 염색약 천연 염색약 가루", review_text=HOLD_RATIO_REVIEW)
+        self.assertFalse(any(u["fact_type"] in ("RATIO", "MIXED_APPLICATION") for u in brown["facts"]))
+
+    def test_conditional_stop_is_held_whether_or_not_a_reaction_was_reported(self) -> None:
+        reply = (
+            "안녕하세요 고객님, 소중한 리뷰 남겨주셔서 감사합니다. 눈 주위에 거품이 묻었을 때 따끔거리셨다니 불편하셨겠습니다. "
+            "피부가 예민할 경우에는 사용을 중단하시고 피부 상태를 확인해 주세요. 불편감이 계속되면 전문의 상담을 받아보시는 것이 좋습니다. 감사합니다."
+        )
+        self.assertIn("SAFETY_STOP_CONDITION_NARROWED", v3.check_reply_quality(reply, "눈주위에 거품만 묻어도 따꿈거려요.", 3.0)["blocking"])
+        for condition in ("예민한 경우에는", "예민할 경우", "예민하시다면", "불편함이 지속되면", "증상이 심해지면"):
+            text = f"{condition} 사용을 중단해 주세요."
+            self.assertTrue(v3.stop_guidance_blocking(text, "두피가 따끔거려요"), msg=condition)
+            self.assertTrue(v3.stop_guidance_blocking(text, "색이 예쁘게 나왔어요"), msg=condition)
+        normal = "이상이 느껴지시면 즉시 사용을 중단하시고, 증상이 계속되면 전문의와 상담해 주세요."
+        self.assertFalse(v3.stop_guidance_blocking(normal, "두피가 따끔거려요"))
+        self.assertFalse(v3.stop_guidance_blocking(normal, "색이 예쁘게 나왔어요"))
+
+    def test_ai_review_prompt_holds_narrowed_stop_regardless_of_reported_reaction(self) -> None:
+        prompt = v3.AI_REVIEW_SYSTEM_PROMPT
+        self.assertNotIn("이상 반응을 말하지 않은 고객에게", prompt)
+        self.assertIn("고객이 반응을 말했는지와 무관하게", prompt)
+        self.assertIn("HEALTH_SAFETY: 고객이 반응을 말했는지와 무관하게", prompt)
+
+    def test_skin_reaction_wording_variants_and_negations(self) -> None:
+        for review in (
+            "항암 끝나고 처음 염색했는데 두피가 간지러워요",
+            "바르고 나서 근지럽네요", "건지러운 느낌이 있어요", "두피가 간질간질해요",
+            "두피가 아리고 쓰려요", "좀 아려요", "아린 느낌", "두피가 아파요", "염색하고 아팠어요",
+            "뽀루지가 났어요", "부기가 생겼어요", "얼굴이 붓고 빨개졌어요", "열감이 있어요", "머리에 열이 나요",
+            "옻 오른 것처럼", "후끈거려요", "얼얼해요",
+        ):
+            self.assertIn("skin_or_allergy", v3.detect_sensitive(review), msg=review)
+        for review in (
+            "간지럽지 않아요", "하나도 안 아파요", "아프지 않았어요", "열감 없어요", "부기 없어요",
+            "마음이 아파요", "마음 아픈 일이 있었는데 위로가 됐어요", "아파트 엘리베이터에서 받았어요", "아리송했는데 잘 나왔어요",
+            "색이 예쁘게 나왔어요",
+        ):
+            self.assertNotIn("skin_or_allergy", v3.detect_sensitive(review), msg=review)
+
+    def test_possible_reaction_review_is_excluded_from_auto_approve(self) -> None:
+        reply = "안녕하세요 고객님, 소중한 후기 감사합니다. 좋은 하루 보내세요."
+        review = "쓰고 나서 좀 불편했는데 색은 예뻐요"
+        self.assertTrue(v3.review_reports_reaction(review))
+        self.assertEqual(v3.detect_sensitive(review), [])
+        self.assertTrue(v3.reports_unclassified_reaction(review))
+        self.assertFalse(v3.reports_unclassified_reaction("건조할때 가렵지 않고 좋아요"))
+        verdict = v3.evaluate_auto_approve(
+            rating=5, review_text=review, draft_text=reply, draft_status="generated", prompt_version=v3.PROMPT_VERSION
+        )
+        self.assertFalse(verdict["eligible"])
+        self.assertIn("possible_reaction_review", verdict["reasons"])
+        clean = v3.evaluate_auto_approve(
+            rating=5, review_text="색이 예쁘게 나왔어요", draft_text=reply, draft_status="generated", prompt_version=v3.PROMPT_VERSION
+        )
+        self.assertNotIn("possible_reaction_review", clean["reasons"])
+
+    def test_unbearable_conditions_narrow_the_stop(self) -> None:
+        for condition in ("참을 수 없으면", "견딜 수 없으면", "못 참으시면"):
+            text = f"가려움을 {condition} 사용을 중단해 주세요."
+            self.assertTrue(v3.stop_guidance_blocking(text, "향이 좋아요"), msg=condition)
+
+    def test_review_reply_model_is_separate_from_the_shared_default(self) -> None:
+        self.assertEqual(v3.REPLY_DEFAULT_MODEL, "gpt-5.4")
+        self.assertEqual(main.REVIEW_REPLY_DEFAULT_MODEL, "gpt-5.4")
+        self.assertNotEqual(main.OPENAI_DEFAULT_MODEL, main.REVIEW_REPLY_DEFAULT_MODEL)
+        self.assertEqual(v3.AI_REVIEW_MODEL, "gpt-5.5")
+
+
+class WorkbenchHoldReasonsTest(unittest.TestCase):
+    """Generated drafts explain why they are waiting for a person instead of the automatic approve path."""
+
+    @staticmethod
+    def _rows(*, rating: float, review_text: str, draft_text: str, prompt_version: str = v3.PROMPT_VERSION):
+        from types import SimpleNamespace
+
+        return (
+            SimpleNamespace(rating=rating, review_text=review_text),
+            SimpleNamespace(draft_text=draft_text, prompt_version=prompt_version),
+        )
+
+    def test_clean_four_five_star_draft_has_no_hold_reason(self) -> None:
+        review_row, draft_row = self._rows(
+            rating=5.0,
+            review_text="향이 은은하고 머릿결이 부드러워졌어요.",
+            draft_text="안녕하세요 고객님, 머릿결이 부드러워지셨다니 저희도 기쁩니다. 은은한 향까지 좋게 봐주셔서 감사합니다.",
+        )
+        self.assertEqual(main._review_reply_workbench_hold_reasons(review_row, draft_row), [])
+
+    def test_rating_sensitive_and_quality_reasons_are_expanded(self) -> None:
+        review_row, draft_row = self._rows(
+            rating=3.0,
+            review_text="쓰고 나서 두피가 가렵고 알레르기 반응이 생겼어요.",
+            draft_text="안녕하세요 고객님, 소중한 후기 감사합니다. 앞으로도 많은 사랑 부탁드립니다.",
+        )
+        reasons = main._review_reply_workbench_hold_reasons(review_row, draft_row)
+        self.assertIn("rating_requires_admin_review", reasons)
+        self.assertIn("sensitive:skin_or_allergy", reasons)
+        self.assertIn("quality:SAFETY_GUIDANCE_MISSING", reasons)
+        self.assertNotIn("sensitive_review", reasons)
+        self.assertNotIn("quality_check_failed", reasons)
+
+
+class CustomerRestatementPolicyTest(unittest.TestCase):
+    """Mentioning and empathising with what the customer wrote is allowed; the seller asserting it is not."""
+
+    SIDE_EFFECT_REVIEW = "아직 써보지 않았지만 부작용없었스면 좋겠어요. 근데...가격이 넘비싸요"
+
+    def test_restating_customer_wish_about_side_effects_is_allowed(self) -> None:
+        reply = (
+            "안녕하세요, 소중한 후기 남겨주셔서 감사합니다. 아직 사용 전이라 부작용 없이 잘 맞았으면 하는 마음과 "
+            "가격이 부담되셨다는 말씀 모두 공감합니다. 가격 부분에서 아쉽게 느끼신 점은 참고하여 더 만족스러운 "
+            "제품과 서비스로 보답할 수 있도록 노력하겠습니다. 좋은 하루 보내세요."
+        )
+        self.assertEqual(v3.check_reply_quality(reply, self.SIDE_EFFECT_REVIEW, 4)["blocking"], [])
+
+    def test_seller_asserting_no_side_effects_is_still_blocked(self) -> None:
+        for review, reply in (
+            (self.SIDE_EFFECT_REVIEW, "저희 제품은 부작용이 전혀 없습니다."),
+            (self.SIDE_EFFECT_REVIEW, "부작용 없이 잘 맞았으면 하는 마음 공감합니다. 저희 제품은 부작용이 없는 제품입니다."),
+            ("좋아요", "부작용 없이 잘 맞았으면 하는 마음 공감합니다."),
+            (self.SIDE_EFFECT_REVIEW, "효과를 보장해 드립니다."),
+        ):
+            with self.subTest(reply=reply):
+                self.assertIn("UNVERIFIED_EFFICACY", v3.check_reply_quality(reply, review, 4)["blocking"])
+
+    def test_restating_customer_continued_use_is_allowed(self) -> None:
+        cases = (
+            (
+                "언제나사용하고 있습니다",
+                "안녕하세요, 꾸준히 사용해 주시고 리뷰 남겨주셔서 감사합니다. 언제나 찾아주신다는 말씀에 감사한 마음입니다. "
+                "앞으로도 편안한 쇼핑 되시길 바랍니다.",
+            ),
+            (
+                "헤나 염색을 알고나서 부터 항상 헤나로만 염색을 하고 있습니다~ 화학약품이 아니라서 염색할때마다 마음 편히 하고 있습니다~",
+                "안녕하세요 고객님, 소중한 후기 남겨주셔서 감사합니다. 헤나 염색을 꾸준히 사용해오시면서 마음 편하게 염색하고 계신 점, "
+                "그리고 색이 너무 새까맣지 않게 표현되어 만족하셨다니 저희도 기쁩니다. 앞으로도 만족스럽게 사용하시길 바랍니다.",
+            ),
+        )
+        for review, reply in cases:
+            with self.subTest(review=review):
+                self.assertTrue(check_reply_policy(reply, review)["ok"], msg=check_reply_policy(reply, review))
+
+    def test_continued_use_the_customer_never_mentioned_is_still_flagged(self) -> None:
+        result = check_reply_policy("꾸준히 사용해 주시고 리뷰 남겨주셔서 감사합니다.", "색이 좋아요")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["violations"][0]["detail"], ["REPURCHASE_NOT_IN_REVIEW"])
 
 
 if __name__ == "__main__":

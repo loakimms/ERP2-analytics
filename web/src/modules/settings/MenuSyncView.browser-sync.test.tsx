@@ -8,14 +8,15 @@ import {
 	registerMenuSyncTestLifecycle,
 	renderMenuSyncView,
 } from './MenuSyncView.testUtils';
+import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../hostAgentRelease';
 
 function hostAgentVersionResponse() {
 	return {
 		ok: true,
 		json: vi.fn().mockResolvedValue({
 			ok: true,
-			agentVersion: '2026.08.18-menu-sync-agent-repo-protocol',
-			agentManageNo: '20260818-0097',
+			agentVersion: REQUIRED_HOST_AGENT_VERSION,
+			agentManageNo: REQUIRED_HOST_AGENT_MANAGE_NO,
 			installMode: 'repo',
 			menuSyncSupported: true,
 			capabilities: { menuSync: true },

@@ -23,6 +23,7 @@ from db import (
     NaverProductRankDaily,
     NaverProductReviewDaily,
     NaverSmartstorePurchaseKeywordDaily,
+    NaverSmartstoreVisitPathDaily,
     TrackedProductPageDaily,
     TrackedProductRankDaily,
 )
@@ -31,6 +32,7 @@ from schemas import (
     MenuSyncInventoryDayItem,
     MenuSyncInventoryResponse,
     MenuSyncInventoryTableItem,
+    MenuSyncManifest,
     MenuSyncMenuSummary,
     MenuSyncTableSummary,
 )
@@ -42,6 +44,9 @@ class CollectionSyncTable:
     model: Any
     date_field: str | None
     order_fields: tuple[str, ...]
+    # Dataset added after the menu first shipped. A source whose manifest does not declare it for this menu
+    # (older build) may omit it; every table without this marker stays strictly required.
+    introduced_in: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,11 +71,18 @@ COLLECTION_SYNC_MENUS: tuple[CollectionSyncMenu, ...] = (
     CollectionSyncMenu(
         menu_id="sales_purchase",
         label="판매/구매 데이터",
-        description="Commerce 주문/상품별 매출과 SmartStore 구매 키워드 데이터",
+        description="Commerce 주문/상품별 매출, SmartStore 구매 키워드, 방문 경로 리포트",
         tables=(
             CollectionSyncTable("naver_commerce_product_order_raw", NaverCommerceProductOrderRaw, "payment_date", ("payment_date", "product_order_id")),
             CollectionSyncTable("naver_commerce_product_sales_daily", NaverCommerceProductSalesDaily, "date", ("date", "product_id", "source")),
             CollectionSyncTable("naver_smartstore_purchase_keyword_daily", NaverSmartstorePurchaseKeywordDaily, "date", ("date", "product_id", "channel_group", "channel_name", "keyword")),
+            CollectionSyncTable(
+                "naver_smartstore_visit_path_daily",
+                NaverSmartstoreVisitPathDaily,
+                "date",
+                ("date", "row_type", "path_level1", "path_level2", "path_level3", "query_basis", "analysis_basis"),
+                introduced_in="store_visit_path_v1",
+            ),
         ),
     ),
     CollectionSyncMenu(
@@ -126,9 +138,37 @@ COLLECTION_SYNC_MENUS: tuple[CollectionSyncMenu, ...] = (
 COLLECTION_SYNC_MENU_BY_ID = {item.menu_id: item for item in COLLECTION_SYNC_MENUS}
 
 
+SKIPPED_UNSUPPORTED_SOURCE = "SKIPPED_UNSUPPORTED_SOURCE"
+
+
+def _table_file_name(menu_id: str, table: CollectionSyncTable) -> str:
+    return f"menus/{menu_id}/{table.table_name}.json"
+
+
 def collection_sync_required_files(menu_id: str) -> list[str]:
     menu = _get_menu(menu_id)
-    return [f"menus/{menu.menu_id}/{table.table_name}.json" for table in menu.tables]
+    return [_table_file_name(menu.menu_id, table) for table in menu.tables]
+
+
+def collection_sync_unsupported_tables(menu_id: str, manifest: MenuSyncManifest) -> list[str]:
+    """
+    Tables the source build does not produce for this menu, judged only from its own manifest:
+    the menu summary must exist, and the table must be absent from both the declared table list and checksums.
+    Missing files of declared tables are still errors (parse_and_validate_bundle / required-file check).
+    """
+    menu = _get_menu(menu_id)
+    summary = next((item for item in manifest.menu_summaries if item.menu_id == menu.menu_id), None)
+    if summary is None:
+        return []
+    declared = {table.table_name for table in summary.tables}
+    unsupported: list[str] = []
+    for table in menu.tables:
+        if not table.introduced_in or table.table_name in declared:
+            continue
+        if _table_file_name(menu.menu_id, table) in manifest.checksums:
+            continue
+        unsupported.append(table.table_name)
+    return unsupported
 
 
 def export_collection_sync_bundle(
@@ -164,21 +204,62 @@ def export_collection_sync_bundle(
     return MenuSyncMenuSummary(menu_id=menu.menu_id, label=menu.label, tables=tables), files
 
 
-def import_collection_sync_bundle(db: Session, menu_id: str, entries: dict[str, bytes]) -> list[MenuSyncTableSummary]:
+def import_collection_sync_bundle(
+    db: Session,
+    menu_id: str,
+    entries: dict[str, bytes],
+    *,
+    unsupported_tables: list[str] | tuple[str, ...] = (),
+) -> list[MenuSyncTableSummary]:
     menu = _get_menu(menu_id)
-    summaries: list[MenuSyncTableSummary] = []
+    skip = set(unsupported_tables)
+    parsed: list[tuple[CollectionSyncTable, str, list]] = []
     for table in menu.tables:
-        file_name = f"menus/{menu.menu_id}/{table.table_name}.json"
+        if table.table_name in skip:
+            continue
+        file_name = _table_file_name(menu.menu_id, table)
         try:
             rows = json.loads(entries[file_name].decode("utf-8"))
         except Exception as exc:
             raise ValueError(f"invalid_json:{file_name}:{exc}") from exc
         if not isinstance(rows, list):
             raise ValueError(f"invalid_json_rows:{file_name}")
+        if table.introduced_in:
+            _validate_introduced_rows(table, file_name, rows)
+        parsed.append((table, file_name, rows))
+
+    summaries: list[MenuSyncTableSummary] = []
+    for table in menu.tables:
+        if table.table_name in skip:
+            summaries.append(
+                MenuSyncTableSummary(
+                    table_name=table.table_name,
+                    file_name=_table_file_name(menu.menu_id, table),
+                    row_count=0,
+                    skipped_reason=SKIPPED_UNSUPPORTED_SOURCE,
+                )
+            )
+            continue
+        _table, file_name, rows = next(item for item in parsed if item[0] is table)
         row_count = _insert_missing_rows(db, table.model, rows, _primary_key_fields(table.model))
         summaries.append(MenuSyncTableSummary(table_name=table.table_name, file_name=file_name, row_count=row_count))
     db.commit()
     return summaries
+
+
+def _validate_introduced_rows(table: CollectionSyncTable, file_name: str, rows: list) -> None:
+    column_map = {column.name: column for column in table.model.__table__.columns}
+    key_fields = _primary_key_fields(table.model)
+    for index, item in enumerate(rows):
+        if not isinstance(item, dict):
+            raise ValueError(f"invalid_rows:{file_name}:{index}:not_object")
+        for field in key_fields:
+            try:
+                value = coerce_value(column_map[field], item.get(field))
+            except Exception as exc:
+                raise ValueError(f"invalid_rows:{file_name}:{index}:{field}:{exc}") from exc
+            if value is None:
+                raise ValueError(f"invalid_rows:{file_name}:{index}:{field}:missing")
 
 
 def build_collection_sync_inventory(

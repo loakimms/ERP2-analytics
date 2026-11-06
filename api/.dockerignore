@@ -1,0 +1,26 @@
+# Development modules kept in Git but never shipped in a production API image.
+# Some are referenced by production code (main.py lazy imports, unit-facts category packs);
+# shipping them would change current production behavior. Add a file here only after confirming
+# it is absent from the running images; remove it from here only with an approved release.
+content_blog_experience_patterns.py
+content_blog_knowledge_library.py
+content_blog_marketing_knowledge.py
+content_blog_research_requests.py
+content_blog_usage_guide.py
+content_blog_verified_category_ingest.py
+content_blog_writer_contract.py
+content_blog_knowledge_artifacts/usage_guide_source_v1.json
+content_blog_knowledge_artifacts/research/APPROVED_CATEGORY_KNOWLEDGE_MANIFEST_V1.json
+content_blog_knowledge_artifacts/research/HAIR_PACK_STATUS.json
+content_blog_knowledge_artifacts/research/HENNA_VERIFIED_CATEGORY_KNOWLEDGE_PACK_V1.json
+content_blog_knowledge_artifacts/research/JOJOBA_VERIFIED_CATEGORY_KNOWLEDGE_PACK_V1.json
+content_blog_knowledge_artifacts/research/RESEARCH_SOURCE_REGISTRY_V1.json
+content_blog_knowledge_artifacts/research/RUNTIME_CATEGORY_KNOWLEDGE_INDEX_V1.json
+gfa_existing_product_object_extraction.py
+gfa_mask_annotation_isolation.py
+gfa_product_authority.py
+test_content_blog_internal_source_expansion.py
+test_content_blog_marketing_knowledge.py
+test_content_blog_verified_category_ingest.py
+test_gfa_mask_annotation_isolation.py
+test_gfa_product_authority.py

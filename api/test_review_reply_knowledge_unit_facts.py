@@ -342,7 +342,14 @@ class ProductionSourceConfigurationTest(_ArtifactDirMixin, unittest.TestCase):
     def test_registry_composition_and_gates(self) -> None:
         view = registry_view(self.registry)
         by_id = {s["source_id"]: s for s in view["sources"]}
-        self.assertEqual(list(by_id), [HTML, OPC, "review_knowledge_project_policy", "content_product_info"])
+        self.assertEqual(list(by_id), [HTML, OPC, "operator_confirmed_review_knowledge", "review_knowledge_project_policy",
+                                       "operator_confirmed_owner_decisions", "content_product_info"])
+        owner = by_id["operator_confirmed_owner_decisions"]
+        self.assertEqual((owner["entry_count"], owner["applicability_verified_count"]), (6, 0))
+        self.assertEqual(owner["confirmation"]["recordId"], "OPC-20261103-0618")
+        review_knowledge = by_id["operator_confirmed_review_knowledge"]
+        self.assertEqual((review_knowledge["entry_count"], review_knowledge["applicability_verified_count"]), (3, 0))
+        self.assertEqual(review_knowledge["confirmation"]["recordId"], "OPC-20261021-1431")
         self.assertEqual(by_id["content_product_info"]["entry_count"], 13)
         self.assertEqual({e["kind"] for e in by_id["content_product_info"]["entries"]}, {"ingredient"})
         self.assertEqual(by_id["content_product_info"]["verifiable_entry_count"], 13)
@@ -352,7 +359,7 @@ class ProductionSourceConfigurationTest(_ArtifactDirMixin, unittest.TestCase):
         self.assertEqual(by_id[OPC]["applicability_verified_count"], 5)
         self.assertEqual(by_id[OPC]["confirmation"]["approvalStatus"], "APPROVED")
         self.assertFalse(by_id["review_knowledge_project_policy"]["can_verify"])
-        self.assertEqual(view["restriction_entry_count"], 3)
+        self.assertEqual(view["restriction_entry_count"], 3 + 3 + 6)
         self.assertEqual(view["registry_version"], "official_fact_source_registry_v2")
         self.assertEqual({p["source_id"] for p in view["pending_registrations"]}, {"official_product_detail_pages"})
 
@@ -857,7 +864,7 @@ class UnitFactApiProductionConfigurationTest(UnitFactApiTest):
             self.assertEqual((ev["authority_class"], ev["current_applicability"]["review_id"]), ("OPERATOR_CONFIRMED_CURRENT_GUIDANCE", "GBR-20261009-2122"))
             sources = self.client.get("/reviews/reply-knowledge/official-sources").json()
             self.assertNotIn(GUIDE, [s["source_id"] for s in sources["sources"]])
-            self.assertEqual(sources["restriction_entry_count"], 3)
+            self.assertEqual(sources["restriction_entry_count"], 3 + 3 + 6)
             self.assertEqual(sources["verifiable_entry_count"], 1 + 5)
             resp = self._post({"knowledge_id": self.KID, "unit_key": pack_key, "fact_status": "HOLD", "note": "공식 근거 미등록"})
             self.assertEqual((resp.status_code, resp.json()["unit_fact_validation"]["hold_reason"]), (200, HOLD_SOURCE_MISSING))

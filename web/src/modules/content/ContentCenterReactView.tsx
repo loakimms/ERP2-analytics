@@ -5,6 +5,7 @@ import { SocialCanvasEditor, clamp, overlayFromValue, type OverlayItem, type Ove
 import { BlogV2ReviewPanel } from './BlogV2ReviewPanel';
 import { ShortsGeneratorView, ShortsRenderPlanPanel } from './ShortsGeneratorView';
 import { applyLocalDraftEdit, canApproveBlogV2, parseBlogV2Bundle, persistReviewBundle, shouldShowBlogV2ReviewPanel } from './blogV2Review';
+import { LOCAL_ANALYTICS_API_ORIGIN } from '../analyticsApiConfig';
 
 type Props = {
 	apiBaseUrl?: string;
@@ -383,7 +384,7 @@ function exportFileName(item: Artifact): string {
 }
 
 function useContentCenterData(apiBaseUrl?: string): ContentData {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [loading, setLoading] = React.useState(true);
 	const [error, setError] = React.useState('');
 	const [today, setToday] = React.useState<TodayItem[]>([]);
@@ -1157,7 +1158,7 @@ function selectedChannelBadges(appeal: Appeal): string[] {
 }
 
 function DailyRunControl({ apiBaseUrl, data }: { apiBaseUrl?: string; data: ContentData }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [running, setRunning] = React.useState(false);
 	const [runError, setRunError] = React.useState('');
 	const task = data.contentDailyTask;
@@ -1357,7 +1358,7 @@ function evidenceStarLabel(rating: number | null): string {
 }
 
 function AppealEvidenceModal({ appeal, apiBaseUrl, onChanged, onClose }: { appeal: Appeal; apiBaseUrl?: string; onChanged: () => Promise<void>; onClose: () => void }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const evidence = appeal.evidence || [];
 	const [starFilter, setStarFilter] = React.useState<EvidenceStarFilter>('all');
 	const visibleEvidence = evidence.filter((item) => evidenceMatchesStarFilter(item, starFilter));
@@ -1483,7 +1484,7 @@ function AppealEvidenceModal({ appeal, apiBaseUrl, onChanged, onClose }: { appea
 
 function AppealsView({ apiBaseUrl, data, setView, setSelectedId }: { apiBaseUrl?: string; data: ContentData; setView: (v: ViewKey) => void; setSelectedId: (id: string) => void }): JSX.Element {
 	const navigate = useNavigate();
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [evidenceAppeal, setEvidenceAppeal] = React.useState<Appeal | null>(null);
 	const [activatingAppealId, setActivatingAppealId] = React.useState('');
 	const artifactByAppealSkuChannel = React.useMemo(() => {
@@ -1811,7 +1812,7 @@ function GenerationTargetCards({
 	setSelectedId: (id: string) => void;
 	generationContext: GenerationContext | null;
 }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const navigate = useNavigate();
 	const contentToday = data.today.filter((item) => isContentChannel(item.channel));
 	const [generatingPlanId, setGeneratingPlanId] = React.useState('');
@@ -2032,7 +2033,7 @@ function GenerationTargetCards({
 }
 
 function ArtifactQueue({ apiBaseUrl, data, setView, setSelectedId }: { apiBaseUrl?: string; data: ContentData; setView: (v: ViewKey) => void; setSelectedId: (id: string) => void }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const navigate = useNavigate();
 	const contentArtifacts = data.artifacts.filter((item) => isContentChannel(item.channel));
 	const [regeneratingArtifactId, setRegeneratingArtifactId] = React.useState('');
@@ -2097,7 +2098,7 @@ function ArtifactQueue({ apiBaseUrl, data, setView, setSelectedId }: { apiBaseUr
 }
 
 function ManualContentGenerationPanel({ apiBaseUrl, data, setView, setSelectedId }: { apiBaseUrl?: string; data: ContentData; setView: (v: ViewKey) => void; setSelectedId: (id: string) => void }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const activeSkus = data.skuScopes.filter((item) => item.is_active !== false);
 	const [channel, setChannel] = React.useState<string>('blog');
 	const [skuId, setSkuId] = React.useState<string>('');
@@ -2378,7 +2379,7 @@ function EditorActionBar({
 	approveBlocked?: boolean;
 	approveBlockedReason?: string;
 }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [preview, setPreview] = React.useState<ExportPreview | null>(null);
 	const [message, setMessage] = React.useState('');
 	const [approvedId, setApprovedId] = React.useState('');
@@ -2829,7 +2830,7 @@ function resolveInstagramImage(value: InstagramSlide['image'], apiBaseUrl?: stri
 	if (!raw) return '';
 	if (/^https?:\/\//i.test(raw) || raw.startsWith('data:')) return raw;
 	if (!raw.startsWith('/') && !/^[\w./-]+\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(raw)) return '';
-	return `${apiBaseUrl || 'http://localhost:5189'}${raw.startsWith('/') ? raw : `/${raw}`}`;
+	return `${apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN}${raw.startsWith('/') ? raw : `/${raw}`}`;
 }
 
 function resolveContentImage(value?: string, apiBaseUrl?: string): string {
@@ -2837,7 +2838,7 @@ function resolveContentImage(value?: string, apiBaseUrl?: string): string {
 	if (!raw) return '';
 	if (/^https?:\/\//i.test(raw) || raw.startsWith('data:')) return raw;
 	if (!raw.startsWith('/') && !/^[\w./-]+\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(raw)) return '';
-	return `${apiBaseUrl || 'http://localhost:5189'}${raw.startsWith('/') ? raw : `/${raw}`}`;
+	return `${apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN}${raw.startsWith('/') ? raw : `/${raw}`}`;
 }
 
 function contentAssetReferenceUrl(value?: string | InstagramSlide['image'] | null): string | undefined {
@@ -2879,7 +2880,7 @@ function InstagramEditor({
 	unsavedChanges: boolean;
 	onReload: () => Promise<void>;
 }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const body = React.useMemo(() => normalizeInstagramBody(selected ? { ...selected, body: bodyJson } : selected), [bodyJson, selected]);
 	const [activeSlideIndex, setActiveSlideIndex] = React.useState(0);
 	const [activeKey, setActiveKey] = React.useState<OverlayKey>('headline');
@@ -3163,7 +3164,7 @@ function BlogSectionEditor({
 	unsavedChanges: boolean;
 	onReload: () => Promise<void>;
 }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const blog = React.useMemo(() => normalizeBlogBody(selected ? { ...selected, body: bodyJson } : selected), [bodyJson, selected]);
 	const [activeSectionIndex, setActiveSectionIndex] = React.useState(0);
 	const [generatingImage, setGeneratingImage] = React.useState(false);
@@ -3500,7 +3501,7 @@ function ShortsEditor({
 	unsavedChanges: boolean;
 	onReload: () => Promise<void>;
 }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const navigate = useNavigate();
 	const body = React.useMemo(() => normalizeShortsBody(selected ? { ...selected, body: bodyJson } : selected), [bodyJson, selected]);
 	const [activeSceneIndex, setActiveSceneIndex] = React.useState(0);
@@ -3920,7 +3921,7 @@ function ContentEditorView({ apiBaseUrl, data, selectedId, setSelectedId, setVie
 			setRevalidateMessage('변경 내용을 먼저 저장한 뒤 다시 점검해 주세요.');
 			return;
 		}
-		const baseUrl = apiBaseUrl || 'http://localhost:5189';
+		const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 		setRevalidateBusy(true);
 		setRevalidateMessage('');
 		try {
@@ -4122,7 +4123,7 @@ function PublishPerformanceView({
 	setView: (v: ViewKey) => void;
 	setSelectedId: (id: string) => void;
 }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [message, setMessage] = React.useState('');
 	const [publishDrafts, setPublishDrafts] = React.useState<Record<string, { url: string; externalId: string }>>({});
 	const [performanceDrafts, setPerformanceDrafts] = React.useState<Record<string, Record<string, string>>>({});
@@ -4480,7 +4481,7 @@ function productInfoDocumentGroupId(skuId: string, item: { product_key?: string;
 }
 
 function ProductInfoView({ apiBaseUrl, data }: { apiBaseUrl?: string; data: ContentData }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [infos, setInfos] = React.useState<ProductInfo[]>([]);
 	const [assets, setAssets] = React.useState<ContentAsset[]>([]);
 	const [drafts, setDrafts] = React.useState<Record<string, ProductInfo>>({});
@@ -4853,7 +4854,7 @@ function ProductInfoView({ apiBaseUrl, data }: { apiBaseUrl?: string; data: Cont
 }
 
 function ContentAssetUploadView({ apiBaseUrl, data, assetType }: { apiBaseUrl?: string; data: ContentData; assetType: 'product_image' | 'detail_page' | 'reference_media' }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const isProductImage = assetType === 'product_image';
 	const isReferenceMedia = assetType === 'reference_media';
 	const assetLabel = isProductImage ? '제품 이미지' : isReferenceMedia ? '참고 소재' : '상세페이지';
@@ -5290,7 +5291,7 @@ function ContentAssetUploadView({ apiBaseUrl, data, assetType }: { apiBaseUrl?: 
 }
 
 function SettingsView({ apiBaseUrl, data }: { apiBaseUrl?: string; data: ContentData }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [running, setRunning] = React.useState(false);
 	const [runError, setRunError] = React.useState('');
 	const [runResult, setRunResult] = React.useState<any>(null);

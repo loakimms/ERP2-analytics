@@ -1,0 +1,68 @@
+{
+ "version": "prepared_policy_decisions_v1",
+ "content_sha256": "4ca0aa7d1d82b72471807c22702ed488bbb864f21fedefd9a164387dbae7b846",
+ "decisions": [
+  {
+   "question_id": "D12",
+   "question_sha256": "be2f1c478572078cf91f1d4bcd564b7fc67b8e9e8474196da4fa0ef9908e405d",
+   "policy_artifact_sha256": "b02329a610b87284443b43244605adaac38a1f6221eb4401abc0d400de6d2352",
+   "request_id": "owner-d12-20261025-human-supplement-v1",
+   "decision": "HUMAN_SUPPLEMENT",
+   "decision_text": "레드 후 브라운은 당일에도 되고 다음날에도 된다. 레드 2시간, 브라운 2시간은 각 단계 사용 시간.",
+   "note": "책임자 결정 원문(2026-10-25, owner_decisions_b2_2_4 sha256 ea56189d4dc99520)을 그대로 등록. 레드 후 브라운은 당일 또는 다음날 진행 가능, 레드 2시간·브라운 2시간은 각 단계 사용 시간. 다른 간격의 승인 아님. 과거 D12 표시 문장 전체의 승인 아님. 작성 주체가 확인되지 않은 답글을 사람 답글로 확정하지 않음.",
+   "products": [
+    "HENNA"
+   ],
+   "issue_ids": [
+    "I06"
+   ],
+   "condition_key": "as_stated",
+   "evidence": [],
+   "exception_knowledge_ids": [
+    "rrk:naver_review:4875000316",
+    "rrk:naver_review:4875186019",
+    "rrk:naver_review:4880577310",
+    "rrk:naver_review:4889445960",
+    "rrk:naver_review:4901942911",
+    "rrk:naver_review:4919975043",
+    "rrk:naver_review:4936108100",
+    "rrk:naver_review:4939572610",
+    "rrk:naver_review:4953554957",
+    "rrk:naver_review:4957856864",
+    "rrk:naver_review:4959518477",
+    "rrk:naver_review:4965291480",
+    "rrk:naver_review:4966144369",
+    "rrk:naver_review:4967799067",
+    "rrk:naver_review:4968335609",
+    "rrk:naver_review:4970278033",
+    "rrk:naver_review:4977335281",
+    "rrk:naver_review:4978500412",
+    "rrk:naver_review:4979729958",
+    "rrk:naver_review:4980764766",
+    "rrk:naver_review:4982030107",
+    "rrk:naver_review:4982578893",
+    "rrk:naver_review:4986763445",
+    "rrk:naver_review:4987129888",
+    "rrk:naver_review:4987253398",
+    "rrk:naver_review:4993414833",
+    "rrk:naver_review:4994101620",
+    "rrk:naver_review:5020456641",
+    "rrk:naver_review:5051359992"
+   ],
+   "exceptions_sha256": "473bb601dd1af43529edc6a8adc276587a75cdad27255e938e9c4289ad94c521",
+   "linked_reply_sha256_map_sha256": "94eec55ddccf9b5bcd908174c825733a8d7df961ecc2587d6591f3aa9d6e95c0",
+   "expected_applications": {
+    "APPLIES": 33,
+    "EXCEPTION": 29,
+    "OUT_OF_SCOPE_PRODUCT": 1
+   },
+   "owner_decision": {
+    "decided_on": "2026-10-25",
+    "source_sha256": "ea56189d4dc99520bf536cb489627d9a93051324b738fb5be88e516d0fe48c9b",
+    "scope": "레드 후 브라운은 당일에도 되고 다음날에도 된다. 레드 2시간, 브라운 2시간은 각 단계 사용 시간.",
+    "not_included": "다른 간격의 승인 아님. 과거 D12 표시 문장 전체의 승인 아님.",
+    "evidence_note": "날짜 간격은 제품 책임자 진술. 공식 HTML에는 당일·다음날 문장이 없음."
+   }
+  }
+ ]
+}

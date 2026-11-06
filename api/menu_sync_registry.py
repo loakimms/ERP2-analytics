@@ -10,6 +10,7 @@ from menu_sync_collection import (
     COLLECTION_SYNC_MENUS,
     build_collection_sync_inventory,
     collection_sync_required_files,
+    collection_sync_unsupported_tables,
     export_collection_sync_bundle,
     import_collection_sync_bundle,
 )
@@ -48,6 +49,15 @@ from schemas import (
 )
 
 MENU_SYNC_SCHEMA_VERSION = "menu_sync_bundle_v1"
+
+# NAS is the source of truth for review/Q&A operational data: a bundle imported into NAS never writes
+# these menus (no insert, update, delete), whatever the bundle contains. Other menus import normally.
+NAS_PROTECTED_MENU_IDS = (REVIEW_REPLY_MENU_ID, REVIEW_QNA_MENU_ID)
+NAS_PROTECTED_BLOCK_REASON = "nas_operational_source_protected"
+
+
+def receiving_side_is_operational_source() -> bool:
+    return str(os.getenv("ANALYTICS_RUNTIME_ROLE") or "").strip().lower() == "nas"
 
 _BASE_MENU_ITEMS: list[MenuSyncMenuItem] = [
     MenuSyncMenuItem(
@@ -201,9 +211,26 @@ def _attach_source_row_counts(
                 file_name=table.file_name,
                 row_count=table.row_count,
                 source_row_count=source_row_count,
+                blocked_reason=table.blocked_reason,
+                skipped_reason=table.skipped_reason,
             )
         )
     return summarized
+
+
+def _blocked_menu_tables(manifest: MenuSyncManifest, menu_id: str) -> list[MenuSyncTableSummary]:
+    for menu in manifest.menu_summaries:
+        if menu.menu_id == menu_id:
+            return [
+                MenuSyncTableSummary(
+                    table_name=table.table_name,
+                    file_name=table.file_name,
+                    row_count=0,
+                    blocked_reason=NAS_PROTECTED_BLOCK_REASON,
+                )
+                for table in menu.tables
+            ]
+    return [MenuSyncTableSummary(table_name=menu_id, file_name="", row_count=0, blocked_reason=NAS_PROTECTED_BLOCK_REASON)]
 
 
 def parse_and_validate_bundle(entries: dict[str, bytes]) -> tuple[MenuSyncManifest, dict[str, bytes]]:
@@ -244,7 +271,11 @@ def import_menu_sync_bundle(
     entries: dict[str, bytes],
 ) -> list[MenuSyncTableSummary]:
     imported_tables: list[MenuSyncTableSummary] = []
+    protect_operational = receiving_side_is_operational_source()
     for menu_id in manifest.menus:
+        if protect_operational and menu_id in NAS_PROTECTED_MENU_IDS:
+            imported_tables.extend(_blocked_menu_tables(manifest, menu_id))
+            continue
         if menu_id == REVIEW_QNA_MENU_ID:
             missing = [name for name in qna_required_files() if name not in entries]
             if missing:
@@ -261,10 +292,18 @@ def import_menu_sync_bundle(
                 raise ValueError(f"missing_required_file:{missing[0]}")
             imported_tables.extend(import_product_tracking_bundle(db, entries))
         elif menu_id in _COLLECTION_MENU_IDS:
-            missing = [name for name in collection_sync_required_files(menu_id) if name not in entries]
+            unsupported = collection_sync_unsupported_tables(menu_id, manifest)
+            unsupported_files = {f"menus/{menu_id}/{name}.json" for name in unsupported}
+            missing = [
+                name
+                for name in collection_sync_required_files(menu_id)
+                if name not in entries and name not in unsupported_files
+            ]
             if missing:
                 raise ValueError(f"missing_required_file:{missing[0]}")
-            imported_tables.extend(import_collection_sync_bundle(db, menu_id, entries))
+            imported_tables.extend(
+                import_collection_sync_bundle(db, menu_id, entries, unsupported_tables=unsupported)
+            )
         else:
             raise ValueError(f"unsupported_menu:{menu_id}")
     return _attach_source_row_counts(imported_tables, manifest)

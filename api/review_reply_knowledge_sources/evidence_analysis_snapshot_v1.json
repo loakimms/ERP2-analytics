@@ -1,0 +1,62 @@
+{
+ "schema": "evidence_analysis_snapshot_v1",
+ "analysis": "EVIDENCE_FIRST_V2B_FINAL_CLASSES",
+ "analysis_label": "Evidence-First V2B 최종 분류",
+ "runtime_connected": false,
+ "is_approval": false,
+ "source_file": "v2b_final_class_ids.json",
+ "source_file_sha256": "cfd5387254c37b4fa2657b36b43b92d58192b4e9c17a98843fa439604d565188",
+ "analysed_at": "2026-11-02T17:37:25+09:00",
+ "registry_content_sha256": "0ed52e8fa7d2867653bb600d5f246b4965e5e07d4228983bc473627f9e50444e",
+ "evidence_checked": [
+  "E01_NOP_ANNEX",
+  "E02_TC_RSOCA",
+  "E03_FUNC_RED_2019",
+  "E04_FUNC_BROWN_2019",
+  "E05_STD_RED_2026",
+  "E06_STD_BROWN_2026",
+  "E07_STD_NATURAL_2026",
+  "E08_STD_SCALP_PACK_2026",
+  "E09_SGS_HENNA_2026",
+  "E10_SIHE_RED_2021"
+ ],
+ "total_units": 5943,
+ "classes": [
+  {
+   "id": "1_OFFICIAL_EVIDENCE_LINKED",
+   "units": 346,
+   "claims": 791,
+   "unique_claims": 343
+  },
+  {
+   "id": "2_PRACTICE_AUTO_CANDIDATE",
+   "units": 1887,
+   "claims": 4185,
+   "unique_claims": 2028
+  },
+  {
+   "id": "4_REAL_CONFLICT_OWNER",
+   "units": 29,
+   "claims": 457,
+   "unique_claims": 57
+  },
+  {
+   "id": "5_HIGH_RISK_SCOPE_DECISION",
+   "units": 847,
+   "claims": 3737,
+   "unique_claims": 862
+  },
+  {
+   "id": "3_EVIDENCE_LACKING",
+   "units": 2732,
+   "claims": 4317,
+   "unique_claims": 2657
+  },
+  {
+   "id": "6_NOT_KNOWLEDGE",
+   "units": 102,
+   "claims": 1928,
+   "unique_claims": 71
+  }
+ ]
+}

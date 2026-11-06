@@ -1,22 +1,44 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useMaybeAuth } from '../auth/AuthProvider';
 import { getHostSetupDownloads } from '../layout/hostSetupDownloads';
 import { buildErp2ClientIpHeaders, discoverNasHostCdpIp } from '../layout/hostCdpClient';
-import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../hostAgentRelease';
+import {
+	REQUIRED_HOST_AGENT_MANAGE_NO,
+	REQUIRED_HOST_AGENT_VERSION,
+	VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE,
+	isVisitPathCapableRelease,
+} from '../hostAgentRelease';
 import {
 	UNIFIED_STATE_LABEL,
 	UNIFIED_STATE_TONE,
 	classifyAgentFetchError,
+	dashboardBucket,
+	dashboardRuntime,
 	deriveCollectorOverview,
 	deriveTaskState,
+	deriveVersionCheck,
+	summarizeCollectionDashboard,
 	type AgentErrorKind,
+	type CollectionDashboard,
 	type CollectorAction,
+	type DashboardBucket,
+	type DashboardCounts,
+	type DashboardTaskInput,
 	type Indicator,
 	type UnifiedState,
+	type VersionCheck,
 } from './dataCollectionStatus';
+import {
+	formatReviewReplyDailyRunning,
+	formatReviewReplyDailySummary,
+	readReviewReplyDailyProgress,
+	reviewReplyDailyStageLabel,
+} from './reviewReplyDailyProgress';
+import { assertHostAgentUpdateAllowed, HOST_AGENT_AUTO_UPDATE_ENABLED, HOST_AGENT_HOSTPORT, HOST_AGENT_ORIGIN } from '../hostAgentConfig';
 
-const HOST_AGENT_LOCAL_ORIGIN = 'http://127.0.0.1:9230';
+const HOST_AGENT_LOCAL_ORIGIN = HOST_AGENT_ORIGIN;
 const HOST_AGENT_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start';
 const HOST_AGENT_BRIDGE_MESSAGE_TYPE = 'erp2-analytics-host-agent-bridge';
 const COLLECTOR_BRIDGE_TIMEOUT_MS = 15000;
@@ -49,9 +71,6 @@ type ReviewReplyAutomationConfig = {
 	target_ratings: number[];
 	auto_approve: boolean;
 	auto_post: boolean;
-	model: string | null;
-	effective_model?: string;
-	model_options?: string[];
 };
 
 const REVIEW_REPLY_STYLE_LEVELS = [1, 2, 3, 4, 5];
@@ -152,6 +171,8 @@ type CollectorStatus = {
 	agentManageNo?: string;
 	collectorVersion?: string;
 	collectorManageNo?: string;
+	reportedCollectorVersion?: string;
+	reportedCollectorManageNo?: string;
 	chromeUserDataDir?: string;
 	chromeProfileDir?: string;
 	chromeProfileLabel?: string;
@@ -468,15 +489,181 @@ function StateBadge(props: { state: UnifiedState; reason?: string; large?: boole
 	);
 }
 
-function IndicatorCell(props: { title: string; value: Indicator }): JSX.Element {
+function IndicatorCell(props: { title: string; value: Indicator; testId?: string; children?: React.ReactNode }): JSX.Element {
 	const c = TONE_COLORS[props.value.tone];
 	return (
-		<div style={{ display: 'grid', gap: 4, padding: '10px 12px', borderRadius: 10, border: `1px solid ${c.border}`, background: 'rgba(15, 23, 42, 0.55)' }}>
+		<div
+			data-testid={props.testId}
+			style={{ display: 'grid', gap: 8, alignContent: 'start', padding: '10px 12px', borderRadius: 10, border: `1px solid ${c.border}`, background: 'rgba(15, 23, 42, 0.55)' }}
+		>
 			<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>{props.title}</span>
 			<span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 15, fontWeight: 900, color: c.fg }}>
 				<span aria-hidden style={{ width: 8, height: 8, borderRadius: 999, background: c.dot }} />
 				{props.value.label}
 			</span>
+			{props.children}
+		</div>
+	);
+}
+
+const cardButtonStyle = (disabled: boolean): React.CSSProperties | undefined => (disabled ? { opacity: 0.4, cursor: 'not-allowed' } : undefined);
+
+const VERSION_ROW_TONE: Record<VersionCheck['rows'][number]['state'], BadgeTone> = { required: 'muted', matched: 'ok', mismatched: 'warn', unknown: 'muted' };
+
+function VersionRows(props: { check: VersionCheck }): JSX.Element {
+	return (
+		<div style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '3px 10px', fontSize: 12 }} data-testid="version-rows">
+			{props.check.rows.map((row) => {
+				const tone = VERSION_ROW_TONE[row.state];
+				const color = row.state === 'required' ? '#cbd5e1' : TONE_COLORS[tone].fg;
+				return (
+					<React.Fragment key={row.key}>
+						<span style={{ color: TEXT_SECONDARY }}>{row.label}</span>
+						<span data-testid={`version-row-${row.key}`} data-state={row.state} style={{ color, fontWeight: row.state === 'mismatched' ? 900 : 700 }}>
+							{row.manageNo || '확인 불가'}
+							{row.note ? ` · ${row.note}` : ''}
+							{row.state === 'mismatched' ? ' · 다름' : ''}
+						</span>
+					</React.Fragment>
+				);
+			})}
+		</div>
+	);
+}
+
+const DASHBOARD_METRICS: Array<{ bucket: Exclude<DashboardBucket, 'other'>; label: string; tone: BadgeTone }> = [
+	{ bucket: 'done', label: '오늘 완료', tone: 'ok' },
+	{ bucket: 'running', label: '현재 실행 중', tone: 'info' },
+	{ bucket: 'attention', label: '확인 필요', tone: 'warn' },
+	{ bucket: 'failed', label: '오늘 실패', tone: 'danger' },
+];
+
+const DASHBOARD_RUNTIME_ROWS: Array<{ runtime: keyof CollectionDashboard['byRuntime']; label: string }> = [
+	{ runtime: 'nas', label: 'NAS' },
+	{ runtime: 'collector_pc', label: 'PC' },
+	{ runtime: 'manual', label: '수동 업로드' },
+	{ runtime: 'other', label: '기타' },
+];
+
+const DASHBOARD_BUCKET_LABEL: Record<DashboardBucket, string> = { done: '오늘 완료', running: '현재 실행 중', attention: '확인 필요', failed: '오늘 실패', other: '기타' };
+
+function dashboardMetricCaption(bucket: Exclude<DashboardBucket, 'other'>, dashboard: CollectionDashboard): string {
+	if (bucket === 'done') return '오늘 성공 실행이 있고 추가 수집이 남지 않은 수집기';
+	if (bucket === 'running') return '실제 수집 Job이 진행 중인 수집기 (Worker 대기 제외)';
+	if (bucket === 'failed') return '오늘 마지막 실행이 실패한 수집기 (재수집 복구 제외)';
+	const b = dashboard.attentionBreakdown;
+	const parts = [
+		b.pending ? `추가 수집 필요 ${b.pending}` : '',
+		b.warning ? `부분 실패·경고 ${b.warning}` : '',
+		b.workerWait ? `Worker 중지로 대기 ${b.workerWait}` : '',
+	].filter(Boolean);
+	return parts.length ? parts.join(' · ') : '확인이 필요한 수집기 없음';
+}
+
+function CollectionDashboardPanel(props: {
+	dashboard: CollectionDashboard;
+	filter: DashboardBucket | null;
+	onFilter: (bucket: DashboardBucket | null) => void;
+}): JSX.Element {
+	const { dashboard, filter, onFilter } = props;
+	const s = dashboard.scheduled;
+	const cell = (counts: DashboardCounts, key: keyof DashboardCounts, manual: boolean) => (manual && key !== 'total' ? '해당 없음' : String(counts[key]));
+	const visibleChecks = dashboard.checkList.slice(0, 5);
+	return (
+		<div data-testid="collection-dashboard" style={{ display: 'grid', gap: 12, padding: 12, borderRadius: 10, border: SUBTLE_BORDER, background: 'rgba(15, 23, 42, 0.45)' }}>
+			<div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+				<span style={{ fontSize: 14, fontWeight: 900, color: '#e5e7eb' }}>전체 수집 현황</span>
+				<span style={{ fontSize: 12, color: TEXT_SECONDARY }}>
+					기준: 오늘(KST) · 수집기 단위 · 예약 수집기 {s.total}개 (수동 업로드 {dashboard.byRuntime.manual.total}개 별도)
+				</span>
+			</div>
+			<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
+				{DASHBOARD_METRICS.map((m) => {
+					const c = TONE_COLORS[m.tone];
+					const selected = filter === m.bucket;
+					return (
+						<button
+							key={m.bucket}
+							type="button"
+							data-testid={`dashboard-metric-${m.bucket}`}
+							aria-pressed={selected}
+							onClick={() => onFilter(selected ? null : m.bucket)}
+							title="선택하면 아래 목록에서 해당 수집기만 보여줍니다"
+							style={{
+								display: 'grid',
+								gap: 4,
+								textAlign: 'left',
+								padding: '10px 12px',
+								borderRadius: 10,
+								cursor: 'pointer',
+								border: `1px solid ${selected ? c.dot : c.border}`,
+								background: selected ? c.bg : 'rgba(15, 23, 42, 0.55)',
+								color: '#e5e7eb',
+							}}
+						>
+							<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>{m.label}</span>
+							<span style={{ fontSize: 22, fontWeight: 900, color: c.fg }}>{s[m.bucket]}</span>
+							<span style={{ fontSize: 11, color: TEXT_SECONDARY, lineHeight: 1.4 }}>{dashboardMetricCaption(m.bucket, dashboard)}</span>
+						</button>
+					);
+				})}
+			</div>
+			<div style={{ fontSize: 12, color: TEXT_SECONDARY }}>
+				기타 {s.other}: 오늘 실행 기록 없음 · 비활성 · 직접 실행 미연결 · 사용자 중단 등
+			</div>
+			<table data-testid="dashboard-runtime-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, color: '#cbd5e1' }}>
+				<thead>
+					<tr style={{ color: TEXT_SECONDARY, textAlign: 'right' }}>
+						<th style={{ textAlign: 'left', padding: '4px 6px' }}>유형</th>
+						<th style={{ padding: '4px 6px' }}>전체</th>
+						<th style={{ padding: '4px 6px' }}>오늘 완료</th>
+						<th style={{ padding: '4px 6px' }}>실행 중</th>
+						<th style={{ padding: '4px 6px' }}>확인 필요</th>
+						<th style={{ padding: '4px 6px' }}>오늘 실패</th>
+					</tr>
+				</thead>
+				<tbody>
+					{DASHBOARD_RUNTIME_ROWS.filter((r) => r.runtime !== 'other' || dashboard.byRuntime.other.total > 0).map((r) => {
+						const counts = dashboard.byRuntime[r.runtime];
+						const manual = r.runtime === 'manual';
+						return (
+							<tr key={r.runtime} data-testid={`dashboard-runtime-${r.runtime}`} style={{ borderTop: SUBTLE_BORDER, textAlign: 'right' }}>
+								<td style={{ textAlign: 'left', padding: '4px 6px', fontWeight: 800 }}>{r.label}</td>
+								<td style={{ padding: '4px 6px' }}>{cell(counts, 'total', manual)}</td>
+								<td style={{ padding: '4px 6px' }}>{cell(counts, 'done', manual)}</td>
+								<td style={{ padding: '4px 6px' }}>{cell(counts, 'running', manual)}</td>
+								<td style={{ padding: '4px 6px' }}>{cell(counts, 'attention', manual)}</td>
+								<td style={{ padding: '4px 6px' }}>{cell(counts, 'failed', manual)}</td>
+							</tr>
+						);
+					})}
+				</tbody>
+			</table>
+			{visibleChecks.length > 0 ? (
+				<div style={{ display: 'grid', gap: 6 }} data-testid="dashboard-check-list">
+					<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>지금 확인할 작업</span>
+					{visibleChecks.map((item) => (
+						<div key={item.taskId} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: '#cbd5e1' }}>
+							<StateBadge state={item.bucket} />
+							<span style={{ fontWeight: 800 }}>{item.label}</span>
+							<span style={{ color: TEXT_SECONDARY }}>{item.reason}</span>
+						</div>
+					))}
+					{dashboard.checkList.length > visibleChecks.length ? (
+						<span style={{ fontSize: 12, color: TEXT_SECONDARY }}>외 {dashboard.checkList.length - visibleChecks.length}건 · 위 숫자를 선택하면 해당 작업만 볼 수 있습니다</span>
+					) : null}
+				</div>
+			) : null}
+			{filter ? (
+				<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }} data-testid="dashboard-filter-bar">
+					<span style={{ color: '#e5e7eb', fontWeight: 800 }}>
+						필터: {DASHBOARD_BUCKET_LABEL[filter]} {s[filter]}건
+					</span>
+					<button type="button" className="btn-ghost" onClick={() => onFilter(null)}>
+						전체 보기
+					</button>
+				</div>
+			) : null}
 		</div>
 	);
 }
@@ -608,6 +795,10 @@ function collectorProgressCount(job?: CollectorJobPublic | null, event?: Collect
 
 function collectionProgressFromJob(job?: CollectionJob | null): CollectionProgressCount | null {
 	const detail = job?.detail || {};
+	if (job?.task_id === 'review_reply_daily_draft') {
+		const daily = readReviewReplyDailyProgress(detail);
+		if (daily) return formatProgressCount(daily.current, daily.total);
+	}
 	const persisted = detail?.db_persistence || {};
 	const reason = String(detail?.reason || job?.error || '').trim();
 	const status = String(job?.status || '').toUpperCase();
@@ -731,6 +922,7 @@ function formatSavedByDate(job?: CollectionJob | null): string | null {
 
 function formatPendingCollection(task?: CollectionTask | null): string | null {
 	const pending = task?.pending_collection;
+	if (task?.task_id === 'qna_collect') return null;
 	if (task?.task_id === 'rank_openapi' && pending?.has_pending) {
 		const total = Number(pending.expected_search_keyword_count || pending.expected_keyword_count || 0);
 		const collected = Number(pending.collected_search_keyword_count || pending.collected_keyword_count || 0);
@@ -989,6 +1181,9 @@ function humanizeCollectionFailure(job?: CollectionJob | null, reasonText?: stri
 		if (taskId === 'purchase_keywords') {
 			return 'Collector가 구매 키워드 화면 작업을 실행했지만 DB 저장 행이 0건입니다. 보통 스마트스토어 화면에서 엑셀 다운로드/업로드가 실패했거나, 다운로드 파일이 비어 있을 때 발생합니다.';
 		}
+		if (taskId === 'store_visit_path') {
+			return 'Collector가 방문 리포트 화면 작업을 실행했지만 DB 저장 행이 0건입니다. 스마트스토어에서 엑셀 만들기 후 엑셀 다운로드가 끝났는지, 업로드 파일이 비어 있지 않은지 확인해 주세요.';
+		}
 		if (taskId === 'reviews_collect') {
 			return 'Collector가 리뷰 엑셀 수집을 실행했지만 DB 저장 행이 0건입니다. 리뷰 파일 다운로드/업로드 실패 또는 해당 기간 파일이 비어 있는지 확인이 필요합니다.';
 		}
@@ -997,6 +1192,9 @@ function humanizeCollectionFailure(job?: CollectionJob | null, reasonText?: stri
 	if (/failed=1/i.test(raw)) {
 		if (taskId === 'purchase_keywords') {
 			return 'Collector 작업 1건이 실패했습니다. 스마트스토어 구매 키워드 화면 로그인 상태, 다운로드 권한, 파일 다운로드 완료 여부를 확인해 주세요.';
+		}
+		if (taskId === 'store_visit_path') {
+			return 'Collector 작업 1건이 실패했습니다. 스마트스토어 방문 리포트 로그인 상태와 엑셀 만들기/엑셀 다운로드 완료 여부를 확인해 주세요.';
 		}
 		if (taskId === 'reviews_collect' || taskId === 'review_reply_backfill') {
 			return 'Collector 작업 1건이 실패했습니다. 스마트스토어 리뷰 관리 화면 로그인/접근 상태와 다운로드 또는 답글 본문 조회 결과를 확인해 주세요.';
@@ -1022,7 +1220,7 @@ type CollectorBridgeCommand = {
 
 function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: CollectionJob | null): { tone: BadgeTone; title: string; detail: string } {
 	if (!job) {
-		return { tone: 'muted', title: '아직 실행 이력이 없습니다', detail: '지금 실행을 누르면 수집 상태가 여기에 표시됩니다.' };
+		return { tone: 'muted', title: '오늘 실행 기록 없음', detail: '지금 실행을 누르면 수집 상태가 여기에 표시됩니다.' };
 	}
 	if (isRecoveredBySuccess(job, latestSuccess)) {
 		const range = formatJobDateRange(latestSuccess || job);
@@ -1049,6 +1247,16 @@ function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: Coll
 	const isStaleAdRankResult = taskId === 'ad_rank_diagnosis_cdp' && isBeforeTodayYmd(job.target_date || job.date_to || job.date_from);
 	const isSearchwordPersistenceMismatch = taskId === 'ads_searchword_daily' && persistenceRangeMismatch(job);
 
+	if (taskId === 'review_reply_daily_draft' && ['SUCCESS', 'PARTIAL', 'FAILED'].includes(status)) {
+		const summary = formatReviewReplyDailySummary(detail);
+		if (summary) {
+			return {
+				tone: status === 'SUCCESS' ? 'ok' : status === 'PARTIAL' ? 'warn' : 'danger',
+				title: status === 'SUCCESS' ? '자동 초안 완료' : status === 'PARTIAL' ? '자동 초안 일부 완료' : '자동 초안 실패',
+				detail: `${range ? `${range} · ` : ''}${summary}`,
+			};
+		}
+	}
 	if (
 		status === 'SKIPPED' ||
 		detail.skipped === true ||
@@ -1160,6 +1368,14 @@ function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: Coll
 		};
 	}
 	if (['STARTED', 'QUEUED', 'CLAIMED', 'UPLOADING', 'WAITING_USER'].includes(status)) {
+		if (taskId === 'review_reply_daily_draft') {
+			const daily = readReviewReplyDailyProgress(detail);
+			return {
+				tone: 'warn',
+				title: '자동 초안 진행 중',
+				detail: daily ? formatReviewReplyDailyRunning(daily) : '자동 초안 실행을 준비하는 중입니다.',
+			};
+		}
 		return {
 			tone: 'warn',
 			title: job.source_type === 'host_cdp' ? '백그라운드 진행 중' : '수집 진행 중',
@@ -1169,13 +1385,58 @@ function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: Coll
 	return { tone: 'muted', title: '상태 확인 중', detail: status || '최근 작업 상태를 불러오는 중입니다.' };
 }
 
+const STORE_VISIT_TASK_ID = 'store_visit_path';
+const STORE_VISIT_CHUNK_DAYS = 60;
+const STORE_VISIT_MAX_CHUNKS = 24;
+
+function yesterdayYmd(): string {
+	const d = new Date();
+	d.setDate(d.getDate() - 1);
+	return localYmd(d);
+}
+
+function ymdDays(from: string, to: string): number {
+	const a = Date.parse(`${from}T00:00:00Z`);
+	const b = Date.parse(`${to}T00:00:00Z`);
+	if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+	return Math.round((b - a) / 86400000) + 1;
+}
+
+export function storeVisitRangeProblem(from: string, to: string, maxYmd: string): string | null {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return '수집 기간을 선택하세요.';
+	if (from > to) return '시작일이 종료일보다 늦습니다.';
+	if (to > maxYmd) return '방문 리포트는 어제까지만 수집합니다.';
+	if (Math.ceil(ymdDays(from, to) / STORE_VISIT_CHUNK_DAYS) > STORE_VISIT_MAX_CHUNKS) return `한 번에 최대 ${STORE_VISIT_CHUNK_DAYS * STORE_VISIT_MAX_CHUNKS}일까지 수집합니다.`;
+	return null;
+}
+
 export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const apiBaseUrl = props.apiBaseUrl;
 	const auth = useMaybeAuth();
 	const getIdToken = async (opts?: { forceRefresh?: boolean }): Promise<string | null> => {
 		return (await auth?.getIdToken(opts)) || null;
 	};
+	const navigate = useNavigate();
+	const location = useLocation();
+	const visitQuery = useMemo(() => {
+		const q = new URLSearchParams(location.search);
+		return q.get('task') === STORE_VISIT_TASK_ID ? { from: q.get('from') || '', to: q.get('to') || '' } : null;
+	}, [location.search]);
+	const [visitRange, setVisitRange] = useState<{ from: string; to: string }>(() => {
+		const y = yesterdayYmd();
+		return { from: y, to: y };
+	});
 	const [tasks, setTasks] = useState<CollectionTask[]>([]);
+	const hasVisitTask = tasks.some((t) => t.task_id === STORE_VISIT_TASK_ID);
+	useEffect(() => {
+		if (!visitQuery) return;
+		if (visitQuery.from && visitQuery.to) setVisitRange({ from: visitQuery.from, to: visitQuery.to });
+		if (!hasVisitTask) return;
+		const timer = window.setTimeout(() => {
+			document.querySelector('[data-testid="store-visit-collect-panel"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+		}, 300);
+		return () => window.clearTimeout(timer);
+	}, [visitQuery?.from, visitQuery?.to, hasVisitTask]);
 	const [jobs, setJobs] = useState<CollectionJob[]>([]);
 	const [coverage, setCoverage] = useState<CollectionTasksResponse['coverage']>({});
 	const [loading, setLoading] = useState(false);
@@ -1186,6 +1447,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const [error, setError] = useState<string | null>(null);
 	const [collectorStatus, setCollectorStatus] = useState<CollectorStatus | null>(null);
 	const [collectorEvents, setCollectorEvents] = useState<CollectorEvent[]>([]);
+	const [dashboardFilter, setDashboardFilter] = useState<DashboardBucket | null>(null);
 	const [collectionJobEventsByJobId, setCollectionJobEventsByJobId] = useState<Record<string, CollectionJobEvent[]>>({});
 	const [adRankRetryPreview, setAdRankRetryPreview] = useState<AdRankRetryPreview | null>(null);
 	const [collectorBusy, setCollectorBusy] = useState(false);
@@ -1226,6 +1488,10 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		!collectorStatus?.running ||
 		(collectorWorkerVersion === REQUIRED_HOST_AGENT_VERSION && collectorWorkerManageNo === requiredHostAgentManageNo);
 	const isCollectorWorkerReady = isCollectorWorkerLatest && isCollectorWorkerTargetMatched;
+	const isVisitPathAgentSupported =
+		collectorStatus?.agentReachable === true &&
+		isVisitPathCapableRelease(collectorAgentVersion, collectorAgentManageNo) &&
+		(!collectorStatus?.running || isVisitPathCapableRelease(collectorWorkerVersion, collectorWorkerManageNo));
 	const isHostAgentReachable = collectorStatus?.agentReachable === true;
 	const hostAgentHealthTone = !collectorStatus ? 'muted' : isHostAgentReachable && isCollectorAgentLatest ? 'ok' : isHostAgentReachable ? 'warn' : 'danger';
 	const hostAgentHealthLabel = !collectorStatus
@@ -1270,6 +1536,16 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		pointerEvents: 'none',
 		cursor: 'not-allowed',
 	};
+	const versionCheck = deriveVersionCheck({
+		requiredManageNo: requiredHostAgentManageNo,
+		requiredVersion: REQUIRED_HOST_AGENT_VERSION,
+		agentReachable: isHostAgentReachable,
+		agentManageNo: collectorAgentManageNo,
+		agentVersion: collectorAgentVersion,
+		workerRunning: collectorStatus?.running === true,
+		workerManageNo: normalizeManageNo(collectorStatus?.reportedCollectorManageNo || ''),
+		workerVersion: String(collectorStatus?.reportedCollectorVersion || '').trim(),
+	});
 	const collectorOverview = deriveCollectorOverview({
 		checked: Boolean(collectorStatus),
 		agentReachable: isHostAgentReachable,
@@ -1283,8 +1559,18 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		workerUpdatedAt: collectorStatus?.updated_at,
 		targetMatched: isCollectorWorkerTargetMatched,
 		versionMatched: isCollectorAgentLatest && isCollectorWorkerLatest,
+		workerVersionUnknown: isHostAgentReachable && collectorStatus?.running === true && versionCheck.rows.some((row) => row.key === 'worker' && row.state === 'unknown'),
 		nowMs: Date.now(),
 	});
+	const confirmStopWhileCollecting = (message: string): boolean => !collectorOverview.workerActive || window.confirm(message);
+	const handleStopHostAgent = () => {
+		if (!confirmStopWhileCollecting('PC 수집기가 수집 중입니다. Host Agent를 중지하면 Worker와 진행 중인 수집이 함께 멈출 수 있습니다. 중지할까요?')) return;
+		void stopHostAgent();
+	};
+	const handleStopCollector = () => {
+		if (!confirmStopWhileCollecting('PC 수집기가 수집 중입니다. Worker를 중지하면 진행 중인 수집이 멈춥니다. 중지할까요?')) return;
+		void stopCollector();
+	};
 	const collectorActionHint: Record<CollectorAction, string> = {
 		agent_start: 'Host Agent [시작]을 눌러 주세요. 열리지 않으면 [실행기 다운로드] 후 실행합니다.',
 		agent_check: '[상태 확인]으로 다시 확인해 주세요. 계속 확인되지 않으면 Host Agent [시작]을 눌러 주세요.',
@@ -1354,7 +1640,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 
 	const invokeCollectorBridge = async (command: CollectorBridgeCommand): Promise<any> => {
 		if (!(await canReachHostAgentLocally(1500))) {
-			throw new Error('로컬 Host Agent 브리지(127.0.0.1:9230)에 연결할 수 없습니다. 먼저 "상태확인/재시작"으로 Host Agent를 실행한 뒤 다시 시도해 주세요.');
+			throw new Error(`로컬 Host Agent 브리지(${HOST_AGENT_HOSTPORT})에 연결할 수 없습니다. 먼저 "상태확인/재시작"으로 Host Agent를 실행한 뒤 다시 시도해 주세요.`);
 		}
 		const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 		const bridgeUrl = new URL(`${HOST_AGENT_LOCAL_ORIGIN}/bridge/collector-background`);
@@ -1422,6 +1708,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	};
 
 	const runHostAgentSelfUpdate = async () => {
+		assertHostAgentUpdateAllowed();
 		const installerPath = '/nas/Install-Analytics-HostAgent.ps1';
 		const payload = {
 			command: 'selfUpdate' as const,
@@ -1603,6 +1890,8 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				agentManageNo: String(health?.agentManageNo || background?.agentManageNo || ''),
 				collectorVersion: String(health?.collectorVersion || background?.collectorVersion || health?.agentVersion || ''),
 				collectorManageNo: String(health?.collectorManageNo || background?.collectorManageNo || health?.agentManageNo || ''),
+				reportedCollectorVersion: String(health?.collectorVersion || background?.collectorVersion || ''),
+				reportedCollectorManageNo: String(health?.collectorManageNo || background?.collectorManageNo || ''),
 				chromeUserDataDir: String(background?.chromeUserDataDir || health?.chromeUserDataDir || ''),
 				chromeProfileDir: String(background?.chromeProfileDir || health?.chromeProfileDir || ''),
 				chromeProfileLabel: String(background?.chromeProfileLabel || health?.chromeProfileLabel || ''),
@@ -1680,6 +1969,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	useEffect(() => {
 		if (!collectorStatus?.agentReachable) return;
 		if (isCollectorAgentLatest && isCollectorWorkerLatest) return;
+		if (!HOST_AGENT_AUTO_UPDATE_ENABLED) return;
 		if (collectorAutoUpdating || collectorAutoUpdateAttemptedRef.current) return;
 		if (!canAttemptHostAgentAutoUpdate(accessMode)) return;
 		collectorAutoUpdateAttemptedRef.current = true;
@@ -1877,7 +2167,14 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const hostAgentStartDownload = hostSetupDownloads.find((item) => item.path.includes('Run-Start-Analytics-HostAgent'));
 	const otherHostSetupDownloads = hostSetupDownloads.filter((item) => item !== hostAgentStartDownload);
 
-	const runTask = async (task: CollectionTask, opts?: { retryIncomplete?: boolean; force?: boolean }) => {
+	const runTask = async (task: CollectionTask, opts?: { retryIncomplete?: boolean; force?: boolean; dateFrom?: string; dateTo?: string }) => {
+		if (task.task_id === STORE_VISIT_TASK_ID && !isVisitPathAgentSupported) {
+			setTaskProgress((prev) => ({
+				...prev,
+				[task.task_id]: { ...(prev[task.task_id] || {}), message: VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE, createdAt: Date.now() },
+			}));
+			return;
+		}
 		if (
 			task.task_id === 'review_reply_daily_draft' &&
 			task.automation_config?.auto_post &&
@@ -1908,7 +2205,11 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			[task.task_id]: {
 				...(prev[task.task_id] || {}),
 				message:
-					task.source_type === 'host_cdp'
+					task.task_id === STORE_VISIT_TASK_ID && opts?.dateFrom && opts?.dateTo
+						? `${opts.dateFrom} ~ ${opts.dateTo} 방문 경로 수집 Collector 작업을 생성하는 중입니다.`
+						: task.task_id === STORE_VISIT_TASK_ID && retryIncomplete
+						? '최근 60일 중 저장되지 않은 날짜만 수집하는 Collector 작업을 생성하는 중입니다.'
+						: task.source_type === 'host_cdp'
 						? forceRecollect && task.task_id === 'review_reply_backfill'
 							? '기존 답글 본문 보강 상태를 초기화하고 처음부터 새로 수집합니다.'
 							: retryIncomplete
@@ -1935,10 +2236,31 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 					force: forceRecollect,
 					retry_incomplete: retryIncomplete,
 					collector_device_id: collectorDeviceId,
+					...(opts?.dateFrom && opts?.dateTo ? { date_from: opts.dateFrom, date_to: opts.dateTo } : {}),
 				},
 				{ headers: { ...headers, 'X-ERP2-Collector-Device-Id': collectorDeviceId } },
 			);
 			const result = res.data?.result || {};
+			if (String(result?.status || '').toUpperCase() === 'SKIPPED' && result?.reason === 'UNSUPPORTED_AGENT_CAPABILITY') {
+				setTaskProgress((prev) => ({
+					...prev,
+					[task.task_id]: { ...(prev[task.task_id] || {}), message: VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE, createdAt: Date.now() },
+				}));
+				await load();
+				return;
+			}
+			if (String(result?.status || '').toUpperCase() === 'SKIPPED' && result?.reason === 'store_visit_no_missing_dates') {
+				setTaskProgress((prev) => ({
+					...prev,
+					[task.task_id]: {
+						...(prev[task.task_id] || {}),
+						message: `${result?.date_from || ''} ~ ${result?.date_to || ''} 기간에 저장되지 않은 날짜가 없어 수집할 항목이 없습니다.`,
+						createdAt: Date.now(),
+					},
+				}));
+				await load();
+				return;
+			}
 			if (String(result?.status || '').toUpperCase() === 'SKIPPED' && result?.reason === 'ad_rank_no_incomplete_cells') {
 				setTaskProgress((prev) => ({
 					...prev,
@@ -2166,6 +2488,10 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	}, [apiBaseUrl, cancelledCollectorJobs, taskProgress]);
 
 	const saveSchedule = async (task: CollectionTask, patch: Partial<Pick<CollectionTask, 'enabled' | 'schedule_enabled' | 'schedule_time'>>) => {
+		if (task.task_id === STORE_VISIT_TASK_ID && patch.schedule_enabled === true && !isVisitPathAgentSupported) {
+			setError(VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE);
+			return;
+		}
 		setSavingTaskId(task.task_id);
 		setError(null);
 		try {
@@ -2258,12 +2584,14 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			savedRankProgressCount && liveProgressCount && task.task_id === 'rank_openapi'
 				? formatProgressCount(organicRankResumeBase + liveProgressCount.current, savedRankProgressCount.total)
 				: savedRankProgressCount;
+		const reviewReplyDailyProgress = task.task_id === 'review_reply_daily_draft' ? readReviewReplyDailyProgress(latest?.detail) : null;
 		const progressCount =
 			combinedOrganicRankProgressCount ||
 			terminalProgressCount ||
-			liveProgressCount;
+			liveProgressCount ||
+			(reviewReplyDailyProgress ? formatProgressCount(reviewReplyDailyProgress.current, reviewReplyDailyProgress.total) : null);
 		const isRetryProgress = isRetryIncompleteCollectorJob(progress?.collectorJob || null, lastProgressEvent || eventWithProgress || null, scopedCollectorStatus);
-		const progressDisplayPrefix = combinedOrganicRankProgressCount && liveProgressCount ? '수집진행' : savedRankProgressCount ? '수집완료' : isRetryProgress ? '이어받기 대상' : '수집현황';
+		const progressDisplayPrefix = reviewReplyDailyProgress ? reviewReplyDailyStageLabel(reviewReplyDailyProgress) : combinedOrganicRankProgressCount && liveProgressCount ? '수집진행' : savedRankProgressCount ? '수집완료' : isRetryProgress ? '이어받기 대상' : '수집현황';
 		const collectorDateRange = formatCollectorDateRange(progress?.collectorJob || latestCollector);
 		const savedDateSummary = formatSavedByDate(latest);
 		const pendingCollectionSummary = formatPendingCollection(task);
@@ -2272,10 +2600,14 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const isRunning = Boolean(runningTasks[task.task_id]);
 		const isCancelling = Boolean(cancellingTasks[task.task_id]);
 		const isNasRuntimeTask = String(task.preferred_runtime || '') === 'nas';
-		const canRunInCurrentAccess = task.runnable && (!isNasRuntimeTask || accessMode === 'local' || accessMode === 'nas');
+		const blockedByAgentCapability = task.task_id === STORE_VISIT_TASK_ID && !isVisitPathAgentSupported;
+		const canRunInCurrentAccess =
+			task.runnable && (!isNasRuntimeTask || accessMode === 'local' || accessMode === 'nas') && !blockedByAgentCapability;
 		const canEditScheduleInCurrentAccess = accessMode === 'local' || accessMode === 'nas';
 		const runDisabledReason = !task.runnable
 			? '아직 직접 실행이 연결되지 않은 작업입니다.'
+			: blockedByAgentCapability
+				? VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE
 			: !canRunInCurrentAccess
 				? '접속 환경을 확인할 수 없어 NAS 작업 실행을 막았습니다.'
 				: accessMode === 'local' && isNasRuntimeTask
@@ -2354,13 +2686,26 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const taskViews = tasks.map(buildTaskView);
 	const collectorTaskViews = taskViews.filter((view) => view.task.source_type !== 'manual_import');
 	const manualTaskViews = taskViews.filter((view) => view.task.source_type === 'manual_import');
-	const taskStateCounts = taskViews.reduce(
-		(acc, view) => {
-			acc[view.unified.state] = (acc[view.unified.state] || 0) + 1;
-			return acc;
-		},
-		{} as Partial<Record<UnifiedState, number>>,
+	const dashboardInputs = new Map<string, DashboardTaskInput>(
+		taskViews.map((view) => [
+			view.task.task_id,
+			{
+				taskId: view.task.task_id,
+				label: view.task.label,
+				runtime: dashboardRuntime(view.task.source_type, view.task.preferred_runtime),
+				state: view.unified.state,
+				reason: view.unified.reason,
+				hasTodaySuccess: Boolean(view.task.latest_success_job),
+			},
+		]),
 	);
+	const collectionDashboard = summarizeCollectionDashboard([...dashboardInputs.values()]);
+	const visibleCollectorTaskViews = dashboardFilter
+		? collectorTaskViews.filter((view) => {
+				const input = dashboardInputs.get(view.task.task_id);
+				return Boolean(input) && dashboardBucket(input as DashboardTaskInput) === dashboardFilter;
+			})
+		: collectorTaskViews;
 	const activeWorkerJobId = String(collectorStatus?.jobId || '').trim();
 	const activeWorkerTaskView = activeWorkerJobId ? taskViews.find((view) => String(view.progress?.collectorJobId || '') === activeWorkerJobId) || null : null;
 	const activeWorkerProgress = collectorOverview.workerActive ? collectorProgressCount(null, null, collectorStatus) : null;
@@ -2383,12 +2728,6 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 						<span style={badgeStyle(accessMode === 'local' ? 'warn' : accessMode === 'nas' ? 'ok' : 'danger')} title={accessModeLabel}>
 							{accessMode === 'local' ? '로컬 DB에 저장' : accessMode === 'nas' ? 'NAS DB에 저장' : '접속 환경 확인 불가'}
 						</span>
-					</div>
-					<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }} data-testid="collection-state-counts">
-						<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>운영 현황</span>
-						<StateBadge state="running" reason={String(taskStateCounts.running || 0)} />
-						<StateBadge state="attention" reason={String(taskStateCounts.attention || 0)} />
-						<StateBadge state="failed" reason={String(taskStateCounts.failed || 0)} />
 					</div>
 				</div>
 				<div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, color: TEXT_SECONDARY }} data-testid="collection-type-counts">
@@ -2415,11 +2754,63 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 					</button>
 				</div>
 
-				<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
-					<IndicatorCell title="Host Agent" value={collectorOverview.agent} />
-					<IndicatorCell title="Worker" value={collectorOverview.worker} />
-					<IndicatorCell title="서버 연결" value={collectorOverview.server} />
-					<IndicatorCell title="버전" value={collectorOverview.version} />
+				<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 8 }}>
+					<IndicatorCell title="Host Agent" value={collectorOverview.agent} testId="indicator-agent">
+						<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+							<button
+								type="button"
+								className={!isHostAgentReachable && collectorOverview.action === 'agent_start' ? 'btn-primary' : 'btn-ghost'}
+								onClick={() => void checkOrRestartHostAgent()}
+								disabled={collectorBusy || !collectorStatus || isHostAgentReachable}
+								style={cardButtonStyle(collectorBusy || !collectorStatus || isHostAgentReachable)}
+							>
+								시작
+							</button>
+							<button type="button" className="btn-ghost" onClick={handleStopHostAgent} disabled={!hostAgentStopEnabled} style={cardButtonStyle(!hostAgentStopEnabled)}>
+								중지
+							</button>
+							{!isHostAgentReachable && collectorStatus && hostAgentStartDownload ? (
+								<a
+									className="btn-ghost"
+									href={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.path}
+									download={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.downloadName}
+									aria-disabled={hostAgentLauncherDisabled}
+									style={hostAgentLauncherDisabled ? disabledActionStyle : undefined}
+									title={hostAgentLauncherTitle}
+								>
+									실행기 다운로드
+								</a>
+							) : null}
+						</div>
+					</IndicatorCell>
+					<IndicatorCell title="Worker" value={collectorOverview.worker} testId="indicator-worker">
+						<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+							<button
+								type="button"
+								className={backgroundStartDisabled ? 'btn-ghost' : 'btn-primary'}
+								onClick={() => void startCollector()}
+								disabled={backgroundStartDisabled}
+								style={cardButtonStyle(backgroundStartDisabled)}
+							>
+								시작
+							</button>
+							<button type="button" className="btn-ghost" onClick={handleStopCollector} disabled={!stopCollectorEnabled} style={cardButtonStyle(!stopCollectorEnabled)}>
+								중지
+							</button>
+						</div>
+					</IndicatorCell>
+					<IndicatorCell title="서버 연결" value={collectorOverview.server} testId="indicator-server" />
+					<IndicatorCell title="버전" value={versionCheck.indicator} testId="indicator-version">
+						<VersionRows check={versionCheck} />
+						{versionCheck.state === 'mismatched' ? <span style={{ fontSize: 12, fontWeight: 800, color: TONE_COLORS.warn.fg }}>업데이트 필요</span> : null}
+						{isHostAgentReachable && (!isCollectorAgentLatest || !isCollectorWorkerLatest) ? (
+							<div>
+								<button type="button" className="btn-primary" onClick={() => void upgradeHostAgent()} disabled={collectorBusy}>
+									{collectorAutoUpdating ? '업데이트 중' : '업데이트'}
+								</button>
+							</div>
+						) : null}
+					</IndicatorCell>
 				</div>
 
 				<div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12, color: TEXT_SECONDARY }}>
@@ -2432,47 +2823,6 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 						{collectorActionHint[collectorOverview.action]}
 					</div>
 				) : null}
-
-				<div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-					<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', padding: '6px 10px', borderRadius: 10, border: SUBTLE_BORDER }}>
-						<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>Host Agent</span>
-						{isHostAgentReachable ? (
-							<button type="button" className="btn-ghost" onClick={() => void stopHostAgent()} disabled={!hostAgentStopEnabled}>
-								중지
-							</button>
-						) : (
-							<button type="button" className="btn-primary" onClick={() => void checkOrRestartHostAgent()} disabled={collectorBusy || !collectorStatus}>
-								시작
-							</button>
-						)}
-						{!isHostAgentReachable && collectorStatus && hostAgentStartDownload ? (
-							<a
-								className="btn-ghost"
-								href={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.path}
-								download={hostAgentLauncherDisabled ? undefined : hostAgentStartDownload.downloadName}
-								aria-disabled={hostAgentLauncherDisabled}
-								style={hostAgentLauncherDisabled ? disabledActionStyle : undefined}
-								title={hostAgentLauncherTitle}
-							>
-								실행기 다운로드
-							</a>
-						) : null}
-						{isHostAgentReachable && (!isCollectorAgentLatest || !isCollectorWorkerLatest) ? (
-							<button type="button" className="btn-primary" onClick={() => void upgradeHostAgent()} disabled={collectorBusy}>
-								{collectorAutoUpdating ? '업데이트 중' : '업데이트'}
-							</button>
-						) : null}
-					</div>
-					<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', padding: '6px 10px', borderRadius: 10, border: SUBTLE_BORDER }}>
-						<span style={{ fontSize: 12, fontWeight: 800, color: TEXT_SECONDARY }}>Worker</span>
-						<button type="button" className={backgroundStartDisabled ? 'btn-ghost' : 'btn-primary'} onClick={() => void startCollector()} disabled={backgroundStartDisabled}>
-							시작
-						</button>
-						<button type="button" className="btn-ghost" onClick={() => void stopCollector()} disabled={!stopCollectorEnabled}>
-							중지
-						</button>
-					</div>
-				</div>
 
 				<details>
 					<summary style={detailsSummaryStyle}>도움말 · 설치 파일</summary>
@@ -2563,8 +2913,12 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 						{loading ? '새로고침 중' : '새로고침'}
 					</button>
 				</div>
+				<CollectionDashboardPanel dashboard={collectionDashboard} filter={dashboardFilter} onFilter={setDashboardFilter} />
 				<div style={{ display: 'grid', gap: 10 }}>
-					{collectorTaskViews.map((view) => {
+					{dashboardFilter && visibleCollectorTaskViews.length === 0 ? (
+						<div style={{ fontSize: 13, color: TEXT_SECONDARY }}>{DASHBOARD_BUCKET_LABEL[dashboardFilter]}에 해당하는 수집 작업이 없습니다.</div>
+					) : null}
+					{visibleCollectorTaskViews.map((view) => {
 						const {
 							task,
 							latest,
@@ -2686,10 +3040,10 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										</span>
 									) : null}
 									<span style={{ flex: '1 1 420px', minWidth: 0, color: '#cbd5e1', overflowWrap: 'anywhere' }}>
-										{!latest && !canCancelActiveTask ? '실행 기록 없음' : displayResultSummary.detail || displayResultSummary.title}
+										{!latest && !canCancelActiveTask ? '오늘 실행 기록 없음' : displayResultSummary.detail || displayResultSummary.title}
 									</span>
 									<span style={{ color: TEXT_SECONDARY, fontSize: 12, whiteSpace: 'nowrap' }}>
-										{latest?.started_at ? `마지막 실행 ${shortDateTime(latest.started_at)}` : '최근 실행 없음'}
+										{latest?.started_at ? `마지막 실행 ${shortDateTime(latest.started_at)}` : '오늘 실행 없음'}
 									</span>
 								</div>
 								{inlineError ? <div style={{ fontSize: 12, color: '#fca5a5', overflowWrap: 'anywhere' }}>{inlineError}</div> : null}
@@ -2714,7 +3068,12 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										<input
 											type="checkbox"
 											checked={task.schedule_enabled}
-											disabled={isSaving || !task.runnable || !canEditScheduleInCurrentAccess}
+											disabled={
+												isSaving ||
+												!task.runnable ||
+												!canEditScheduleInCurrentAccess ||
+												(task.task_id === STORE_VISIT_TASK_ID && !isVisitPathAgentSupported && !task.schedule_enabled)
+											}
 											onChange={(e) => void saveSchedule(task, { schedule_enabled: e.target.checked })}
 										/>
 										매일 자동 실행
@@ -2771,6 +3130,9 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 											onClick={() => void runTask(task, isReviewReplyBackfillTask ? { force: true } : { retryIncomplete: !prefersResumeRun })}
 											style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }}
 											title={
+												task.task_id === STORE_VISIT_TASK_ID
+													? '최근 60일 중 DB에 저장되지 않은 날짜(실패·누락)만 연속 구간으로 묶어 수집합니다. 저장된 날짜는 다시 받지 않습니다.'
+													:
 												isReviewReplyBackfillTask
 													? '기존 답글 본문 보강 상태를 초기화하고 답글 있음 대상 전체를 처음부터 다시 수집합니다.'
 													:
@@ -2781,32 +3143,77 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 													: '누락(missing) 또는 조회실패(failed) 셀만 다시 수집합니다. 전체 재수집이 아닙니다.'
 											}
 										>
-											{isReviewReplyBackfillTask ? '새로 수집' : isOrganicRankTask ? '이어서 시작' : prefersResumeRun ? '처음부터 재수집' : '누락/실패만 재시도'}
+											{task.task_id === STORE_VISIT_TASK_ID ? '누락 날짜만 수집' : isReviewReplyBackfillTask ? '새로 수집' : isOrganicRankTask ? '이어서 시작' : prefersResumeRun ? '처음부터 재수집' : '누락/실패만 재시도'}
 										</button>
 									) : null}
 								</div>
+								{task.task_id === STORE_VISIT_TASK_ID ? (() => {
+									const maxYmd = yesterdayYmd();
+									const problem = storeVisitRangeProblem(visitRange.from, visitRange.to, maxYmd);
+									const days = problem ? 0 : ymdDays(visitRange.from, visitRange.to);
+									const chunks = days ? Math.ceil(days / STORE_VISIT_CHUNK_DAYS) : 0;
+									return (
+										<div
+											data-testid="store-visit-collect-panel"
+											style={{
+												display: 'grid',
+												gap: 8,
+												padding: '10px 12px',
+												borderRadius: 8,
+												border: visitQuery ? '1px solid rgba(96, 165, 250, 0.6)' : '1px solid rgba(148, 163, 184, 0.25)',
+											}}
+										>
+											<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
+												<span style={{ minWidth: 72 }}>수집 기간</span>
+												<input
+													className="input"
+													type="date"
+													data-testid="store-visit-from"
+													value={visitRange.from}
+													max={maxYmd}
+													onChange={(e) => setVisitRange((r) => ({ ...r, from: e.target.value }))}
+													style={{ width: 160 }}
+												/>
+												<span>~</span>
+												<input
+													className="input"
+													type="date"
+													data-testid="store-visit-to"
+													value={visitRange.to}
+													max={maxYmd}
+													onChange={(e) => setVisitRange((r) => ({ ...r, to: e.target.value }))}
+													style={{ width: 160 }}
+												/>
+												<button
+													type="button"
+													className="btn-primary"
+													data-testid="store-visit-run-range"
+													disabled={Boolean(problem) || !canRunInCurrentAccess || isRunning || canCancelActiveTask}
+													onClick={() => void runTask(task, { dateFrom: visitRange.from, dateTo: visitRange.to })}
+													title={problem || runDisabledReason}
+												>
+													기간 수집
+												</button>
+												<button type="button" className="btn-ghost" data-testid="store-visit-open-analysis" onClick={() => navigate('/analytics/sales/store-visit')}>
+													방문 분석 보기
+												</button>
+											</div>
+											<div style={{ fontSize: 12, color: problem ? '#fcd34d' : '#94a3b8', lineHeight: 1.5 }}>
+												{problem
+													? problem
+													: `${days}일 · 판매자센터 한도(60일)에 맞춰 ${chunks}개 구간으로 나눠 순서대로 받습니다. 이미 저장된 날짜는 같은 날짜 데이터를 통째로 교체하므로 중복되지 않습니다.`}
+											</div>
+											<div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
+												매일 자동 실행은 기본 꺼짐입니다. 켜면 설정 시각에 최근 7일 중 저장되지 않은 날짜(보통 어제)만 수집합니다. 첫 수집이 성공해도 자동 실행은 켜지지 않습니다. 로그인이 풀려 있으면 PC 수집기의 Chrome 창에서 로그인할 때까지 대기합니다.
+											</div>
+										</div>
+									);
+								})() : null}
 								{task.task_id === 'review_reply_daily_draft' && task.automation_config ? (
 									<div
 										data-testid="review-reply-automation-config"
 										style={{ display: 'grid', gap: 8, padding: '10px 12px', border: '1px solid rgba(148, 163, 184, 0.25)', borderRadius: 8 }}
 									>
-										<label style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
-											<span style={{ minWidth: 96 }}>답글 생성 모델</span>
-											<select
-												aria-label="답글 생성 모델"
-												data-testid="review-reply-automation-model"
-												value={task.automation_config.effective_model || task.automation_config.model || ''}
-												disabled={isSaving}
-												onChange={(e) => void saveAutomationConfig(task, { model: e.target.value })}
-											>
-												{(task.automation_config.model_options || []).map((one) => (
-													<option key={one} value={one}>
-														{one}
-													</option>
-												))}
-											</select>
-											<span style={{ fontSize: 12, color: '#94a3b8', fontWeight: 600 }}>리뷰 분석 화면의 답글 생성 모델과 같은 설정입니다.</span>
-										</label>
 										<div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
 											<span style={{ minWidth: 96 }}>답글 스타일</span>
 											{REVIEW_REPLY_STYLE_LEVELS.map((level) => (

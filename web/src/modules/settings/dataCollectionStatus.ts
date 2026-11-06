@@ -48,6 +48,8 @@ export type CollectorOverviewInput = {
 	workerUpdatedAt?: string | null;
 	targetMatched: boolean;
 	versionMatched: boolean;
+	/** Display only: the worker reported no manage number/version, so a match cannot be confirmed. Never feeds auto-update. */
+	workerVersionUnknown?: boolean;
 	nowMs: number;
 };
 
@@ -78,6 +80,7 @@ const WORKER_JOB_LABELS: Record<string, string> = {
 	ADS_CREATIVE_REPORT: '광고 소재 보고서',
 	ADS_SEARCHWORD_REPORT: '광고 검색어 보고서',
 	PURCHASE_KEYWORDS: '구매 키워드',
+	STORE_VISIT_PATH: '스토어 방문 경로',
 };
 
 export function workerJobLabel(state?: string | null): string {
@@ -307,6 +310,19 @@ export function deriveCollectorOverview(input: CollectorOverviewInput): Collecto
 		};
 	}
 
+	if (input.workerVersionUnknown) {
+		return {
+			...base,
+			state: 'attention',
+			reason: 'Worker 버전 확인 불가',
+			action: 'refresh',
+			agent,
+			worker: active ? { tone: 'info', label: '실행 중' } : { tone: 'ok', label: '대기' },
+			server: fresh,
+			version: UNKNOWN_INDICATOR,
+		};
+	}
+
 	if (active) {
 		const job = workerJobLabel(state);
 		return {
@@ -359,9 +375,135 @@ export function deriveTaskState(input: TaskStateInput): TaskState {
 	const recovered = input.resultTitle === '이후 재수집 성공';
 	if (status === 'FAILED' && !recovered) return { state: 'failed', reason: input.resultTitle || '수집 실패' };
 	if (!recovered && (input.resultTone === 'warn' || input.resultTone === 'danger')) return { state: 'attention', reason: input.resultTitle };
-	if (status === 'CANCELLED') return { state: 'idle', reason: '최근 실행 사용자 중단' };
+	// 중단된 실행은 끝까지 수집하지 않았으므로 같은 날 이전 성공이 있어도 '오늘 완료'로 세지 않는다.
+	if (status === 'CANCELLED') return { state: 'attention', reason: '최근 실행 사용자 중단' };
 	if (input.hasPendingCollection) return { state: 'attention', reason: '추가 수집 필요' };
-	if (!input.hasLatest) return { state: 'idle', reason: '실행 기록 없음' };
+	if (!input.hasLatest) return { state: 'idle', reason: '오늘 실행 기록 없음' };
 	if (recovered) return { state: 'idle', reason: '재수집으로 복구됨' };
 	return { state: 'idle', reason: input.resultTitle || '최근 실행 완료' };
+}
+
+export type VersionRowState = 'required' | 'matched' | 'mismatched' | 'unknown';
+
+export type VersionRow = { key: 'required' | 'agent' | 'worker'; label: string; manageNo: string | null; note?: string; state: VersionRowState };
+
+export type VersionCheck = { state: 'matched' | 'mismatched' | 'unknown'; rows: VersionRow[]; indicator: Indicator; needsUpdate: boolean };
+
+export type VersionCheckInput = {
+	requiredManageNo: string;
+	requiredVersion: string;
+	agentReachable: boolean;
+	agentManageNo?: string | null;
+	agentVersion?: string | null;
+	workerRunning: boolean;
+	/** Only values the Agent actually reported for the Worker; never substitute the Agent's own number. */
+	workerManageNo?: string | null;
+	workerVersion?: string | null;
+};
+
+function compareVersion(required: { no: string; ver: string }, no?: string | null, ver?: string | null): VersionRowState {
+	const n = String(no || '').trim();
+	if (!n) return 'unknown';
+	if (n !== required.no) return 'mismatched';
+	const v = String(ver || '').trim();
+	if (!v) return 'unknown';
+	return v === required.ver ? 'matched' : 'mismatched';
+}
+
+export function deriveVersionCheck(input: VersionCheckInput): VersionCheck {
+	const required = { no: String(input.requiredManageNo || '').trim(), ver: String(input.requiredVersion || '').trim() };
+	const agentState: VersionRowState = input.agentReachable ? compareVersion(required, input.agentManageNo, input.agentVersion) : 'unknown';
+	const workerState: VersionRowState =
+		input.agentReachable && input.workerRunning ? compareVersion(required, input.workerManageNo, input.workerVersion) : 'unknown';
+	const rows: VersionRow[] = [
+		{ key: 'required', label: 'Web 요구 버전', manageNo: required.no || null, state: 'required' },
+		{
+			key: 'agent',
+			label: '실행 Agent',
+			manageNo: input.agentReachable ? String(input.agentManageNo || '').trim() || null : null,
+			note: input.agentReachable ? undefined : 'Agent 응답 없음',
+			state: agentState,
+		},
+		{
+			key: 'worker',
+			label: '실행 Worker',
+			manageNo: input.agentReachable && input.workerRunning ? String(input.workerManageNo || '').trim() || null : null,
+			note: !input.agentReachable ? 'Agent 응답 없음' : !input.workerRunning ? 'Worker 중지' : undefined,
+			state: workerState,
+		},
+	];
+	const states = [agentState, workerState];
+	const state = states.includes('mismatched') ? 'mismatched' : states.includes('unknown') ? 'unknown' : 'matched';
+	const indicator: Indicator =
+		state === 'matched' ? { tone: 'ok', label: '일치' } : state === 'mismatched' ? { tone: 'warn', label: '불일치' } : { tone: 'muted', label: '확인 불가' };
+	return { state, rows, indicator, needsUpdate: state === 'mismatched' && input.agentReachable };
+}
+
+export type DashboardRuntime = 'nas' | 'collector_pc' | 'manual' | 'other';
+
+export type DashboardBucket = 'done' | 'running' | 'attention' | 'failed' | 'other';
+
+export type DashboardTaskInput = {
+	taskId: string;
+	label: string;
+	runtime: DashboardRuntime;
+	state: UnifiedState;
+	reason: string;
+	/** The API only returns `latest_success_job` for jobs started today (KST). */
+	hasTodaySuccess: boolean;
+};
+
+export type DashboardCounts = { total: number; done: number; running: number; attention: number; failed: number; other: number };
+
+export type CollectionDashboard = {
+	scheduled: DashboardCounts;
+	byRuntime: Record<DashboardRuntime, DashboardCounts>;
+	attentionBreakdown: { pending: number; warning: number; workerWait: number };
+	checkList: Array<{ taskId: string; label: string; bucket: 'running' | 'attention' | 'failed'; reason: string }>;
+};
+
+export function dashboardRuntime(sourceType?: string | null, preferredRuntime?: string | null): DashboardRuntime {
+	if (sourceType === 'manual_import') return 'manual';
+	if (preferredRuntime === 'nas') return 'nas';
+	if (preferredRuntime === 'collector_pc') return 'collector_pc';
+	return 'other';
+}
+
+export function dashboardBucket(task: DashboardTaskInput): DashboardBucket {
+	if (task.runtime === 'manual') return 'other';
+	if (task.state === 'running') return 'running';
+	if (task.state === 'failed') return 'failed';
+	if (task.state === 'attention') return 'attention';
+	if (task.state === 'idle' && task.hasTodaySuccess) return 'done';
+	return 'other';
+}
+
+const emptyCounts = (): DashboardCounts => ({ total: 0, done: 0, running: 0, attention: 0, failed: 0, other: 0 });
+
+const CHECK_ORDER: Record<'failed' | 'running' | 'attention', number> = { failed: 0, running: 1, attention: 2 };
+
+export function summarizeCollectionDashboard(tasks: DashboardTaskInput[]): CollectionDashboard {
+	const scheduled = emptyCounts();
+	const byRuntime: Record<DashboardRuntime, DashboardCounts> = { nas: emptyCounts(), collector_pc: emptyCounts(), manual: emptyCounts(), other: emptyCounts() };
+	const attentionBreakdown = { pending: 0, warning: 0, workerWait: 0 };
+	const checkList: CollectionDashboard['checkList'] = [];
+	for (const task of tasks) {
+		const bucket = dashboardBucket(task);
+		const row = byRuntime[task.runtime];
+		row.total += 1;
+		row[bucket] += 1;
+		if (task.runtime === 'manual') continue;
+		scheduled.total += 1;
+		scheduled[bucket] += 1;
+		if (bucket === 'attention') {
+			if (task.reason === '추가 수집 필요') attentionBreakdown.pending += 1;
+			else if (task.reason === 'Worker 중지로 대기 중') attentionBreakdown.workerWait += 1;
+			else attentionBreakdown.warning += 1;
+		}
+		if (bucket === 'running' || bucket === 'attention' || bucket === 'failed') {
+			checkList.push({ taskId: task.taskId, label: task.label, bucket, reason: task.reason });
+		}
+	}
+	checkList.sort((a, b) => CHECK_ORDER[a.bucket] - CHECK_ORDER[b.bucket]);
+	return { scheduled, byRuntime, attentionBreakdown, checkList };
 }

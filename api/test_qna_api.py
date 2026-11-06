@@ -690,6 +690,145 @@ class QnaApiTest(unittest.TestCase):
             self.assertEqual(submit_log.request_method, "PUT")
             self.assertEqual(submit_log.request_path, "/v1/contents/qnas/501")
 
+    def _assert_submit_blocked_by_stop_guidance(self, *, qna_key: str, qna_kind: str, draft_id: str, draft_text: str) -> None:
+        self._insert_qna(
+            qna_key=qna_key,
+            qna_kind=qna_kind,
+            external_inquiry_id=qna_key.split(":", 1)[1],
+            inquiry_text="사용하다가 따가우면 어떻게 하나요?",
+            category="상품",
+        )
+        self._insert_draft(draft_id=draft_id, qna_key=qna_key, status="approved", draft_text=draft_text)
+
+        with patch("qna_api._commerce_call_json", return_value=(200, {"answerContentId": 1}, None)) as commerce:
+            resp = self.client.post("/qna/drafts/submit", json={"draft_id": draft_id})
+
+        self.assertEqual(resp.status_code, 409, msg=resp.text)
+        self.assertIn("safety_stop_condition_narrowed", resp.text)
+        self.assertIn("즉시 사용을 중단", resp.text)
+        commerce.assert_not_called()
+        with SessionLocal() as db:
+            qna_row = db.query(CommerceQnaRaw).filter(CommerceQnaRaw.qna_key == qna_key).one()
+            draft_row = db.query(CommerceQnaDraft).filter(CommerceQnaDraft.draft_id == draft_id).one()
+            self.assertFalse(bool(qna_row.answered))
+            self.assertIsNone(qna_row.answer_text)
+            self.assertIsNone(qna_row.answer_registered_at)
+            self.assertEqual(draft_row.status, "approved")
+            self.assertEqual(draft_row.draft_text, draft_text)
+            self.assertEqual(db.query(CommerceQnaSubmitLog).filter(CommerceQnaSubmitLog.draft_id == draft_id).count(), 0)
+
+    def test_submit_qna_blocks_narrowed_stop_condition_before_commerce_call(self) -> None:
+        self._assert_submit_blocked_by_stop_guidance(
+            qna_key="customer:stop-narrowed",
+            qna_kind="customer",
+            draft_id="draft-stop-narrowed",
+            draft_text="안녕하세요 고객님, 사용 후 따가움이 계속되면 사용을 중단해 주세요.",
+        )
+
+    def test_submit_qna_blocks_continue_despite_symptom_on_product_path(self) -> None:
+        self._assert_submit_blocked_by_stop_guidance(
+            qna_key="product:stop-continue",
+            qna_kind="product",
+            draft_id="draft-stop-continue",
+            draft_text="안녕하세요 고객님, 따가움이 있어도 사용을 중단하실 필요는 없습니다.",
+        )
+
+    def test_submit_qna_blocks_when_stop_is_conditioned_on_persistence_even_with_consult(self) -> None:
+        self._assert_submit_blocked_by_stop_guidance(
+            qna_key="customer:stop-and-consult-narrowed",
+            qna_kind="customer",
+            draft_id="draft-stop-and-consult-narrowed",
+            draft_text="증상이 계속되면 사용을 중단하시고 전문의와 상담해 주세요.",
+        )
+
+    def test_submit_qna_rechecks_even_when_prior_validation_passed(self) -> None:
+        with SessionLocal() as db:
+            db.add(
+                CommerceQnaDraftValidation(
+                    draft_id="draft-stop-prevalidated",
+                    qna_key="customer:stop-prevalidated",
+                    check_status="passed",
+                    final_issues_json="[]",
+                )
+            )
+            db.commit()
+        self._assert_submit_blocked_by_stop_guidance(
+            qna_key="customer:stop-prevalidated",
+            qna_kind="customer",
+            draft_id="draft-stop-prevalidated",
+            draft_text="붉어짐이 심해지면 사용을 중지하시기 바랍니다.",
+        )
+
+    def test_submit_qna_allows_normal_stop_and_consult_guidance(self) -> None:
+        cases = [
+            ("customer:stop-normal-1", "customer", "사용 중 이상이 느껴지시면 즉시 사용을 중단하시고, 증상이 계속되면 전문의와 상담해 주세요."),
+            ("product:stop-normal-2", "product", "피부에 이상이 있으면 즉시 사용을 중단하시고 피부과 전문의와 상담하시기 바랍니다."),
+            ("customer:stop-normal-3", "customer", "자극이 없는 경우 매일 사용하셔도 괜찮습니다."),
+            ("product:stop-normal-4", "product", "가렵지 않으시면 평소처럼 사용하셔도 됩니다."),
+        ]
+        for qna_key, kind, text in cases:
+            with self.subTest(qna_key=qna_key):
+                draft_id = "draft-" + qna_key.replace(":", "-")
+                self._insert_qna(
+                    qna_key=qna_key,
+                    qna_kind=kind,
+                    external_inquiry_id=qna_key.split(":", 1)[1],
+                    inquiry_text="사용 중 따가우면 어떻게 하나요?",
+                    category="상품",
+                )
+                self._insert_draft(draft_id=draft_id, qna_key=qna_key, status="approved", draft_text=text)
+                with patch("qna_api._commerce_call_json", return_value=(200, {"answerContentId": 7}, None)) as commerce:
+                    resp = self.client.post("/qna/drafts/submit", json={"draft_id": draft_id})
+                self.assertEqual(resp.status_code, 200, msg=resp.text)
+                sent_body = commerce.call_args.kwargs["body"]
+                self.assertIn(text, list(sent_body.values()))
+                with SessionLocal() as db:
+                    qna_row = db.query(CommerceQnaRaw).filter(CommerceQnaRaw.qna_key == qna_key).one()
+                    self.assertTrue(qna_row.answered)
+                    self.assertEqual(qna_row.answer_text, text)
+
+    def test_validate_qna_draft_reports_stop_guidance_issue_to_admin(self) -> None:
+        self._insert_qna(
+            qna_key="customer:validate-stop",
+            qna_kind="customer",
+            external_inquiry_id="validate-stop",
+            inquiry_text="사용하다 가려우면 어떻게 하나요?",
+            category="상품",
+        )
+        self._insert_draft(
+            draft_id="draft-validate-stop",
+            qna_key="customer:validate-stop",
+            status="generated",
+            draft_text="가려움이 일시적이지 않으면 사용을 멈춰 주세요.",
+        )
+        resp = self.client.post("/qna/drafts/validate", json={"draft_id": "draft-validate-stop"})
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+        result = resp.json()["validation_result"]
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(any("즉시 사용 중단" in issue and "일시적" in issue for issue in result["final_issues"]), msg=result)
+
+        approve = self.client.post("/qna/drafts/status", json={"draft_id": "draft-validate-stop", "status": "approved"})
+        self.assertEqual(approve.status_code, 409, msg=approve.text)
+
+    def test_validate_qna_draft_has_no_stop_issue_for_normal_guidance(self) -> None:
+        self._insert_qna(
+            qna_key="customer:validate-normal",
+            qna_kind="customer",
+            external_inquiry_id="validate-normal",
+            inquiry_text="사용하다 가려우면 어떻게 하나요?",
+            category="상품",
+        )
+        self._insert_draft(
+            draft_id="draft-validate-normal",
+            qna_key="customer:validate-normal",
+            status="generated",
+            draft_text="따가움이나 가려움이 생기면 바로 사용을 중지해 주세요. 증상이 지속되면 전문의와 상담해 주세요.",
+        )
+        resp = self.client.post("/qna/drafts/validate", json={"draft_id": "draft-validate-normal"})
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+        issues = resp.json()["validation_result"]["final_issues"]
+        self.assertFalse(any("즉시 사용 중단" in issue for issue in issues), msg=issues)
+
     def test_run_qna_analysis_builds_summary_and_trends(self) -> None:
         self._insert_qna(
             qna_key="customer:analysis-1",

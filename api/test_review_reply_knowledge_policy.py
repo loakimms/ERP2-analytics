@@ -23,6 +23,7 @@ from db import (
     ReviewReplyKnowledgeValidation,
     SessionLocal,
     init_db,
+    migrate_k1_policy_decision,
 )
 from review_reply_knowledge_unit_facts import load_official_source_registry
 
@@ -63,18 +64,56 @@ class PolicyArtifactTest(unittest.TestCase):
             self.assertFalse(policy.load_policy_artifact(bad)["available"])
             self.assertFalse(policy.load_policy_artifact(Path(tmp) / "missing.json")["available"])
 
+    def test_prepared_d12_matches_owner_decision_and_artifact(self) -> None:
+        prepared = policy.load_prepared_decisions()
+        self.assertTrue(prepared["available"], prepared["error"])
+        self.assertEqual(set(prepared["by_question"]), {"D12"})
+        d = prepared["by_question"]["D12"]
+        q = policy.policy_artifact()["questions"]["D12"]
+        self.assertEqual((d["question_sha256"], d["policy_artifact_sha256"]), (q["question_sha256"], policy.policy_artifact()["sha256"]))
+        self.assertEqual(d["request_id"], "owner-d12-20261025-human-supplement-v1")
+        self.assertEqual((d["decision"], d["products"], d["issue_ids"], d["condition_key"], d["evidence"]),
+                         ("HUMAN_SUPPLEMENT", ["HENNA"], ["I06"], "as_stated", []))
+        self.assertEqual(d["decision_text"], "레드 후 브라운은 당일에도 되고 다음날에도 된다. 레드 2시간, 브라운 2시간은 각 단계 사용 시간.")
+        self.assertEqual(d["decision_text"], d["owner_decision"]["scope"])
+        for phrase in ("2026-10-25", "다른 간격의 승인 아님", "과거 D12 표시 문장 전체의 승인 아님", "사람 답글로 확정하지 않음"):
+            self.assertIn(phrase, d["note"])
+        self.assertEqual(len(d["exception_knowledge_ids"]), 29)
+        self.assertLessEqual(set(d["exception_knowledge_ids"]), {m["knowledge_id"] for m in q["linked_replies"]})
+        self.assertEqual(d["expected_applications"], {"APPLIES": 33, "EXCEPTION": 29, "OUT_OF_SCOPE_PRODUCT": 1})
+        self.assertEqual(policy.prepared_payload(d)["supersedes_record_id"], policy.ROOT)
+        self.assertNotIn("reviewer", json.dumps(d, ensure_ascii=False))
+
+    def test_tampered_prepared_decisions_fail_closed(self) -> None:
+        raw = json.loads(policy._PREPARED_PATH.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for mutate in (lambda r: r["decisions"][0]["exception_knowledge_ids"].pop(),
+                           lambda r: r["decisions"][0].update(products=["HENNA", "HAIR_PACK"])):
+                bad = copy.deepcopy(raw)
+                mutate(bad)
+                path = Path(tmp) / "x.json"
+                path.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+                self.assertFalse(policy.load_prepared_decisions(path)["available"])
+            self.assertFalse(policy.load_prepared_decisions(Path(tmp) / "missing.json")["available"])
+
 
 class PolicyApiTest(unittest.TestCase):
-    _WRITE_ENV = {"REVIEW_KNOWLEDGE_VALIDATION_WRITE_ENABLED": "1", "AUTH_TEST_MODE": "1"}
+    _WRITE_ENV = {"REVIEW_KNOWLEDGE_POLICY_WRITE_ENABLED": "1", "AUTH_TEST_MODE": "1"}
     URL = "/reviews/reply-knowledge/policy-decisions"
 
     def setUp(self) -> None:
         init_db()
+        migrate_k1_policy_decision()
         self.client = TestClient(main.app)
         with SessionLocal() as db:
             for model in (ReviewReplyKnowledgePolicyDecision, *UNCHANGED_MODELS, NaverReviewReplyRaw, NaverReviewRaw):
                 db.query(model).delete(synchronize_session=False)
+            quotes = {}
+            for q in policy.policy_artifact()["questions"].values():
+                for m in q["linked_replies"]:
+                    quotes.setdefault(m["knowledge_id"], []).extend(x for x in m["quotes"] if x not in quotes.get(m["knowledge_id"], []))
             for rid, (review_text, reply_text) in REPLIES.items():
+                reply_text = " ".join([reply_text, *quotes.get(f"rrk:naver_review:{rid}", [])])
                 db.add(NaverReviewRaw(
                     review_key=f"naver_review:{rid}", product_url=f"https://smartstore.naver.com/t/products/{rid}", product_title="수자타 헤나",
                     review_id_original=rid, review_written_at=date(2026, 9, 1), rating=5.0, review_text=review_text, text_hash=rid,
@@ -148,12 +187,26 @@ class PolicyApiTest(unittest.TestCase):
 
     def test_write_requires_switch_and_admin(self) -> None:
         body = self._body()
-        self.assertEqual(self._code(self._post(body)), "knowledge_validation_write_not_enabled")
+        self.assertEqual(self._code(self._post(body)), "knowledge_policy_write_not_enabled")
+        self.assertFalse(self._cards()["policy_write_enabled"])
+        with patch.dict(os.environ, {"REVIEW_KNOWLEDGE_VALIDATION_WRITE_ENABLED": "1", "AUTH_TEST_MODE": "1"}):
+            self.assertEqual(self._code(self._post(body)), "knowledge_policy_write_not_enabled")
         with patch.dict(os.environ, self._WRITE_ENV):
+            self.assertTrue(self._cards()["policy_write_enabled"])
             self.assertEqual(self._post(body, token=None).status_code, 401)
             self.assertEqual(self._post(body, token="test-marketing").status_code, 403)
         with SessionLocal() as db:
             self.assertEqual(db.query(ReviewReplyKnowledgePolicyDecision).count(), 0)
+
+    def test_policy_switch_does_not_open_other_knowledge_writes(self) -> None:
+        before = self._unchanged_counts()
+        with patch.dict(os.environ, self._WRITE_ENV):
+            perm = self.client.get("/reviews/reply-knowledge/permission", headers=ADMIN).json()
+            self.assertEqual((perm["policy_write_enabled"], perm["validation_write_enabled"]), (True, False))
+            for path in ("source-applicability", "unit-fact-validations", "claim-fact-validations", "validations"):
+                resp = self.client.post(f"/reviews/reply-knowledge/{path}", json={"request_id": f"x-{path}"}, headers=ADMIN)
+                self.assertEqual((resp.status_code, self._code(resp)), (409, "knowledge_validation_write_not_enabled"), path)
+        self.assertEqual(self._unchanged_counts(), before)
 
     def test_save_append_only_history_duplicate_and_stale(self) -> None:
         before = self._unchanged_counts()
@@ -257,7 +310,9 @@ class PolicyApiTest(unittest.TestCase):
         self.assertEqual(reuse(product_group="SHAMPOO")["application"], policy.OUT_OF_SCOPE_PRODUCT)
         self.assertEqual(reuse(issue_id="I11")["application"], policy.OUT_OF_SCOPE_CLAIM)
         self.assertEqual(reuse(condition_key="gray_hair")["application"], policy.OUT_OF_SCOPE_CONDITION)
-        self.assertEqual(reuse(knowledge_id=D02_KID)["application"], policy.EXCEPTION)
+        d02_sha = records[-1]["linked_refs"]["linked_reply_sha256"][D02_KID]
+        self.assertEqual(reuse(knowledge_id=D02_KID, reply_sha256=d02_sha)["application"], policy.EXCEPTION)
+        self.assertEqual(reuse(knowledge_id=D02_KID)["application"], policy.REEVALUATION)
         self.assertEqual(reuse(issue_id="I03")["application"], policy.NO_DECISION)
         self.assertIsNone(reuse(product_group="SHAMPOO")["decision"])
 
@@ -292,6 +347,143 @@ class PolicyApiTest(unittest.TestCase):
         with patch.object(review_reply_knowledge_api, "load_fact_registry", lambda db, **kw: changed):
             card = next(c for c in self._cards()["cards"] if c["question_id"] == "D01")
         self.assertEqual(card["state"], policy.STATE_REEVALUATE)
+
+    def test_unresolved_scope_questions_are_blocked_server_side(self) -> None:
+        cards = {c["question_id"]: c for c in self._cards()["cards"]}
+        self.assertEqual({q for q, c in cards.items() if c["registration_hold"]}, {"D06", "D07"})
+        self.assertEqual(self._detail("D06")["registration_hold"]["code"], "POLICY_SCOPE_UNRESOLVED")
+        with patch.dict(os.environ, self._WRITE_ENV):
+            for qid in ("D06", "D07"):
+                for decision in policy.DECISIONS:
+                    body = self._body(qid, decision=decision, evidence=[cards[qid]["guide_refs"][0]],
+                                      decision_text="격리 검증용 결정 문장입니다.")
+                    resp = self._post(body)
+                    self.assertEqual((resp.status_code, self._code(resp)), (409, "POLICY_SCOPE_UNRESOLVED"), (qid, decision))
+            ok = self._post(self._body("D12", decision="HUMAN_SUPPLEMENT", evidence=[],
+                                       decision_text="레드 후 브라운은 당일에도 되고 다음날에도 됩니다."))
+            self.assertEqual(ok.status_code, 200, ok.text)
+        with SessionLocal() as db:
+            self.assertEqual([r.question_id for r in db.query(ReviewReplyKnowledgePolicyDecision).all()], ["D12"])
+
+    def _prepared_for_test_corpus(self, **over) -> dict:
+        """Shipped prepared decisions with the reply fingerprints of this test corpus, so the preview can run."""
+        q = policy.policy_artifact()["questions"]["D12"]
+        review_reply_knowledge_api._CACHE.update({"key": None, "corpus": None})
+        with SessionLocal() as db:
+            items = {x["knowledge_id"]: x for x in review_reply_knowledge_api.load_corpus(db)["items"]}
+        shipped = policy.load_prepared_decisions()
+        d12 = copy.deepcopy(shipped["by_question"]["D12"])
+        d12["linked_reply_sha256_map_sha256"] = policy._sha(policy.linked_reply_fingerprints(q, items))
+        d12.update(over)
+        return {**shipped, "by_question": {"D12": d12}}
+
+    def test_prepared_decision_loads_without_storing(self) -> None:
+        url = "/reviews/reply-knowledge/policy-questions/D12/prepared-decision"
+        with patch.dict(os.environ, {"AUTH_TEST_MODE": "1"}):
+            self.assertEqual(self.client.get(url).status_code, 401)
+            self.assertEqual(self.client.get(url, headers={"Authorization": "Bearer test-marketing"}).status_code, 403)
+            shipped = self.client.get(url, headers=ADMIN)
+            self.assertEqual((shipped.status_code, self._code(shipped)), (409, "POLICY_PREPARED_REPLIES_CHANGED"))
+            self.assertEqual(self.client.get(url.replace("D12", "D06"), headers=ADMIN).status_code, 404)
+            with patch.object(policy, "_PREPARED", self._prepared_for_test_corpus()):
+                resp = self.client.get(url, headers=ADMIN)
+                self.assertEqual(resp.status_code, 200, resp.text)
+                view = resp.json()
+        self.assertEqual((view["registered"], view["stored"], view["policy_write_enabled"]), (False, False, False))
+        self.assertEqual(view["preview"]["applications"], {"APPLIES": 33, "EXCEPTION": 29, "OUT_OF_SCOPE_PRODUCT": 1})
+        body = view["payload"]
+        self.assertEqual((body["request_id"], body["supersedes_record_id"], body["products"], len(body["exception_knowledge_ids"])),
+                         ("owner-d12-20261025-human-supplement-v1", policy.ROOT, ["HENNA"], 29))
+        self.assertTrue(body["note"])
+        with SessionLocal() as db:
+            self.assertEqual(db.query(ReviewReplyKnowledgePolicyDecision).count(), 0)
+
+        with patch.dict(os.environ, self._WRITE_ENV), patch.object(policy, "_PREPARED", self._prepared_for_test_corpus()):
+            saved = self._post(body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            rec = saved.json()["policy_decision"]
+            self.assertEqual((rec["request_id"], rec["decision_text"], rec["note"]), (body["request_id"], body["decision_text"], body["note"]))
+            self.assertEqual(rec["exception_knowledge_ids"], body["exception_knowledge_ids"])
+            self.assertEqual(len(rec["linked_refs"]["linked_reply_sha256"]), 63)
+            self.assertTrue(self._post(body).json()["duplicate"])
+            again = self.client.get(url, headers=ADMIN).json()
+            self.assertEqual((again["registered"], again["policy_decision"]["decision_id"], again["payload"]),
+                             (True, rec["decision_id"], None))
+        with SessionLocal() as db:
+            self.assertEqual(db.query(ReviewReplyKnowledgePolicyDecision).count(), 1)
+
+    def test_prepared_decision_stale_or_held_is_refused(self) -> None:
+        url = "/reviews/reply-knowledge/policy-questions/{}/prepared-decision"
+        with patch.dict(os.environ, {"AUTH_TEST_MODE": "1"}):
+            cases = [
+                ("D12", {"question_sha256": "0" * 64}, "POLICY_PREPARED_QUESTION_CHANGED"),
+                ("D12", {"expected_applications": {"APPLIES": 63}}, "POLICY_PREPARED_PREVIEW_MISMATCH"),
+            ]
+            for qid, over, code in cases:
+                with patch.object(policy, "_PREPARED", self._prepared_for_test_corpus(**over)):
+                    resp = self.client.get(url.format(qid), headers=ADMIN)
+                self.assertEqual((resp.status_code, self._code(resp)), (409, code), code)
+            held = self._prepared_for_test_corpus()
+            q06 = policy.policy_artifact()["questions"]["D06"]
+            d06 = {**held["by_question"]["D12"], "question_id": "D06", "question_sha256": q06["question_sha256"],
+                   "issue_ids": q06["issue_ids"], "exception_knowledge_ids": [],
+                   "linked_reply_sha256_map_sha256": policy._sha(policy.linked_reply_fingerprints(q06, {}))}
+            with patch.object(policy, "_PREPARED", {**held, "by_question": {"D06": d06}}), \
+                    patch.object(review_reply_knowledge_api, "load_corpus", lambda db: {"items": [], "fact_registry": {}}):
+                resp = self.client.get(url.format("D06"), headers=ADMIN)
+            self.assertEqual((resp.status_code, self._code(resp)), (409, "POLICY_SCOPE_UNRESOLVED"))
+        with SessionLocal() as db:
+            self.assertEqual(db.query(ReviewReplyKnowledgePolicyDecision).count(), 0)
+
+    def test_reply_change_sends_member_back_to_reevaluation(self) -> None:
+        with patch.dict(os.environ, self._WRITE_ENV):
+            resp = self._post(self._body("D02", decision="EXCLUDE_EXPRESSION", issue_ids=["I05"], evidence=[],
+                                         exception_knowledge_ids=[D02_KID],
+                                         decision_text="인증 근거가 없으므로 유기농 단정 표현은 쓰지 않습니다."))
+            self.assertEqual(resp.status_code, 200, resp.text)
+        seen = resp.json()["policy_decision"]["linked_refs"]["linked_reply_sha256"]
+        self.assertTrue(seen[D01_KID] and seen[D02_KID])
+        self.assertEqual(sum(1 for v in seen.values() if v is None), len(seen) - 2)
+
+        def apps() -> dict:
+            review_reply_knowledge_api._CACHE.update({"key": None, "corpus": None})
+            return {m["knowledge_id"]: m["application"].get("I05") for m in self._detail("D02")["members"]}
+
+        before = apps()
+        self.assertEqual((before[D01_KID], before[D02_KID]), (policy.APPLIES, policy.EXCEPTION))
+        with SessionLocal() as db:
+            row = db.query(NaverReviewReplyRaw).filter(NaverReviewReplyRaw.review_key == "naver_review:4875316192").one()
+            row.reply_text = row.reply_text + " 추가 안내 문장"
+            db.commit()
+        after = apps()
+        self.assertEqual(after[D02_KID], policy.REEVALUATION)
+        self.assertEqual(after[D01_KID], policy.APPLIES)
+        with SessionLocal() as db:
+            row = db.query(NaverReviewReplyRaw).filter(NaverReviewReplyRaw.review_key == "naver_review:4877886386").one()
+            row.reply_text = "안녕하세요 고객님~ 감사합니다."
+            db.commit()
+        review_reply_knowledge_api._CACHE.update({"key": None, "corpus": None})
+        member = next(m for m in self._detail("D02")["members"] if m["knowledge_id"] == D01_KID)
+        self.assertEqual((member["quotes_present"], member["application"]["I05"]), (False, policy.REEVALUATION))
+
+    def test_gate_digest_binds_scope_and_exceptions(self) -> None:
+        import review_reply_generation_v3 as V
+
+        with patch.dict(os.environ, self._WRITE_ENV):
+            self.assertEqual(self._post(self._body("D02", decision="EXCLUDE_EXPRESSION", issue_ids=["I05"], evidence=[],
+                                                   exception_knowledge_ids=[D02_KID],
+                                                   decision_text="유기농 단정 표현은 쓰지 않습니다.")).status_code, 200)
+        self.assertEqual(V.knowledge_records_digest([], V.KNOWLEDGE_GATE_POLICY_FIELDS)["sha256"],
+                         "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945")
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyKnowledgePolicyDecision).one()
+            base = V.knowledge_records_digest([row], V.KNOWLEDGE_GATE_POLICY_FIELDS)["sha256"]
+            for field, value in (("exceptions_json", "[]"), ("issue_ids_json", '["I05", "I11"]'), ("linked_refs_json", "{}")):
+                original = getattr(row, field)
+                setattr(row, field, value)
+                self.assertNotEqual(V.knowledge_records_digest([row], V.KNOWLEDGE_GATE_POLICY_FIELDS)["sha256"], base, field)
+                setattr(row, field, original)
+            db.rollback()
 
     def test_chain_unique_index_blocks_concurrent_first_records(self) -> None:
         def row(request_id: str) -> ReviewReplyKnowledgePolicyDecision:

@@ -1675,7 +1675,12 @@ class ReviewReplyKnowledgeClaimFactValidation(Base):
     )
 
 
-class ReviewReplyKnowledgePolicyDecision(Base):
+# Tables on this base are never created by init_db()/API startup; only an approved, explicit migration creates them.
+MigrationGatedBase = declarative_base()
+K1_POLICY_DECISION_MIGRATION_ID = "k1_policy_decision_v1"
+
+
+class ReviewReplyKnowledgePolicyDecision(MigrationGatedBase):
     """Append-only admin policy decision for one guide-first question (D01~D13 and later questions).
 
     Never verifies replies or changes authorship. supersedes_record_id is the question's latest decision id seen by the
@@ -2069,6 +2074,50 @@ class NaverSmartstorePurchaseKeywordDaily(Base):
         Index("ix_ss_purchase_kw_date_product", "date", "product_id"),
         Index("ix_ss_purchase_kw_date_keyword", "date", "keyword"),
         Index("ix_ss_purchase_kw_channel", "channel_group", "channel_name"),
+    )
+
+
+class NaverSmartstoreVisitPathDaily(Base):
+    """
+    스마트스토어 판매자센터 방문 리포트(분석기준=경로) 일별 행.
+
+    커머스 API에는 이 리포트가 없다. 구매 키워드/리뷰와 같이
+    CDP가 받은 엑셀을 날짜 단위로 갈아 끼운다.
+    기간 합계 행(날짜가 2025-06-30~2025-07-29 형태)은 저장하지 않는다.
+
+    엑셀에는 날짜마다 `전체/전체/전체` 행(DAILY_TOTAL)과 경로 행(PATH_DETAIL)이 같이 있다.
+    두 유형을 함께 합산하면 정확히 2배가 되므로 집계는 반드시 row_type으로 나눠야 한다.
+    """
+
+    __tablename__ = "naver_smartstore_visit_path_daily"
+
+    date = Column(Date, primary_key=True)
+    row_type = Column(String, primary_key=True, default="PATH_DETAIL")
+    path_level1 = Column(String, primary_key=True, default="")
+    path_level2 = Column(String, primary_key=True, default="")
+    path_level3 = Column(String, primary_key=True, default="")
+    query_basis = Column(String, primary_key=True, default="count")
+    analysis_basis = Column(String, primary_key=True, default="path")
+
+    visit_count = Column(Numeric(20, 6), nullable=False, default=0)
+    payment_count = Column(Numeric(20, 6), nullable=False, default=0)
+    conversion_rate = Column(Numeric(12, 4), nullable=True)
+    sales_amount = Column(Numeric(20, 6), nullable=False, default=0)
+    payment_unit_price = Column(Numeric(20, 6), nullable=True)
+
+    source = Column(String, nullable=False, default="visit_upload")
+    source_file = Column(String, nullable=True)
+    source_file_sha256 = Column(String, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
+
+    __table_args__ = (
+        Index("ix_ss_visit_path_date", "date"),
+        Index("ix_ss_visit_path_date_type", "date", "row_type"),
+        Index("ix_ss_visit_path_date_level1", "date", "path_level1"),
     )
 
 
@@ -4262,6 +4311,18 @@ class AnalysisActionReview(Base):
     )
 
 
+def migrate_k1_policy_decision(bind=None) -> dict:
+    """K1 migration: creates review_reply_knowledge_policy_decision and its indexes if absent. Never alters or drops.
+    Not called by init_db(); run only through k1_policy_decision_migration.py with explicit approval."""
+    from sqlalchemy import inspect as _inspect
+
+    target = bind if bind is not None else engine
+    table = ReviewReplyKnowledgePolicyDecision.__table__
+    existed = _inspect(target).has_table(table.name)
+    MigrationGatedBase.metadata.create_all(bind=target, tables=[table], checkfirst=True)
+    return {"migration": K1_POLICY_DECISION_MIGRATION_ID, "table": table.name, "created": not existed}
+
+
 def init_db() -> None:
     """
     Analytics DB 의 기본 테이블을 생성한다.
@@ -5197,6 +5258,74 @@ def replace_purchase_keyword_daily_from_df(
         session.commit()
 
     return len(records)
+
+
+def replace_store_visit_path_daily_rows(
+    rows: list[dict],
+    *,
+    source: str = "visit_upload",
+    query_basis: str = "count",
+    analysis_basis: str = "path",
+    source_file: str | None = None,
+    source_file_sha256: str | None = None,
+) -> dict[str, int]:
+    """
+    검증을 마친 방문 리포트 행을 날짜 단위로 갈아 끼운다.
+
+    삭제와 삽입은 한 트랜잭션이다. 삽입이 실패하면 rollback되어 기존 행이 그대로 남는다.
+    파일에 없는 날짜와 다른 query_basis/analysis_basis는 건드리지 않는다.
+    반환값은 날짜별 PATH_DETAIL 행 수다.
+    """
+    grouped: dict[date, list[dict]] = {}
+    for row in rows or []:
+        d = row.get("date")
+        if not isinstance(d, date):
+            continue
+        grouped.setdefault(d, []).append(row)
+    if not grouped:
+        return {}
+
+    records: list[dict] = []
+    detail_by_date: dict[str, int] = {}
+    for d, items in grouped.items():
+        detail_by_date[d.isoformat()] = 0
+        for row in items:
+            row_type = str(row.get("row_type") or "PATH_DETAIL")
+            if row_type == "PATH_DETAIL":
+                detail_by_date[d.isoformat()] += 1
+            records.append(
+                {
+                    "date": d,
+                    "row_type": row_type,
+                    "path_level1": str(row.get("path_level1") or ""),
+                    "path_level2": str(row.get("path_level2") or ""),
+                    "path_level3": str(row.get("path_level3") or ""),
+                    "query_basis": query_basis,
+                    "analysis_basis": analysis_basis,
+                    "visit_count": float(row.get("visit_count") or 0),
+                    "payment_count": float(row.get("payment_count") or 0),
+                    "conversion_rate": row.get("conversion_rate"),
+                    "sales_amount": float(row.get("sales_amount") or 0),
+                    "payment_unit_price": row.get("payment_unit_price"),
+                    "source": source,
+                    "source_file": source_file,
+                    "source_file_sha256": source_file_sha256,
+                }
+            )
+
+    with SessionLocal() as session:
+        try:
+            session.query(NaverSmartstoreVisitPathDaily).filter(
+                NaverSmartstoreVisitPathDaily.date.in_(list(grouped.keys())),
+                NaverSmartstoreVisitPathDaily.query_basis == query_basis,
+                NaverSmartstoreVisitPathDaily.analysis_basis == analysis_basis,
+            ).delete(synchronize_session=False)
+            session.bulk_insert_mappings(NaverSmartstoreVisitPathDaily, records)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+    return detail_by_date
 
 
 def upsert_keyword_daily_from_df(

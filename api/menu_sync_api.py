@@ -4,6 +4,7 @@ import io
 import json
 import zipfile
 from datetime import datetime
+from typing import Callable
 
 from fastapi import Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -53,7 +54,7 @@ def _read_zip_entries(raw: bytes) -> dict[str, bytes]:
         raise ValueError(f"invalid_zip:{exc}") from exc
 
 
-def register_menu_sync_routes(app, *, get_db_dep) -> None:
+def register_menu_sync_routes(app, *, get_db_dep, after_import: Callable[[list], list[str]] | None = None) -> None:
     @app.get("/menu-sync/menus", response_model=MenuSyncMenusResponse)
     def menu_sync_menus(request: Request):
         require_role_level(request, minimum="ops_admin")
@@ -117,13 +118,47 @@ def register_menu_sync_routes(app, *, get_db_dep) -> None:
             entries = _read_zip_entries(raw)
             manifest, validated_entries = parse_and_validate_bundle(entries)
             imported_tables = import_menu_sync_bundle(db, manifest, validated_entries)
+            written_tables = [
+                table for table in imported_tables if not table.blocked_reason and not table.skipped_reason
+            ]
             collection_reconciled = reconcile_collection_jobs_after_menu_sync_import(
                 db,
                 manifest=manifest,
-                imported_tables=imported_tables,
+                imported_tables=written_tables,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        protected_skipped = [
+            {"table_name": table.table_name, "source_row_count": table.source_row_count, "reason": table.blocked_reason}
+            for table in imported_tables
+            if table.blocked_reason
+        ]
+        skipped_datasets = [
+            {"table_name": table.table_name, "file_name": table.file_name, "reason": table.skipped_reason}
+            for table in imported_tables
+            if table.skipped_reason
+        ]
+        sync_status = "SUCCESS_WITH_SKIPPED_DATASET" if skipped_datasets else "SUCCESS"
+        source_info = {
+            "source_image_tag": manifest.source_image_tag,
+            "source_api_version": manifest.source_api_version,
+            "schema_version": manifest.schema_version,
+        }
+        if skipped_datasets:
+            print(
+                "[menu-sync] import "
+                + sync_status
+                + " skipped="
+                + ",".join(f"{item['table_name']}:{item['reason']}" for item in skipped_datasets)
+                + f" source_image_tag={manifest.source_image_tag or '-'}"
+                + f" source_api_version={manifest.source_api_version or '-'}"
+            )
+        derived_tasks: list[str] = []
+        if after_import is not None:
+            try:
+                derived_tasks = list(after_import(written_tables) or [])
+            except Exception as exc:
+                print(f"[menu-sync] after_import hook failed: {exc}")
         return MenuSyncImportResponse(
             ok=True,
             menus=manifest.menus,
@@ -133,7 +168,16 @@ def register_menu_sync_routes(app, *, get_db_dep) -> None:
                     "generated_at": manifest.generated_at.isoformat(),
                     "menus": manifest.menus,
                     "collection_reconciled": collection_reconciled,
+                    "derived_tasks_started": derived_tasks,
+                    "protected_skipped": protected_skipped,
+                    "sync_status": sync_status,
+                    "skipped_datasets": skipped_datasets,
+                    "source": source_info,
                 },
                 ensure_ascii=False,
             ),
+            sync_status=sync_status,
+            skipped_datasets=[item["table_name"] for item in skipped_datasets],
+            source_image_tag=manifest.source_image_tag,
+            source_api_version=manifest.source_api_version,
         )

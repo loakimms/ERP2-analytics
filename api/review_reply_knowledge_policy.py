@@ -38,6 +38,23 @@ OUT_OF_SCOPE_CONDITION = "OUT_OF_SCOPE_CONDITION"
 
 _TEXT_MIN = 5
 
+# Questions whose approved and unapproved parts share every linked statement, so no decision value can record the
+# owner's scope without widening it. Registration stays closed until the scope can be expressed.
+REGISTRATION_HOLDS: dict[str, dict] = {
+    "D06": {
+        "code": "POLICY_SCOPE_UNRESOLVED",
+        "approved": "기본 배합 비율 3:7, 5:5, 2:8 (책임자 결정 2026-10-25)",
+        "unresolved": "모든 연결 답글이 비율과 특정 결과 색상을 한 문장으로 묶고 있어, 비율만 따로 인정할 수 없습니다.",
+        "not_approved": "특정 배합이 특정 결과 색상을 보장한다는 주장",
+    },
+    "D07": {
+        "code": "POLICY_SCOPE_UNRESOLVED",
+        "approved": "브라운 단독 사용 비권장, 처음에는 색이 잘 나타나지 않을 수 있음 (책임자 결정 2026-10-25)",
+        "unresolved": "모든 연결 답글이 '미색·아주 연한 갈색' 결과 색상을 포함하고 있어, 비권장 안내만 따로 인정할 수 없습니다.",
+        "not_approved": "브라운 단독의 특정 결과 색상('미색·아주 연한 갈색')",
+    },
+}
+
 
 def _sha(obj) -> str:
     return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
@@ -66,6 +83,63 @@ def policy_artifact() -> dict:
     if _ARTIFACT is None:
         _ARTIFACT = load_policy_artifact()
     return _ARTIFACT
+
+
+# Owner decisions already made and verified outside the form. Loading one fills the form only; saving still goes through
+# POST /policy-decisions with the same guards.
+_PREPARED_PATH = Path(__file__).resolve().parent / "review_reply_knowledge_sources" / "prepared_policy_decisions_v1.json"
+PREPARED_PAYLOAD_FIELDS = ("request_id", "question_id", "question_sha256", "decision", "decision_text", "note", "products",
+                           "issue_ids", "condition_key", "evidence", "exception_knowledge_ids")
+
+
+def load_prepared_decisions(path: Path | None = None) -> dict:
+    """{available, version, sha256, by_question, error}. Never raises; tampering fails closed."""
+    try:
+        raw = json.loads(Path(path or _PREPARED_PATH).read_text(encoding="utf-8"))
+        if _sha({"decisions": raw["decisions"]}) != raw["content_sha256"]:
+            raise ValueError("content_sha256_mismatch")
+        by_question: dict[str, dict] = {}
+        for d in raw["decisions"]:
+            if d["question_id"] in by_question:
+                raise ValueError(f"duplicate_question:{d['question_id']}")
+            if _sha(sorted(d["exception_knowledge_ids"])) != d["exceptions_sha256"]:
+                raise ValueError(f"exceptions_sha256_mismatch:{d['question_id']}")
+            by_question[d["question_id"]] = d
+        return {"available": True, "version": raw["version"], "sha256": raw["content_sha256"], "by_question": by_question,
+                "error": None}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "version": None, "sha256": None, "by_question": {}, "error": f"{type(exc).__name__}: {exc}"}
+
+
+_PREPARED: dict | None = None
+
+
+def prepared_decisions() -> dict:
+    global _PREPARED
+    if _PREPARED is None:
+        _PREPARED = load_prepared_decisions()
+    return _PREPARED
+
+
+def linked_reply_fingerprints(question: dict, corpus_items: dict[str, dict]) -> dict[str, str | None]:
+    return {m["knowledge_id"]: (corpus_items.get(m["knowledge_id"]) or {}).get("reply_sha256") for m in question["linked_replies"]}
+
+
+def prepared_payload(prepared: dict) -> dict:
+    """Exact POST body for a first registration (supersedes ROOT)."""
+    body = json.loads(json.dumps({k: prepared[k] for k in PREPARED_PAYLOAD_FIELDS}, ensure_ascii=False))
+    return {**body, "supersedes_record_id": ROOT}
+
+
+def prepared_check(prepared: dict, question: dict, artifact: dict, corpus_items: dict[str, dict]) -> str | None:
+    """None while the prepared decision still matches the question and the reply fingerprints it was verified against."""
+    if prepared["question_sha256"] != question["question_sha256"] or prepared["policy_artifact_sha256"] != artifact["sha256"]:
+        return "POLICY_PREPARED_QUESTION_CHANGED"
+    if not set(prepared["exception_knowledge_ids"]) <= {m["knowledge_id"] for m in question["linked_replies"]}:
+        return "POLICY_EXCEPTION_NOT_LINKED"
+    if _sha(linked_reply_fingerprints(question, corpus_items)) != prepared["linked_reply_sha256_map_sha256"]:
+        return "POLICY_PREPARED_REPLIES_CHANGED"
+    return None
 
 
 def _missing_refs(question: dict, registry: dict) -> list[str]:
@@ -98,11 +172,14 @@ def decision_state(question: dict, latest: dict | None, registry: dict) -> dict:
 
 
 def resolve(question: dict, latest: dict | None, state: dict, *, product_group: str, issue_id: str, condition_key: str,
-            knowledge_id: str | None = None) -> str:
+            knowledge_id: str | None = None, reply_sha256: str | None = None) -> str:
     """Whether the question's decision applies to one statement. Never a verification."""
     if latest is None:
         return NO_DECISION
     if state["state"] != STATE_CURRENT:
+        return REEVALUATION
+    seen = (latest.get("linked_refs") or {}).get("linked_reply_sha256") or {}
+    if knowledge_id and knowledge_id in seen and seen[knowledge_id] != reply_sha256:
         return REEVALUATION
     if knowledge_id and knowledge_id in (latest.get("exception_knowledge_ids") or []):
         return EXCEPTION
@@ -116,7 +193,7 @@ def resolve(question: dict, latest: dict | None, state: dict, *, product_group: 
 
 
 def reuse_for(artifact: dict, records: list[dict], registry: dict, *, issue_id: str, product_group: str,
-              condition_key: str, knowledge_id: str | None = None) -> dict:
+              condition_key: str, knowledge_id: str | None = None, reply_sha256: str | None = None) -> dict:
     """Policy lookup for a (possibly new) reply statement. Returns the matching decision only when it applies."""
     latest = latest_by_question(records)
     for qid in artifact["order"]:
@@ -126,7 +203,7 @@ def reuse_for(artifact: dict, records: list[dict], registry: dict, *, issue_id: 
         rec = latest.get(qid)
         state = decision_state(q, rec, registry)
         result = resolve(q, rec, state, product_group=product_group, issue_id=issue_id, condition_key=condition_key,
-                         knowledge_id=knowledge_id)
+                         knowledge_id=knowledge_id, reply_sha256=reply_sha256)
         return {"question_id": qid, "application": result, "decision": rec["decision"] if result == APPLIES else None,
                 "decision_id": rec["decision_id"] if rec else None, "auto_verified": False}
     return {"question_id": None, "application": NO_DECISION, "decision": None, "decision_id": None, "auto_verified": False}
@@ -145,6 +222,7 @@ def _card(question: dict, latest: dict | None, state: dict, history_count: int) 
         "latest": latest,
         "latest_record_id": latest["decision_id"] if latest else ROOT,
         "history_count": history_count,
+        "registration_hold": REGISTRATION_HOLDS.get(question["question_id"]),
     }
 
 
@@ -183,7 +261,11 @@ def question_detail(question: dict, records: list[dict], registry: dict, corpus_
         item = corpus_items.get(m["knowledge_id"])
         pg = (item or {}).get("product_group") or m["product_group"]
         apps = {iid: resolve(question, latest, state, product_group=pg, issue_id=iid, condition_key=m["condition_key"],
-                             knowledge_id=m["knowledge_id"]) for iid in m["issue_ids"]}
+                             knowledge_id=m["knowledge_id"], reply_sha256=(item or {}).get("reply_sha256"))
+                for iid in m["issue_ids"]}
+        quotes_present = item is None or all(q in (item.get("reply_text") or "") for q in m["quotes"])
+        if latest is not None and not quotes_present:
+            apps = {iid: REEVALUATION for iid in apps}
         members.append({
             **m,
             "product_group": pg,
@@ -191,6 +273,7 @@ def question_detail(question: dict, records: list[dict], registry: dict, corpus_
             "review_text": (item or {}).get("review_text"),
             "reply_text": (item or {}).get("reply_text"),
             "reply_available": item is not None,
+            "quotes_present": quotes_present,
             "application": apps,
         })
     return {
@@ -216,6 +299,9 @@ def validate_policy_submission(question: dict, latest: dict | None, registry: di
     """Normalise a policy decision or raise UnitFactValidationError. Never stores anything."""
     if any(k in payload for k in IDENTITY_FIELDS):
         raise UnitFactValidationError("reviewer_fields_not_accepted")
+    hold = REGISTRATION_HOLDS.get(question["question_id"])
+    if hold:
+        raise UnitFactValidationError(hold["code"], 409)
     request_id = str(payload.get("request_id") or "").strip()
     if not request_id:
         raise UnitFactValidationError("POLICY_REQUEST_ID_REQUIRED")

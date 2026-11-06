@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
 	addGfaCreativeGeneratorEvent,
@@ -30,12 +30,6 @@ import {
 } from './adsApi';
 import { GfaCanvasEditor, LayerPropertyPanel, overlayFromValue, type OverlayItem, type OverlayKey, type OverlayLayout } from './GfaCanvasEditor';
 import { GfaCreativeImageReplacementPanel } from './GfaCreativeImageReplacementPanel';
-import {
-	exportSanitizedSemanticMaskBlob,
-	GFA_SEMANTIC_MASK_STROKE,
-	GFA_UI_ANNOTATION_STROKE_STYLE,
-	type MaskBrushEditorHandle,
-} from './gfaMaskAnnotationIsolation';
 
 const GOALS = [
 	{ key: 'click', label: '클릭유도형', hint: '스크롤을 멈추고 유입을 만드는 소재' },
@@ -242,6 +236,7 @@ export function GfaCreativeGeneratorView(props: { apiBaseUrl: string }): JSX.Ele
 	const [activeOverlayKey, setActiveOverlayKey] = useState<OverlayKey>('headline');
 	const [imageLockedByRun, setImageLockedByRun] = useState<Record<string, boolean>>({});
 	const [brokenImageRunIds, setBrokenImageRunIds] = useState<Record<string, boolean>>({});
+	const [regeneratingCopy, setRegeneratingCopy] = useState('');
 	const dateRangeInvalid = isInvalidDateRange(dateFrom, dateTo);
 
 	const imageBrokenKey = (runId: string, kind: 'base' | 'final'): string => `${kind}:${runId}`;
@@ -301,6 +296,7 @@ export function GfaCreativeGeneratorView(props: { apiBaseUrl: string }): JSX.Ele
 		void loadFonts();
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
+
 
 	const templates = sources?.templates || [];
 	const candidates = sources?.candidates || [];
@@ -508,6 +504,19 @@ export function GfaCreativeGeneratorView(props: { apiBaseUrl: string }): JSX.Ele
 		} finally {
 			setRegeneratingImage('');
 		}
+	};
+
+	const clearRunDrafts = (runId: string) => {
+		setCopyDrafts((prev) => {
+			const out = { ...prev };
+			delete out[runId];
+			return out;
+		});
+		setOverlayDrafts((prev) => {
+			const out = { ...prev };
+			delete out[runId];
+			return out;
+		});
 	};
 
 	const upsertRun = (next: GfaCreativeGeneratorRun) => {
@@ -2087,36 +2096,26 @@ function BannerHistoryModal(props: {
 	);
 }
 
-const MaskBrushEditor = forwardRef<MaskBrushEditorHandle, {
+function MaskBrushEditor(props: {
 	imageSrc: string;
+	canvasRef: React.MutableRefObject<HTMLCanvasElement | null>;
 	disabled?: boolean;
-	annotationVisible?: boolean;
 	onMaskChange: (hasMask: boolean) => void;
-}>(function MaskBrushEditor(props, ref): JSX.Element {
+}): JSX.Element {
 	const [brushSize, setBrushSize] = useState(46);
 	const [eraseMode, setEraseMode] = useState(false);
 	const drawingRef = useRef(false);
 	const lastPointRef = useRef<{ x: number; y: number } | null>(null);
 	const overlayRef = useRef<HTMLCanvasElement | null>(null);
-	const maskRef = useRef<HTMLCanvasElement | null>(null);
 	const canvasSize = 1024;
 
 	const clearMask = () => {
-		[overlayRef.current, maskRef.current].forEach((canvas) => {
+		[overlayRef.current, props.canvasRef.current].forEach((canvas) => {
 			const ctx = canvas?.getContext('2d');
 			if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
 		});
 		props.onMaskChange(false);
 	};
-
-	useImperativeHandle(ref, () => ({
-		exportSemanticMaskBlob: () => {
-			const canvas = maskRef.current;
-			if (!canvas) return Promise.reject(new Error('마스크 이미지를 만들 수 없습니다.'));
-			return exportSanitizedSemanticMaskBlob(canvas);
-		},
-		clearLayers: clearMask,
-	}), []);
 
 	useEffect(() => {
 		clearMask();
@@ -2134,15 +2133,15 @@ const MaskBrushEditor = forwardRef<MaskBrushEditorHandle, {
 	const drawTo = (e: React.PointerEvent<HTMLCanvasElement>) => {
 		if (!drawingRef.current || props.disabled) return;
 		const overlay = overlayRef.current;
-		const mask = maskRef.current;
+		const mask = props.canvasRef.current;
 		const overlayCtx = overlay?.getContext('2d');
 		const maskCtx = mask?.getContext('2d');
 		if (!overlay || !mask || !overlayCtx || !maskCtx) return;
 		const pt = pointFromEvent(e);
 		const last = lastPointRef.current || pt;
 		[
-			{ ctx: overlayCtx, strokeStyle: GFA_UI_ANNOTATION_STROKE_STYLE },
-			{ ctx: maskCtx, strokeStyle: GFA_SEMANTIC_MASK_STROKE },
+			{ ctx: overlayCtx, strokeStyle: 'rgba(34, 197, 94, 0.58)' },
+			{ ctx: maskCtx, strokeStyle: '#ffffff' },
 		].forEach(({ ctx, strokeStyle }) => {
 			ctx.save();
 			ctx.globalCompositeOperation = eraseMode ? 'destination-out' : 'source-over';
@@ -2190,17 +2189,9 @@ const MaskBrushEditor = forwardRef<MaskBrushEditorHandle, {
 					onPointerMove={drawTo}
 					onPointerUp={endDraw}
 					onPointerLeave={endDraw}
-					style={{
-						position: 'absolute',
-						inset: 0,
-						width: '100%',
-						height: '100%',
-						cursor: eraseMode ? 'cell' : 'crosshair',
-						touchAction: 'none',
-						visibility: props.annotationVisible === false ? 'hidden' : 'visible',
-					}}
+					style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', cursor: eraseMode ? 'cell' : 'crosshair', touchAction: 'none' }}
 				/>
-				<canvas ref={maskRef} width={canvasSize} height={canvasSize} style={{ display: 'none' }} />
+				<canvas ref={props.canvasRef} width={canvasSize} height={canvasSize} style={{ display: 'none' }} />
 			</div>
 			<div style={{ display: 'grid', gap: 8, gridTemplateColumns: '1fr auto auto', alignItems: 'center' }}>
 				<label style={{ display: 'grid', gap: 4, color: '#cbd5e1', fontSize: 12, fontWeight: 800 }}>
@@ -2213,11 +2204,11 @@ const MaskBrushEditor = forwardRef<MaskBrushEditorHandle, {
 				<button type="button" className="btn-ghost" onClick={clearMask}>마스크 초기화</button>
 			</div>
 			<div style={{ color: '#fef3c7', fontSize: 11, lineHeight: 1.45 }}>
-				초록 마킹은 화면에만 표시됩니다. 원본 이미지와 AI 입력에는 포함되지 않으며, 실제 전송은 흰색 semantic mask입니다.
+				수정 포인트를 초록색으로 칠하세요. 화면 표시와 실제 AI mask는 분리되어 전송됩니다.
 			</div>
 		</div>
 	);
-});
+}
 
 const MASK_EDIT_PRESETS = [
 	{ label: '오브젝트 삭제', prompt: '선택한 영역의 불필요한 오브젝트만 삭제하고 주변 배경과 빛, 그림자를 자연스럽게 이어줘.' },
@@ -2254,7 +2245,7 @@ function GfaProfessionalEditorModal(props: {
 	hasEditMask: boolean;
 	maskReferenceImages: File[];
 	maskEditPreview: ProfessionalEditorMaskPreview | null;
-	maskEditorRef: React.MutableRefObject<MaskBrushEditorHandle | null>;
+	maskCanvasRef: React.MutableRefObject<HTMLCanvasElement | null>;
 	maskTargetSrc: string;
 	maskPreviewSrc: string;
 	onClose: () => void;
@@ -2334,13 +2325,7 @@ function GfaProfessionalEditorModal(props: {
 									<option value="hair_native_transform" style={{ background: '#020617', color: '#fff' }}>Hair Native 변환 · Locked Asset Restore</option>
 								</select>
 							</label>
-							<MaskBrushEditor
-								ref={props.maskEditorRef}
-								imageSrc={props.maskTargetSrc}
-								disabled={props.maskEditing}
-								annotationVisible={!props.maskEditPreview}
-								onMaskChange={props.onMaskChange}
-							/>
+							<MaskBrushEditor imageSrc={props.maskTargetSrc} canvasRef={props.maskCanvasRef} disabled={props.maskEditing} onMaskChange={props.onMaskChange} />
 							<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
 								{(props.maskEditMode === 'hair_native_transform' ? HAIR_NATIVE_PRESETS : MASK_EDIT_PRESETS).map((preset) => (
 									<button
@@ -2450,7 +2435,7 @@ function BannerAnalysisGenerationPanel(props: {
 	const [hasEditMask, setHasEditMask] = useState(false);
 	const [maskReferenceImages, setMaskReferenceImages] = useState<File[]>([]);
 	const [maskEditPreview, setMaskEditPreview] = useState<{ runId: string; imageUrl: string; baseImageUrl?: string; prompt: string; editMode?: string } | null>(null);
-	const maskEditorRef = useRef<MaskBrushEditorHandle | null>(null);
+	const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
 	const run = generation?.runs?.find((x) => x.status === 'generated') || generation?.runs?.[0] || null;
 	const adPlacementOptions = [
 		{ value: 'naver_gfa:feed', label: '네이버 GFA · 피드영역', spec: '1:1 정사각 · 1200x1200 권장', disabled: false },
@@ -2516,7 +2501,12 @@ function BannerAnalysisGenerationPanel(props: {
 		});
 	};
 	const updateRun = (next: GfaCreativeGeneratorRun) => {
-		setGeneration((prev) => prev ? { ...prev, runs: prev.runs.map((x) => (x.id === next.id ? next : x)) } : prev);
+		setGeneration((prev) => {
+			if (!prev) return prev;
+			const updated = { ...prev, runs: prev.runs.map((x) => (x.id === next.id ? next : x)) };
+			props.onGenerationChange?.(updated);
+			return updated;
+		});
 	};
 	const saveRunCopy = async (item: GfaCreativeGeneratorRun): Promise<GfaCreativeGeneratorRun | null> => {
 		const draft = copyDraftFor(item);
@@ -2608,15 +2598,20 @@ function BannerAnalysisGenerationPanel(props: {
 			setMessage('마스크 영역을 어떻게 수정할지 입력하세요.');
 			return;
 		}
-		const editor = maskEditorRef.current;
-		if (!editor || !hasEditMask) {
+		const canvas = maskCanvasRef.current;
+		if (!canvas || !hasEditMask) {
 			setMessage('수정할 부위를 먼저 마스킹하세요.');
 			return;
 		}
 		setMaskEditingImage(item.id);
 		setMessage('');
 		try {
-			const maskBlob = await editor.exportSemanticMaskBlob();
+			const maskBlob = await new Promise<Blob>((resolve, reject) => {
+				canvas.toBlob((blob) => {
+					if (blob) resolve(blob);
+					else reject(new Error('마스크 이미지를 만들 수 없습니다.'));
+				}, 'image/png');
+			});
 			const result = await editGfaCreativeGeneratorRunImageMasked({
 				baseUrl: props.apiBaseUrl,
 				runId: item.id,
@@ -2627,7 +2622,8 @@ function BannerAnalysisGenerationPanel(props: {
 				note: '전문 편집기 마스크 영역 이미지 수정',
 			});
 			if (result.run) updateRun(result.run);
-			editor.clearLayers();
+			const ctx = canvas.getContext('2d');
+			ctx?.clearRect(0, 0, canvas.width, canvas.height);
 			setHasEditMask(false);
 			if (result.preview?.image_url) {
 				setMaskEditPreview({
@@ -2665,8 +2661,6 @@ function BannerAnalysisGenerationPanel(props: {
 				note: '전문 편집기 마스크 수정 결과 저장',
 			});
 			updateRun(next);
-			maskEditorRef.current?.clearLayers();
-			setHasEditMask(false);
 			setMaskEditPreview(null);
 			setMaskEditPrompt('');
 			setMaskReferenceImages([]);
@@ -2861,7 +2855,7 @@ function BannerAnalysisGenerationPanel(props: {
 					hasEditMask={hasEditMask}
 					maskReferenceImages={maskReferenceImages}
 					maskEditPreview={maskEditPreview}
-					maskEditorRef={maskEditorRef}
+					maskCanvasRef={maskCanvasRef}
 					maskTargetSrc={maskTargetSrc}
 					maskPreviewSrc={maskPreviewSrc}
 					onClose={() => setEditorOpen(false)}
@@ -2877,11 +2871,7 @@ function BannerAnalysisGenerationPanel(props: {
 					onMaskReferenceImages={setMaskReferenceImages}
 					onMaskPreview={() => void editMaskedImageFromEditor(run)}
 					onApplyPreview={() => void applyMaskedImagePreview(run)}
-					onCancelPreview={() => {
-						maskEditorRef.current?.clearLayers();
-						setHasEditMask(false);
-						setMaskEditPreview(null);
-					}}
+					onCancelPreview={() => setMaskEditPreview(null)}
 				/>
 			) : null}
 		</section>

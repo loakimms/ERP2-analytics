@@ -56,6 +56,27 @@ describe('authRetry', () => {
 		expect(client.post).toHaveBeenCalledTimes(1);
 	});
 
+	it('호출별 헤더를 보존하면서 Authorization을 추가한다', async () => {
+		const getIdToken = vi.fn().mockResolvedValue('token-1');
+		const client = {
+			get: vi.fn().mockResolvedValue({ data: { ok: true } }),
+			post: vi.fn().mockResolvedValue({ data: { ok: true } }),
+		};
+
+		await authRetryPost(client, getIdToken, '/secure', { ok: true }, { headers: { 'x-erp2-client-ip': '192.168.0.28' } });
+
+		expect(client.post).toHaveBeenCalledWith(
+			'/secure',
+			{ ok: true },
+			expect.objectContaining({
+				headers: {
+					'x-erp2-client-ip': '192.168.0.28',
+					Authorization: 'Bearer token-1',
+				},
+			}),
+		);
+	});
+
 	it('공용 request helper는 GET/POST를 모두 처리한다', async () => {
 		const getIdToken = vi.fn().mockResolvedValue('token-1');
 		const client = {

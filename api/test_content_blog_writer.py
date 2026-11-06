@@ -18,16 +18,6 @@ from content_blog_writer import (
     to_legacy_blog_preview,
     write_blog_professional_draft,
 )
-from content_blog_writer_contract import (
-    CODE_BRAND_FACT_FABRICATION,
-    CODE_CATEGORY_TO_PRODUCT_CLAIM_LEAP,
-    CODE_DEFENSIVE_META_LANGUAGE_LEAKAGE,
-    CODE_INVALID_REFERENCE,
-    CODE_PRODUCT_VALUE_NOT_COMMUNICATED,
-    CODE_QUALIFIED_KNOWLEDGE_USED_WITHOUT_QUALIFIER,
-    CODE_REVIEW_PATTERN_OVERCLAIM,
-    CODE_UNSUPPORTED_SUPERIORITY,
-)
 from test_content_blog_context import BlogGenerationContextTest
 
 
@@ -79,10 +69,8 @@ class BlogProfessionalWriterTest(unittest.TestCase):
         self.assertTrue(all(section["paragraphs"] for section in draft["sections"]))
         self.assertTrue(all(section["imageStatus"] == "PENDING" for section in draft["sections"]))
         blob = json.dumps(draft["sections"], ensure_ascii=False) + json.dumps(draft["lead"], ensure_ascii=False)
-        self.assertNotIn("임상 시험", blob)
+        self.assertNotIn("로소니아", blob)
         self.assertNotIn("sf_insight_problem", " ".join(section["heading"] for section in draft["sections"]))
-        self.assertEqual(draft["writerMode"], "EVIDENCE_BASED_MARKETING_V1")
-        self.assertIn("knowledgeUsage", draft["sections"][0])
         self.assertEqual(context, original_context)
         preview = to_legacy_blog_preview(draft)
         self.assertEqual(preview["title"], draft["selectedTitle"])
@@ -202,7 +190,7 @@ class BlogProfessionalWriterTest(unittest.TestCase):
         self.assertFalse(context["generationPolicy"]["allowGeneralKnowledge"])
         valid = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner)
         raw = copy.deepcopy(valid["draft"])
-        raw["sections"][0]["paragraphs"].append("헤나의 색소 성분은 임상 시험 성적으로 입증되었습니다.")
+        raw["sections"][0]["paragraphs"].append("헤나의 색소 성분은 lawsone이고 로소니아 임상 시험 성적이 있습니다.")
         result = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
         self.assertEqual(result["status"], STATUS_HOLD)
         self.assertEqual(result["code"], "GENERAL_KNOWLEDGE_LEAKAGE")
@@ -246,158 +234,3 @@ class BlogProfessionalWriterTest(unittest.TestCase):
         self.assertEqual(body["generation_engine"], "LLM_WRITER_V1")
         self.assertNotIn("blog_professional_draft_v1", json.dumps(body))
         self.assertNotIn("titleCandidates", body.get("blog", {}))
-
-    def _valid_draft(self):
-        context, _appeal, planner = self._full_bundle()
-        result = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner)
-        self.assertEqual(result["status"], "PASS", result["issues"])
-        return context, planner, copy.deepcopy(result["draft"])
-
-    def _qualified_ck_id(self, context: dict) -> str:
-        knowledge = context.get("marketingKnowledge") if isinstance(context.get("marketingKnowledge"), dict) else {}
-        for item in knowledge.get("categoryKnowledge") or []:
-            if isinstance(item, dict) and item.get("knowledgeUsePolicy") == "QUALIFIED_EDUCATION_ONLY" and item.get("knowledgeId"):
-                return str(item["knowledgeId"])
-        raise AssertionError("qualified category knowledge is required for writer realignment tests")
-
-    def test_61_product_marketing_without_brand_fabrication(self) -> None:
-        context, planner, raw = self._valid_draft()
-        knowledge = context.get("marketingKnowledge") or {}
-        self.assertEqual(knowledge.get("brandKnowledge") or [], [])
-        public = json.dumps(raw, ensure_ascii=False)
-        self.assertTrue(raw["sourceUsage"]["productKnowledgeUsed"] or any("수자타" in json.dumps(section, ensure_ascii=False) for section in raw["sections"]))
-        self.assertNotIn("자연주의 철학", public)
-        self.assertNotIn("유기농 원료만", public)
-        raw["sections"][0]["paragraphs"].append("수자타는 자연주의 철학을 고수해온 브랜드입니다.")
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertEqual(rejected["code"], CODE_BRAND_FACT_FABRICATION)
-
-    def test_62_category_education_without_product_superiority(self) -> None:
-        context, planner, draft = self._valid_draft()
-        used_ck = draft["sourceUsage"]["categoryKnowledgeUsed"]
-        self.assertTrue(used_ck)
-        public = json.dumps(draft, ensure_ascii=False)
-        self.assertNotIn("수자타 제품이 더 잘 염색", public)
-        self.assertNotIn("헤나가 더 안전", public)
-        raw = copy.deepcopy(draft)
-        raw["sections"][0]["paragraphs"].append("헤나가 더 안전하고 수자타 헤나는 염색력이 우수합니다.")
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertIn(rejected["code"], {CODE_UNSUPPORTED_SUPERIORITY, CODE_CATEGORY_TO_PRODUCT_CLAIM_LEAP})
-
-    def test_63_qualified_ck_requires_body_qualifier(self) -> None:
-        context, planner, raw = self._valid_draft()
-        qid = self._qualified_ck_id(context)
-        raw["sections"][0]["knowledgeUsage"]["categoryKnowledgeRefs"] = [qid]
-        raw["sections"][0]["qualifiedKnowledgeUsage"] = [
-            {
-                "knowledgeRef": qid,
-                "qualificationRequired": True,
-                "qualificationApplied": True,
-                "qualificationText": "일부 실험 조건에서는",
-            }
-        ]
-        raw["sections"][0]["paragraphs"].append("일부 실험 조건에서는 헤나와 케라틴 상호작용 가능성이 제시되지만 일반 효능으로 단정하지 않습니다.")
-        result = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(result["status"], "PASS", result["issues"])
-        record = result["draft"]["sections"][0]["qualifiedKnowledgeUsage"][0]
-        self.assertTrue(record["qualificationApplied"])
-        self.assertIn(record["qualificationText"], " ".join(result["draft"]["sections"][0]["paragraphs"]))
-
-    def test_64_missing_qualifier_is_hold(self) -> None:
-        context, planner, raw = self._valid_draft()
-        qid = self._qualified_ck_id(context)
-        raw["sections"][0]["knowledgeUsage"]["categoryKnowledgeRefs"] = [qid]
-        raw["sections"][0]["qualifiedKnowledgeUsage"] = [
-            {
-                "knowledgeRef": qid,
-                "qualificationRequired": True,
-                "qualificationApplied": True,
-                "qualificationText": "일부 실험 조건에서는",
-            }
-        ]
-        raw["sections"][0]["paragraphs"] = ["헤나와 케라틴은 항상 같은 방식으로 결합합니다."]
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertEqual(rejected["code"], CODE_QUALIFIED_KNOWLEDGE_USED_WITHOUT_QUALIFIER)
-
-    def test_65_category_product_leap_is_hold(self) -> None:
-        context, planner, raw = self._valid_draft()
-        ck = (raw["sourceUsage"].get("categoryKnowledgeUsed") or ["CK-HENNA-8099abb9"])[0]
-        raw["sections"][0]["knowledgeUsage"] = {
-            "productKnowledgeRefs": [],
-            "brandKnowledgeRefs": [],
-            "categoryKnowledgeRefs": [ck],
-            "experiencePatternRefs": [],
-        }
-        raw["sections"][0]["paragraphs"].append("수자타 제품이 더 잘 염색된다.")
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertEqual(rejected["code"], CODE_CATEGORY_TO_PRODUCT_CLAIM_LEAP)
-
-    def test_66_review_pattern_without_fake_experience(self) -> None:
-        context, planner, draft = self._valid_draft()
-        self.assertTrue(draft["sourceUsage"]["experiencePatternsUsed"])
-        public = json.dumps(draft, ensure_ascii=False)
-        for phrase in ("직접 사용해보니", "써봤더니", "제가 사용했을 때"):
-            self.assertNotIn(phrase, public)
-        self.assertIn("리뷰", public)
-
-    def test_67_review_pattern_overclaim_is_hold(self) -> None:
-        context, planner, raw = self._valid_draft()
-        raw["sections"][0]["paragraphs"].append("대부분 고객이 만족했습니다.")
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertEqual(rejected["code"], CODE_REVIEW_PATTERN_OVERCLAIM)
-
-    def test_68_defensive_meta_language_is_hold(self) -> None:
-        context, planner, raw = self._valid_draft()
-        raw["sections"][0]["paragraphs"].append("현재 제공된 정보로 말할 수 있는 범위는 상품명과 URL뿐입니다.")
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertEqual(rejected["code"], CODE_DEFENSIVE_META_LANGUAGE_LEAKAGE)
-
-    def test_69_no_science_when_category_knowledge_missing(self) -> None:
-        context, planner = self._sparse_bundle()
-        result = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner)
-        self.assertEqual(result["status"], "PASS", result["issues"])
-        public = json.dumps(result["draft"], ensure_ascii=False)
-        self.assertEqual(result["draft"]["sourceUsage"]["categoryKnowledgeUsed"], [])
-        self.assertNotIn("lawsone", public)
-        self.assertNotIn("단백질 공급", public)
-        self.assertNotIn("로소니아", public)
-
-    def test_70_marketing_cta_without_hard_sell(self) -> None:
-        _context, _planner, draft = self._valid_draft()
-        cta = (draft.get("cta") or {}).get("text") or ""
-        self.assertTrue(cta)
-        self.assertNotIn("제품 정보는 URL에서 확인할 수 있습니다", cta)
-        self.assertNotIn("지금 바로 구매하세요", cta)
-        self.assertNotIn("최고의 선택입니다", cta)
-
-    def test_71_invented_knowledge_ids_are_invalid(self) -> None:
-        context, planner, raw = self._valid_draft()
-        raw["sections"][0]["knowledgeUsage"]["categoryKnowledgeRefs"].append("CK-FAKE-999")
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertEqual(rejected["code"], CODE_INVALID_REFERENCE)
-
-    def test_72_writer_does_not_add_llm_planner_or_validator_stage(self) -> None:
-        import content_blog_writer
-
-        source = inspect.getsource(content_blog_writer)
-        self.assertNotIn("plan_blog_content(", source)
-        self.assertNotIn("validate_blog_quality(", source)
-        self.assertIn('allowGeneralKnowledge": False', source)
-
-    def test_product_value_avoidance_is_hold_when_product_knowledge_exists(self) -> None:
-        context, planner, raw = self._valid_draft()
-        for section in raw["sections"]:
-            section["knowledgeUsage"]["productKnowledgeRefs"] = []
-            section["paragraphs"] = ["상세정보를 확인하세요.", "상품URL에서 직접 확인하는 것이 적절합니다."]
-        raw["cta"] = {"type": "CHECK_PRODUCT_INFO", "text": "제품 정보는 URL에서 확인할 수 있습니다."}
-        rejected = write_blog_professional_draft(self.db, blog_context=context, planner_result=planner, raw_draft=raw)
-        self.assertEqual(rejected["status"], STATUS_HOLD)
-        self.assertIn(rejected["code"], {CODE_PRODUCT_VALUE_NOT_COMMUNICATED, CODE_DEFENSIVE_META_LANGUAGE_LEAKAGE})
-

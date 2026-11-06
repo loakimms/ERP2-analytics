@@ -167,11 +167,11 @@ describe('ReviewAnalysisView', () => {
 						date_from: '2026-03-01',
 						date_to: '2026-03-31',
 						product_url: null,
-						dashboard: { total_reviews: 7, new_reviews: 2, completed_count: 1, enrichment_target_count: 1, unreplied_count: 5, draft_pending_count: 1, approved_count: 1, rejected_count: 1 },
+						dashboard: { total_reviews: 7, new_reviews: 2, completed_count: 1, enrichment_target_count: 1, unreplied_count: 5, draft_pending_count: 1, approved_count: 1, rejected_count: 1, unwritten_count: 3, rewrite_needed_count: 1, ai_review_waiting_count: 0, ai_review_hold_count: 0, approval_waiting_count: 1, posted_count: 2, posted_erp2_count: 0, posted_existing_count: 2, posted_enrichment_count: 1 },
 						items: [
-							{ review_key: 'naver_review:newest', product_url: 'https://smartstore.naver.com/testmall/products/1001', product_title: '헤나 염색 샴푸', review_written_at: '2026-03-31', rating: 5, option_text: '라벤더', review_text: '향이 좋아서 만족합니다.', reviewer_masked_id: 'user****', reply_status: 'pending', reply_status_label: '검토대기', draft_id: 'draft-generated', draft_status: 'generated', draft_text: '생성된 초안입니다.', can_copy: false, style_level: 3, style_preset_name: '균형형', style_controls: { greeting_density: 3, gratitude_intensity: 3, empathy_intensity: 3, detail_depth: 3, closing_strength: 3 } },
-							{ review_key: 'naver_review:approved', product_url: 'https://smartstore.naver.com/testmall/products/1001', product_title: '헤나 염색 샴푸', review_written_at: '2026-03-30', rating: 5, option_text: '브라운', review_text: '선물용으로도 좋았습니다.', reviewer_masked_id: 'gift****', reply_status: 'approved', reply_status_label: '승인', draft_id: 'draft-approved', draft_status: 'approved', draft_text: '승인된 초안입니다.', can_copy: true, style_level: 6, style_preset_name: '사용자정의', style_controls: { greeting_density: 5, gratitude_intensity: 4, empathy_intensity: 2, detail_depth: 3, closing_strength: 1 } },
-							{ review_key: 'naver_review:completed', product_url: 'https://smartstore.naver.com/testmall/products/1001', product_title: '헤나 염색 샴푸', review_written_at: '2026-03-29', rating: 4, option_text: '블랙', review_text: '이미 답글이 달렸습니다.', reviewer_masked_id: 'done****', reply_status: 'enrichment_target', reply_status_label: '보강 대상', reply_exists_flag: true, reply_collect_status: 'pending', can_copy: false, style_controls: {} },
+							{ review_key: 'naver_review:newest', product_url: 'https://smartstore.naver.com/testmall/products/1001', product_title: '헤나 염색 샴푸', review_written_at: '2026-03-31', rating: 5, option_text: '라벤더', review_text: '향이 좋아서 만족합니다.', reviewer_masked_id: 'user****', reply_status: 'pending', reply_status_label: '검토대기', workflow_stage: 'approval_waiting', draft_id: 'draft-generated', draft_status: 'generated', draft_text: '생성된 초안입니다.', can_copy: false, style_level: 3, style_preset_name: '균형형', style_controls: { greeting_density: 3, gratitude_intensity: 3, empathy_intensity: 3, detail_depth: 3, closing_strength: 3 } },
+							{ review_key: 'naver_review:approved', product_url: 'https://smartstore.naver.com/testmall/products/1001', product_title: '헤나 염색 샴푸', review_written_at: '2026-03-30', rating: 5, option_text: '브라운', review_text: '선물용으로도 좋았습니다.', reviewer_masked_id: 'gift****', reply_status: 'approved', reply_status_label: '승인', workflow_stage: 'approved', draft_id: 'draft-approved', draft_status: 'approved', draft_text: '승인된 초안입니다.', can_copy: true, style_level: 6, style_preset_name: '사용자정의', style_controls: { greeting_density: 5, gratitude_intensity: 4, empathy_intensity: 2, detail_depth: 3, closing_strength: 1 } },
+							{ review_key: 'naver_review:completed', product_url: 'https://smartstore.naver.com/testmall/products/1001', product_title: '헤나 염색 샴푸', review_written_at: '2026-03-29', rating: 4, option_text: '블랙', review_text: '이미 답글이 달렸습니다.', reviewer_masked_id: 'done****', reply_status: 'enrichment_target', reply_status_label: '보강 대상', workflow_stage: 'posted', posted_source: 'existing', reply_exists_flag: true, reply_collect_status: 'pending', can_copy: false, style_controls: {} },
 						],
 					},
 				});
@@ -231,14 +231,16 @@ describe('ReviewAnalysisView', () => {
 
 		expect(await screen.findByText('리뷰 작업 대시보드')).toBeTruthy();
 		expect(await screen.findByText('새로운 리뷰')).toBeTruthy();
-		expect(await screen.findByText('답글 미작성')).toBeTruthy();
-		expect(await screen.findByLabelText('리뷰 상태 필터 답글 보강')).toBeTruthy();
-		expect(screen.getByLabelText('리뷰 상태 필터 답글 보강').getAttribute('title')).toContain('답글은 존재하지만');
+		expect((await screen.findAllByText('미작성')).length).toBeGreaterThan(0);
+		expect(await screen.findByLabelText('리뷰 상태 필터 게시 완료')).toBeTruthy();
+		expect(screen.getByLabelText('리뷰 상태 필터 게시 완료').getAttribute('title')).toContain('ERP2 게시와 기존 답글을 구분');
+		expect(screen.getByLabelText('리뷰 상태 필터 AI 보류/불가').getAttribute('title')).toContain('승인 대기에 포함하지 않습니다');
 		expect(await screen.findByText('전체 7건')).toBeTruthy();
-		expect(await screen.findByText('답글 보강 1건')).toBeTruthy();
-		expect(await screen.findByText('미작성 2건')).toBeTruthy();
-		expect(await screen.findByText('완료 1건')).toBeTruthy();
-		expect(await screen.findByText('반려 1건')).toBeTruthy();
+		expect(await screen.findByText('게시 완료 2건 (ERP2 0 · 기존 2 · 본문 보강 1)')).toBeTruthy();
+		expect(await screen.findByText('미작성 3건 (재작성 필요 1)')).toBeTruthy();
+		expect(await screen.findByText('승인 대기 1건')).toBeTruthy();
+		expect(await screen.findByText('승인 완료 1건')).toBeTruthy();
+		expect(await screen.findByText('AI 검증 보류/불가 0건')).toBeTruthy();
 		expect(await screen.findByRole('table', { name: 'review-workbench-table' })).toBeTruthy();
 		expect(screen.getByLabelText('draft-approve-naver_review:newest').className).toContain('btn-primary');
 		expect(screen.getByLabelText('draft-submit-naver_review:newest').className).toContain('btn-ghost');
@@ -289,9 +291,6 @@ describe('ReviewAnalysisView', () => {
 		await waitFor(() => expect(screen.queryByLabelText('review-collect-status-list')).toBeNull());
 		expect(screen.getByLabelText('수집 상태 토글')).toHaveTextContent('펼치기');
 
-		await clickWithAct(screen.getByLabelText('세부 생성 옵션 토글'));
-		await waitFor(() => expect(screen.queryByLabelText('답글 생성 모델')).toBeNull());
-		await clickWithAct(screen.getByLabelText('세부 생성 옵션 토글'));
 		expect(await screen.findByLabelText('답글 생성 모델')).toBeTruthy();
 
 		await clickWithAct(screen.getByLabelText('sales-date-range'));
@@ -302,8 +301,10 @@ describe('ReviewAnalysisView', () => {
 		await clickWithAct(screen.getByRole('button', { name: '적용' }));
 		await waitFor(() => expect(screen.queryByRole('dialog', { name: '조회 기간 선택' })).toBeNull());
 
+		await clickWithAct(screen.getByRole('button', { name: 'AI 답글 설정' }));
 		await clickWithAct(screen.getByRole('button', { name: /사용자정의/ }));
 		await changeWithAct(screen.getByLabelText('스타일 인사'), { target: { value: '5' } });
+		await clickWithAct(screen.getByRole('button', { name: /리뷰 작업$/ }));
 		await clickWithAct(screen.getByRole('button', { name: '검토대기 초안 재생성' }));
 		expect(await screen.findByText('검토대기 초안 재생성 완료: 1건')).toBeTruthy();
 		expect(regenerateRequests[0]?.review_key).toBe('naver_review:newest');
@@ -338,7 +339,7 @@ describe('ReviewAnalysisView', () => {
 		expect(statusRequests.at(-1)?.status).toBe('rejected');
 		expect(statusRequests.at(-1)?.rejection_comment).toBe('감사만 반복하고 고객 불편에 대한 공감이 없습니다.');
 
-		await clickWithAct(screen.getByLabelText('리뷰 상태 필터 답글 보강'));
+		await clickWithAct(screen.getByLabelText('리뷰 상태 필터 게시 완료'));
 		expect(await screen.findByText('실제 답글 있음, 본문 보강 대기')).toBeTruthy();
 		expect(screen.queryByText('선물용으로도 좋았습니다.')).toBeNull();
 		await clickWithAct(screen.getByLabelText('평점 5점 선택'));

@@ -6,7 +6,8 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from db import NaverReviewRaw, NaverReviewReplyRaw, ReviewReplyDraft, ReviewReplyFeedbackKnowledge
-from menu_sync_common import order_by_query, replace_rows_by_scope, serialize_rows, upsert_rows
+from menu_sync_common import order_by_query, serialize_rows, upsert_rows
+from review_reply_integrity import is_valid_reply_body
 from schemas import MenuSyncMenuSummary, MenuSyncTableSummary
 
 
@@ -15,6 +16,8 @@ MENU_LABEL = "리뷰 관리"
 MENU_DESCRIPTION = "리뷰 원문, 판매자 답글 원문, 답글 초안, 피드백 지식 전체"
 
 _FILE_PREFIX = "menus/review_reply"
+
+_PRESERVED_REPLY_STATUSES = {"collected", "manual_completed", "seller_deleted", "seller_blocked"}
 
 _EXPORT_TABLES: list[tuple[str, Any, tuple[str, ...]]] = [
     ("naver_review_raw", NaverReviewRaw, ("review_key",)),
@@ -53,6 +56,65 @@ def export_review_reply_bundle(db: Session) -> tuple[MenuSyncMenuSummary, dict[s
     )
 
 
+def _insert_missing_by_id(db: Session, model: Any, rows: list[dict[str, Any]], id_field: str) -> int:
+    incoming = {str(item.get(id_field) or "").strip(): item for item in rows if str(item.get(id_field) or "").strip()}
+    if not incoming:
+        return 0
+    id_column = getattr(model, id_field)
+    existing: set[str] = set()
+    ids = sorted(incoming)
+    for start in range(0, len(ids), 500):
+        existing.update(str(value or "").strip() for (value,) in db.query(id_column).filter(id_column.in_(ids[start : start + 500])).all())
+    missing = [incoming[key] for key in ids if key not in existing]
+    return upsert_rows(db, model, missing, (id_field,)) if missing else 0
+
+
+def _keep_receiving_reply_state(db: Session, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    keys = sorted({str(item.get("review_key") or "").strip() for item in rows} - {""})
+    existing: dict[str, tuple[bool, str]] = {}
+    for start in range(0, len(keys), 500):
+        for key, flag, status in (
+            db.query(NaverReviewRaw.review_key, NaverReviewRaw.reply_exists_flag, NaverReviewRaw.reply_collect_status)
+            .filter(NaverReviewRaw.review_key.in_(keys[start : start + 500]))
+            .all()
+        ):
+            existing[str(key)] = (bool(flag), str(status or "").strip())
+    out: list[dict[str, Any]] = []
+    for item in rows:
+        prev = existing.get(str(item.get("review_key") or "").strip())
+        if prev is not None:
+            prev_flag, prev_status = prev
+            incoming_status = str(item.get("reply_collect_status") or "").strip()
+            if prev_flag and not item.get("reply_exists_flag"):
+                item = {**item, "reply_exists_flag": True, "reply_collect_status": prev_status or incoming_status}
+            elif prev_status in _PRESERVED_REPLY_STATUSES and incoming_status not in _PRESERVED_REPLY_STATUSES:
+                item = {**item, "reply_collect_status": prev_status}
+        out.append(item)
+    return out
+
+
+def _merge_reply_rows(db: Session, rows: list[dict[str, Any]]) -> int:
+    incoming = {str(item.get("review_key") or "").strip(): item for item in rows if str(item.get("review_key") or "").strip()}
+    if not incoming:
+        return 0
+    keys = sorted(incoming)
+    existing: dict[str, Any] = {}
+    for start in range(0, len(keys), 500):
+        for key, reply_text in (
+            db.query(NaverReviewReplyRaw.review_key, NaverReviewReplyRaw.reply_text)
+            .filter(NaverReviewReplyRaw.review_key.in_(keys[start : start + 500]))
+            .all()
+        ):
+            existing[str(key)] = reply_text
+    to_write = [
+        incoming[key]
+        for key in keys
+        if key not in existing
+        or (not is_valid_reply_body(existing[key]) and is_valid_reply_body(incoming[key].get("reply_text")))
+    ]
+    return upsert_rows(db, NaverReviewReplyRaw, to_write, ("review_key",)) if to_write else 0
+
+
 def import_review_reply_bundle(db: Session, entries: dict[str, bytes]) -> list[MenuSyncTableSummary]:
     required = set(review_reply_required_files())
     missing = [name for name in required if name not in entries]
@@ -86,7 +148,9 @@ def import_review_reply_bundle(db: Session, entries: dict[str, bytes]) -> list[M
 
     summaries: list[MenuSyncTableSummary] = []
 
-    raw_rows = decoded[raw_file]
+    # A bundle can be older than the receiving DB: confirmed/terminal reply states and
+    # existing reply rows on the receiving side are never downgraded or deleted.
+    raw_rows = _keep_receiving_reply_state(db, decoded[raw_file])
     raw_count = upsert_rows(db, NaverReviewRaw, raw_rows, ("review_key",))
     summaries.append(
         MenuSyncTableSummary(
@@ -97,13 +161,7 @@ def import_review_reply_bundle(db: Session, entries: dict[str, bytes]) -> list[M
     )
 
     reply_rows = decoded[reply_file]
-    reply_count = replace_rows_by_scope(
-        db,
-        NaverReviewReplyRaw,
-        reply_rows,
-        scope_field="review_key",
-        scope_values=sorted(review_keys),
-    )
+    reply_count = _merge_reply_rows(db, reply_rows)
     summaries.append(
         MenuSyncTableSummary(
             table_name="naver_review_reply_raw",
@@ -112,33 +170,10 @@ def import_review_reply_bundle(db: Session, entries: dict[str, bytes]) -> list[M
         )
     )
 
-    scoped_review_keys = sorted(review_keys)
-    existing_draft_ids: list[str] = []
-    if scoped_review_keys:
-        existing_draft_ids = [
-            str(item[0] or "").strip()
-            for item in db.query(ReviewReplyDraft.draft_id)
-            .filter(ReviewReplyDraft.review_key.in_(scoped_review_keys))
-            .all()
-        ]
-
-    knowledge_scope_ids = sorted(
-        {
-            *[draft_id for draft_id in existing_draft_ids if draft_id],
-            *[draft_id for draft_id in draft_ids if draft_id],
-        }
-    )
-    if knowledge_scope_ids:
-        db.query(ReviewReplyFeedbackKnowledge).filter(
-            ReviewReplyFeedbackKnowledge.source_draft_id.in_(knowledge_scope_ids)
-        ).delete(synchronize_session=False)
-    if scoped_review_keys:
-        db.query(ReviewReplyDraft).filter(ReviewReplyDraft.review_key.in_(scoped_review_keys)).delete(
-            synchronize_session=False
-        )
-
+    # Review reply drafts are operational data. A bundle can be older than the
+    # receiving DB, so existing drafts are never overwritten; only unseen ids are added.
     draft_rows = decoded[draft_file]
-    draft_count = upsert_rows(db, ReviewReplyDraft, draft_rows, ("draft_id",))
+    draft_count = _insert_missing_by_id(db, ReviewReplyDraft, draft_rows, "draft_id")
     summaries.append(
         MenuSyncTableSummary(
             table_name="review_reply_draft",
@@ -148,7 +183,7 @@ def import_review_reply_bundle(db: Session, entries: dict[str, bytes]) -> list[M
     )
 
     knowledge_rows = decoded[knowledge_file]
-    knowledge_count = upsert_rows(db, ReviewReplyFeedbackKnowledge, knowledge_rows, ("knowledge_id",))
+    knowledge_count = _insert_missing_by_id(db, ReviewReplyFeedbackKnowledge, knowledge_rows, "knowledge_id")
     summaries.append(
         MenuSyncTableSummary(
             table_name="review_reply_feedback_knowledge",

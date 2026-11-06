@@ -46,6 +46,8 @@ import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../h
 import { summarizeCaptchaSessionDebug } from './cdpDebugSummary';
 import { formatSessionPrepErrorMessage } from './sessionPrepError';
 import { ScrollToTopCard } from './ScrollToTopCard';
+import { HOST_AGENT_AUTO_UPDATE_ENABLED, HOST_AGENT_HOSTPORT, HOST_AGENT_ORIGIN, HOST_AGENT_UPDATE_DISABLED_MESSAGE, HOST_CHROME_CDP_PORT } from '../hostAgentConfig';
+import { ANALYTICS_API_BASE_URL, LOCAL_ANALYTICS_API_ORIGIN, NAS_ACCESS_ALLOWED, assertNasAccessAllowed } from '../analyticsApiConfig';
 
 const KeywordInsightsView = lazy(async () => await import('../research/KeywordInsightsView').then((m) => ({ default: m.KeywordInsightsView })));
 const SeoOptimizerView = lazy(async () => await import('../research/SeoOptimizerView').then((m) => ({ default: m.SeoOptimizerView })));
@@ -99,10 +101,12 @@ const AdsKeywordsPerformanceView = lazy(
 const AdsE2EHarnessView = lazy(async () => await import('../ads/AdsE2EHarnessView').then((m) => ({ default: m.AdsE2EHarnessView })));
 const PurchaseKeywordsView = lazy(async () => await import('../purchase/PurchaseKeywordsView').then((m) => ({ default: m.PurchaseKeywordsView })));
 const SalesAnalysisView = lazy(async () => await import('../sales/SalesAnalysisView').then((m) => ({ default: m.SalesAnalysisView })));
+const StoreVisitAnalysisView = lazy(async () => await import('../sales/StoreVisitAnalysisView').then((m) => ({ default: m.StoreVisitAnalysisView })));
 const SalesProductDetailView = lazy(
 	async () => await import('../sales/SalesProductDetailView').then((m) => ({ default: m.SalesProductDetailView })),
 );
 const ReviewAnalysisView = lazy(async () => await import('../reviews/ReviewAnalysisView').then((m) => ({ default: m.ReviewAnalysisView })));
+const KnowledgeManagementView = lazy(async () => await import('../knowledge/KnowledgeManagementView').then((m) => ({ default: m.KnowledgeManagementView })));
 const ReviewAnalysisOverviewView = lazy(
 	async () => await import('../reviews/ReviewAnalysisOverviewView').then((m) => ({ default: m.ReviewAnalysisOverviewView })),
 );
@@ -143,7 +147,7 @@ async function ensureNasAuthProducts(): Promise<Record<string, string> | null> {
 	return await ensureNasAuthHeaders();
 }
 
-const HOST_AGENT_LOCAL_ORIGIN = 'http://127.0.0.1:9230';
+const HOST_AGENT_LOCAL_ORIGIN = HOST_AGENT_ORIGIN;
 const HOST_AGENT_BRIDGE_MESSAGE_TYPE = 'erp2-analytics-host-agent-bridge';
 
 // ---------- 공통 타입 ----------
@@ -219,6 +223,14 @@ type ProductGroup = {
 	keywords: TrackedProductKeyword[];
 };
 
+function extractSmartstoreProductIdFromUrl(url: string | null | undefined): number | null {
+	const text = String(url || '').trim();
+	const match = /\/products\/(\d+)/i.exec(text);
+	if (!match) return null;
+	const value = Number(match[1]);
+	return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+}
+
 type ActiveMenu =
 	| 'menu1-dashboard'
 	| 'menu2-performance'
@@ -229,7 +241,8 @@ type ActiveMenu =
 	| 'menu7-sales'
 	| 'menu8-review-qa'
 	| 'menu9-gfa'
-	| 'menu10-ai-content';
+	| 'menu10-ai-content'
+	| 'menu11-sujata-ai';
 
 type SubMenuId =
 	| 'ai-home'
@@ -251,12 +264,14 @@ type SubMenuId =
 	| 'ads-keywords'
 	| 'purchase-keywords'
 	| 'sales-dashboard'
+	| 'sales-store-visit'
 	| 'sales-product-detail'
 	| 'review-management'
 	| 'review-analysis'
 	| 'qna-management'
 	| 'qna-analysis'
 	| 'review-qna-tag-cloud'
+	| 'sujata-knowledge-management'
 	| 'campaigns-daily'
 	| 'adgroups-daily'
 	| 'creatives-daily'
@@ -310,8 +325,7 @@ type SubMenuGroupConfig = {
 	items: SubMenuId[];
 };
 
-const API_BASE =
-	(import.meta.env.VITE_ANALYTICS_API_BASE_URL as string | undefined) ?? 'http://localhost:5189';
+const API_BASE = ANALYTICS_API_BASE_URL;
 
 const ANALYTICS_BASE = '/analytics';
 
@@ -324,6 +338,7 @@ const MENU_LIST: MenuConfig[] = [
 	{ id: 'menu4-rank', label: '검색·쇼핑 순위 분석' },
 	{ id: 'menu7-sales', label: '판매 분석' },
 	{ id: 'menu8-review-qa', label: '리뷰 Q&A' },
+	{ id: 'menu11-sujata-ai', label: '수자타 AI' },
 	{ id: 'menu5-research', label: 'SEO 분석' },
 	{ id: 'menu6-settings', label: '설정' },
 ];
@@ -345,7 +360,10 @@ const SUB_MENUS: Record<ActiveMenu, SubMenuConfig[]> = {
 		{ id: 'ads-keywords', label: '광고 검색어 분석' },
 		{ id: 'purchase-keywords', label: '구매 키워드 분석' },
 	],
-	'menu7-sales': [{ id: 'sales-dashboard', label: '상품별 판매 현황' }],
+	'menu7-sales': [
+		{ id: 'sales-dashboard', label: '상품별 판매 현황' },
+		{ id: 'sales-store-visit', label: '스토어 방문 분석' },
+	],
 	'menu8-review-qa': [
 		{ id: 'review-management', label: '리뷰 관리' },
 		{ id: 'review-analysis', label: '리뷰 분석' },
@@ -353,6 +371,7 @@ const SUB_MENUS: Record<ActiveMenu, SubMenuConfig[]> = {
 		{ id: 'qna-analysis', label: 'Q&A 분석' },
 		{ id: 'review-qna-tag-cloud', label: '태그 클라우드' },
 	],
+	'menu11-sujata-ai': [{ id: 'sujata-knowledge-management', label: '지식 관리' }],
 	'menu3-campaign': [
 		{ id: 'campaigns-daily', label: '캠페인 분석' },
 		{ id: 'adgroups-daily', label: '광고 그룹 분석' },
@@ -495,6 +514,8 @@ function subPath(sub: SubMenuId): string {
 			return `${ANALYTICS_BASE}/performance/purchase-keywords`;
 		case 'sales-dashboard':
 			return `${ANALYTICS_BASE}/sales/dashboard`;
+		case 'sales-store-visit':
+			return `${ANALYTICS_BASE}/sales/store-visit`;
 		case 'sales-product-detail':
 			// product_id는 query param으로 전달한다.
 			return `${ANALYTICS_BASE}/sales/product`;
@@ -508,6 +529,8 @@ function subPath(sub: SubMenuId): string {
 			return `${ANALYTICS_BASE}/reviews/qna-analysis`;
 		case 'review-qna-tag-cloud':
 			return `${ANALYTICS_BASE}/reviews/tag-cloud`;
+		case 'sujata-knowledge-management':
+			return `${ANALYTICS_BASE}/sujata-ai/knowledge`;
 		case 'campaigns-daily':
 			return `${ANALYTICS_BASE}/campaign/campaigns`;
 		case 'adgroups-daily':
@@ -600,12 +623,14 @@ const SUB_ROUTE_DEFS: SubRoute[] = [
 	{ menu: 'menu2-performance', sub: 'ads-keywords', label: '광고 검색어 분석', path: subPath('ads-keywords') },
 	{ menu: 'menu2-performance', sub: 'purchase-keywords', label: '구매 키워드 분석', path: subPath('purchase-keywords') },
 	{ menu: 'menu7-sales', sub: 'sales-dashboard', label: '상품별 판매 현황', path: subPath('sales-dashboard') },
+	{ menu: 'menu7-sales', sub: 'sales-store-visit', label: '스토어 방문 분석', path: subPath('sales-store-visit') },
 	{ menu: 'menu7-sales', sub: 'sales-product-detail', label: '상품 판매 상세', path: subPath('sales-product-detail') },
 	{ menu: 'menu8-review-qa', sub: 'review-management', label: '리뷰 관리', path: subPath('review-management') },
 	{ menu: 'menu8-review-qa', sub: 'review-analysis', label: '리뷰 분석', path: subPath('review-analysis') },
 	{ menu: 'menu8-review-qa', sub: 'qna-management', label: 'Q&A 관리', path: subPath('qna-management') },
 	{ menu: 'menu8-review-qa', sub: 'qna-analysis', label: 'Q&A 분석', path: subPath('qna-analysis') },
 	{ menu: 'menu8-review-qa', sub: 'review-qna-tag-cloud', label: '태그 클라우드', path: subPath('review-qna-tag-cloud') },
+	{ menu: 'menu11-sujata-ai', sub: 'sujata-knowledge-management', label: '지식 관리', path: subPath('sujata-knowledge-management') },
 	{ menu: 'menu3-campaign', sub: 'campaigns-daily', label: '캠페인 분석', path: subPath('campaigns-daily') },
 	{ menu: 'menu3-campaign', sub: 'adgroups-daily', label: '광고 그룹 분석', path: subPath('adgroups-daily') },
 	{ menu: 'menu3-campaign', sub: 'creatives-daily', label: '소재 분석', path: subPath('creatives-daily') },
@@ -792,6 +817,15 @@ function getMenuIcon(menuId: ActiveMenu): React.ReactNode {
 					<path d="M4 4h16v16H4z" />
 				</IconSvg>
 			);
+		case 'menu11-sujata-ai':
+			return (
+				<IconSvg>
+					<path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2V5Z" />
+					<path d="M4 19a2 2 0 0 1 2-2h12" />
+					<path d="M9 8h6" />
+					<path d="M9 12h4" />
+				</IconSvg>
+			);
 		default:
 			return (
 				<IconSvg>
@@ -833,6 +867,7 @@ function getSubMenuIcon(sub: SubMenuId): React.ReactNode {
 				</SubIconSvg>
 			);
 		case 'sales-dashboard':
+		case 'sales-store-visit':
 			return (
 				<SubIconSvg>
 					<path d="M4 19V5" />
@@ -1155,6 +1190,8 @@ export const AppShell: React.FC = () => {
 				return <PurchaseKeywordsSection />;
 			case 'sales-dashboard':
 				return <SalesAnalysisView apiBaseUrl={API_BASE} />;
+			case 'sales-store-visit':
+				return <StoreVisitAnalysisView apiBaseUrl={API_BASE} />;
 			case 'sales-product-detail':
 				// 상세 화면은 메뉴에서 직접 진입하지 않지만(상품 클릭), 라우팅은 유지한다.
 				return <SalesProductDetailView apiBaseUrl={API_BASE} />;
@@ -1168,6 +1205,8 @@ export const AppShell: React.FC = () => {
 				return <QnaAnalysisView apiBaseUrl={API_BASE} />;
 			case 'review-qna-tag-cloud':
 				return <ReviewQnaTagCloudView apiBaseUrl={API_BASE} />;
+			case 'sujata-knowledge-management':
+				return <KnowledgeManagementView apiBaseUrl={API_BASE} />;
 			case 'campaigns-daily':
 				return <CampaignDailySection />;
 			case 'adgroups-daily':
@@ -1874,8 +1913,9 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 	const [hostSessionOpenedOnce, setHostSessionOpenedOnce] = useState(false);
 	// 개발 단계에서는 로컬/ NAS 둘 다 수집이 필요하므로 버튼을 분리한다.
 	type CollectTarget = 'local' | 'nas';
-	const LOCAL_API_ORIGIN = 'http://localhost:5189';
+	const LOCAL_API_ORIGIN = LOCAL_ANALYTICS_API_ORIGIN;
 	const uiTarget = useMemo<CollectTarget>(() => {
+		if (!NAS_ACCESS_ALLOWED) return 'local';
 		try {
 			const hn = String(window.location?.hostname || '').trim().toLowerCase();
 			if (hn === 'localhost' || hn === '127.0.0.1' || hn === '::1') return 'local';
@@ -1976,11 +2016,15 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 	}, [hostCdpIp]);
 	const [hostCdpIpDetecting, setHostCdpIpDetecting] = useState(false);
 	const [hostCdpIpStatusText, setHostCdpIpStatusText] = useState<string>('');
+	const nasApiBase = (): string => {
+		assertNasAccessAllowed();
+		return `http://${nasHost}:6188/api`;
+	};
 	const apiUrlFor = (t: CollectTarget, path: string): string => {
 		const p = String(path || '').startsWith('/') ? String(path || '') : `/${String(path || '')}`;
 		// NAS는 "NAS web(nginx) → /api 프록시"를 경유해야 접속 PC의 IP를 안정적으로 전달할 수 있다.
 		// (API 포트(6189) 직접 호출은 Docker NAT 영향으로 172.*로 보일 수 있음)
-		if (t === 'nas') return `http://${nasHost}:6188/api${p}`;
+		if (t === 'nas') return `${nasApiBase()}${p}`;
 		return `${LOCAL_API_ORIGIN}${p}`;
 	};
 
@@ -1991,7 +2035,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 			allowCached: opts?.forceRefresh ? false : true,
 			requestLocalAgent: async () => {
 				try {
-					const res = await axios.get('http://127.0.0.1:9230/network-info', { timeout: 1500 });
+					const res = await axios.get(`${HOST_AGENT_LOCAL_ORIGIN}/network-info`, { timeout: 1500 });
 					return String(res?.data?.primaryIp || '').trim() || null;
 				} catch {
 					return null;
@@ -2354,7 +2398,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		const ctrl = new AbortController();
 		const t = window.setTimeout(() => ctrl.abort(), timeoutMs);
 		try {
-			const res = await fetch('http://127.0.0.1:9230/health', {
+			const res = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/health`, {
 				method: 'GET',
 				signal: ctrl.signal,
 				cache: 'no-store',
@@ -2407,6 +2451,10 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 
 	useEffect(() => {
 		if (hostAgentStatus !== 'outdated') return;
+		if (!HOST_AGENT_AUTO_UPDATE_ENABLED) {
+			setHostAgentDetail((prev) => (prev.includes(HOST_AGENT_UPDATE_DISABLED_MESSAGE) ? prev : `${prev}\n${HOST_AGENT_UPDATE_DISABLED_MESSAGE}`));
+			return;
+		}
 		if (hostAgentAutoUpdateAttemptedRef.current) return;
 		if (!canAttemptHostAgentAutoUpdate()) return;
 		hostAgentAutoUpdateAttemptedRef.current = true;
@@ -2427,7 +2475,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 					try {
 						const ctrl = new AbortController();
 						const timer = window.setTimeout(() => ctrl.abort(), 2500);
-						const healthRes = await fetch('http://127.0.0.1:9230/health', {
+						const healthRes = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/health`, {
 							method: 'GET',
 							signal: ctrl.signal,
 							cache: 'no-store',
@@ -2449,7 +2497,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 			try {
 				const ctrl = new AbortController();
 				const timer = window.setTimeout(() => ctrl.abort(), 12_000);
-				const res = await fetch('http://127.0.0.1:9230/self-update', {
+				const res = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/self-update`, {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({
@@ -2502,7 +2550,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		const ctrl = new AbortController();
 		const t = window.setTimeout(() => ctrl.abort(), timeoutMs);
 		try {
-			const res = await fetch('http://127.0.0.1:9230/health', {
+			const res = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/health`, {
 				method: 'GET',
 				signal: ctrl.signal,
 				cache: 'no-store',
@@ -2517,7 +2565,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 
 	const refreshCollectorBackgroundStatus = useCallback(async (): Promise<void> => {
 		try {
-			const res = await fetch('http://127.0.0.1:9230/collector/background/status', { cache: 'no-store' });
+			const res = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/collector/background/status`, { cache: 'no-store' });
 			const data = await res.json().catch(() => null);
 			if (res.ok && data) setCollectorBackgroundStatus(data as CollectorBackgroundStatus);
 		} catch {
@@ -2554,7 +2602,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 				throw new Error('NAS Collector 시작에는 로그인 토큰이 필요합니다. 화면을 새로고침하거나 다시 로그인한 뒤 시작해 주세요.');
 			}
 			const bearerToken = String((authHeaders as any)?.Authorization || (authHeaders as any)?.authorization || '').replace(/^Bearer\s+/i, '');
-			const apiBase = uiTarget === 'nas' ? `http://${nasHost}:6188/api` : LOCAL_API_ORIGIN;
+			const apiBase = uiTarget === 'nas' ? nasApiBase() : LOCAL_API_ORIGIN;
 			const tokenRes = await fetch(`${apiBase}/collection/collector-token`, {
 				method: 'GET',
 				cache: 'no-store',
@@ -2568,7 +2616,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 			if (uiTarget === 'nas' && !collectorToken) {
 				throw new Error('NAS Collector worker token이 비어 있습니다. API 환경 구성을 확인해 주세요.');
 			}
-			const res = await fetch('http://127.0.0.1:9230/collector/background/start', {
+			const res = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/collector/background/start`, {
 				method: 'POST',
 				cache: 'no-store',
 				headers: { 'Content-Type': 'application/json' },
@@ -2589,7 +2637,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		if (collectorBackgroundBusy) return;
 		setCollectorBackgroundBusy(true);
 		try {
-			const res = await fetch('http://127.0.0.1:9230/collector/background/stop', { method: 'POST', cache: 'no-store' });
+			const res = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/collector/background/stop`, { method: 'POST', cache: 'no-store' });
 			const data = await res.json().catch(() => ({} as any));
 			if (!res.ok || data?.ok !== true) throw new Error(String(data?.error || `HTTP ${res.status}`));
 			notify('백그라운드 수집기를 중지했습니다.');
@@ -2631,13 +2679,13 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		async (tryHostAgent: boolean, disableAutoStart = false): Promise<void> => {
 			await stopCollectApiSession();
 			if (!tryHostAgent) return;
-			await fetch(`http://127.0.0.1:9230/stop-host-chrome?port=9223`, {
+			await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/stop-host-chrome?port=${HOST_CHROME_CDP_PORT}`, {
 				method: 'POST',
 				cache: 'no-store',
 			}).catch(() => undefined);
 			const shutdownUrl = disableAutoStart
-				? 'http://127.0.0.1:9230/shutdown?cleanup=1'
-				: 'http://127.0.0.1:9230/shutdown';
+				? `${HOST_AGENT_LOCAL_ORIGIN}/shutdown?cleanup=1`
+				: `${HOST_AGENT_LOCAL_ORIGIN}/shutdown`;
 			await fetch(shutdownUrl, {
 				method: 'POST',
 				cache: 'no-store',
@@ -2699,7 +2747,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 
 		let healthOk = false;
 		try {
-			const health = await withTimeout('http://127.0.0.1:9230/health', 1200, 'GET');
+			const health = await withTimeout(`${HOST_AGENT_LOCAL_ORIGIN}/health`, 1200, 'GET');
 			healthOk = Boolean(health && health.ok);
 			if (!healthOk) throw new Error(`host_agent_unhealthy:${health.status}`);
 		} catch (e: any) {
@@ -2707,26 +2755,26 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 			if (target === 'nas') {
 				throw new Error(
 					'NAS 세션 준비를 계속할 수 없습니다.\n' +
-						'원인: Host Agent(127.0.0.1:9230)가 실행 중이 아니거나, 브라우저에서 localhost 호출이 차단되었습니다.\n' +
+						`원인: Host Agent(${HOST_AGENT_HOSTPORT})가 실행 중이 아니거나, 브라우저에서 localhost 호출이 차단되었습니다.\n` +
 						`상세: ${em || 'host-agent health not reachable'}\n` +
 						'해결:\n' +
 						' - 먼저 수집 모달의 "NAS 호스트 패키지(zip)"를 다시 받아 실행(또는 통합 Setup)하고\n' +
-						' - 확인: http://127.0.0.1:9230/health 와 /network-info 가 열리는지 확인하세요.',
+						` - 확인: ${HOST_AGENT_LOCAL_ORIGIN}/health 와 /network-info 가 열리는지 확인하세요.`,
 				);
 			}
 			throw new Error(
 				'Host Chrome 자동 실행이 실패했습니다.\n' +
-					'원인: Host Agent(127.0.0.1:9230)가 실행 중이 아니거나, 브라우저에서 localhost 호출이 차단되었습니다.\n' +
+					`원인: Host Agent(${HOST_AGENT_HOSTPORT})가 실행 중이 아니거나, 브라우저에서 localhost 호출이 차단되었습니다.\n` +
 					`상세: ${em || 'host-agent health not reachable'}\n` +
 					'해결:\n' +
 					' - 먼저 "Host Agent 자동시작 설치(최초 1회)"를 실행하거나\n' +
 					' - PowerShell에서 .\\tools\\start-host-agent.ps1 를 실행한 뒤\n' +
-					' - 확인: http://127.0.0.1:9230/health 가 열리는지 확인하세요.',
+					` - 확인: ${HOST_AGENT_LOCAL_ORIGIN}/health 가 열리는지 확인하세요.`,
 			);
 		}
 
 		const startResp = await withTimeout(
-			'http://127.0.0.1:9230/start-host-chrome?port=9223&profile_dir=Default&start_url=https%3A%2F%2Fsearch.shopping.naver.com%2F',
+			`${HOST_AGENT_LOCAL_ORIGIN}/start-host-chrome?port=${HOST_CHROME_CDP_PORT}&profile_dir=Default&start_url=https%3A%2F%2Fsearch.shopping.naver.com%2F`,
 			7000,
 			'POST',
 		);
@@ -2753,7 +2801,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		}
 
 		const bridgeUrl = new URL(`${HOST_AGENT_LOCAL_ORIGIN}/bridge/start-host-chrome`);
-		bridgeUrl.searchParams.set('port', '9223');
+		bridgeUrl.searchParams.set('port', String(HOST_CHROME_CDP_PORT));
 		bridgeUrl.searchParams.set('profile_dir', 'Default');
 		bridgeUrl.searchParams.set('start_url', 'https://search.shopping.naver.com/');
 		bridgeUrl.searchParams.set('opener_origin', window.location.origin);
@@ -2974,7 +3022,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 						const overrideHttp = String((probe.data as any)?.override_http || '').trim();
 						if (ok === false) {
 							const msg =
-								`호스트 Chrome(CDP) 포트가 준비되지 않았습니다: ${(overrideHttp || `http://${ip}:9223`)}/json/version\n` +
+								`호스트 Chrome(CDP) 포트가 준비되지 않았습니다: ${(overrideHttp || `http://${ip}:${HOST_CHROME_CDP_PORT}`)}/json/version\n` +
 								'- 해결(권장): 수집 모달의 "NAS 호스트 패키지(zip)"를 다시 받아 통합 Setup을 실행한 뒤 다시 시도하세요.\n' +
 								'  (회사 PC에서 CDP가 127.0.0.1로만 열리는 경우 portproxy+방화벽 설정이 필요합니다.)';
 							notify(msg);
@@ -3139,7 +3187,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 			setScrapeOnceError(String(msg));
 			if (String(rawMsg).includes('host_cdp_required') || String(msg).includes('host_cdp_required')) {
 				const ip = String(hostCdpIp || '').trim();
-				const jsonListUrl = ip ? `http://${ip}:9223/json/list` : '';
+				const jsonListUrl = ip ? `http://${ip}:${HOST_CHROME_CDP_PORT}/json/list` : '';
 				notify(
 					'호스트 크롬(CDP) 전용 창이 필요합니다.\n' +
 						'- 수집 모달의 "Host Chrome 실행기(cmd)"로 CDP 크롬을 먼저 실행한 뒤 다시 시도하세요.\n' +
@@ -3210,7 +3258,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 			if (hostAgentStatus === 'connected' && urls.length > 0) {
 				try {
 					setCollectNowDetail(`Local Collector 수집 중: ${urls.length}개 URL`);
-					const apiBase = target === 'nas' ? `http://${nasHost}:6188/api` : LOCAL_API_ORIGIN;
+					const apiBase = target === 'nas' ? nasApiBase() : LOCAL_API_ORIGIN;
 					const bearerToken = String((authHeaders as any)?.Authorization || (authHeaders as any)?.authorization || '').replace(/^Bearer\s+/i, '');
 					for (const u of urls) {
 						const job = await axios.post(
@@ -3226,7 +3274,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 						);
 						const jobId = String((job.data as any)?.job_id || '').trim();
 						if (!jobId) throw new Error('collector_job_id_missing');
-						const collectorResp = await fetch('http://127.0.0.1:9230/collector/run-once', {
+						const collectorResp = await fetch(`${HOST_AGENT_LOCAL_ORIGIN}/collector/run-once`, {
 							method: 'POST',
 							cache: 'no-store',
 							headers: { 'Content-Type': 'application/json' },
@@ -4650,6 +4698,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 
 		let result: RankTrackingDetailProduct = {
 			id: selectedGroup.id,
+			productIdCatalog: extractSmartstoreProductIdFromUrl(selectedGroup.productUrl),
 			name: selectedGroup.productUrl,
 			imageUrl: null,
 			price: null,
@@ -4664,6 +4713,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		if (listMetaForGroup) {
 			result = {
 				...result,
+				productIdCatalog: result.productIdCatalog ?? listMetaForGroup.product_id,
 				name: listMetaForGroup.title || result.name,
 				imageUrl: listMetaForGroup.image_url || result.imageUrl,
 				sellerName: listMetaForGroup.site_name || result.sellerName,
@@ -4675,6 +4725,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		if (!listMetaForGroup && productMetadata) {
 			result = {
 				...result,
+				productIdCatalog: result.productIdCatalog ?? productMetadata.product_id,
 				name: productMetadata.title || result.name,
 				imageUrl: productMetadata.image_url || result.imageUrl,
 				sellerName: productMetadata.site_name || result.sellerName,
@@ -4693,6 +4744,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 
 			result = {
 				...result,
+				productIdCatalog: result.productIdCatalog ?? productSummary.product_id,
 				categoryPath: productSummary.category_path ?? result.categoryPath,
 				// 리스트에서는 summary.image_url을 사용해 이미지가 표시되는 경우가 있어,
 				// 상세에서도 listMeta/product-metadata가 없을 때는 summary 값을 fallback로 사용한다.
@@ -5491,7 +5543,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 										const hostStartCmdOps = `pwsh -NoProfile -ExecutionPolicy Bypass -File "C:\\dev\\ERP2-analytics\\tools\\collect-via-modal.ps1"`;
 										const hostStartCmdUser =
 											`irm -Method Post "` +
-											`http://127.0.0.1:9230/start-host-chrome?port=9223&profile_dir=Default&start_url=https%3A%2F%2Fsearch.shopping.naver.com%2F` +
+											`${HOST_AGENT_LOCAL_ORIGIN}/start-host-chrome?port=${HOST_CHROME_CDP_PORT}&profile_dir=Default&start_url=https%3A%2F%2Fsearch.shopping.naver.com%2F` +
 											`"`;
 										const nasHostSetupCommands = getNasHostSetupCommands();
 										const hostAgentConnected = hostAgentStatus === 'connected';

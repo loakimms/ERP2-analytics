@@ -2958,6 +2958,28 @@ body {
   color: #f9a8d4;
 }
 
+.review-ai-hold-pill {
+  display: inline-flex;
+  align-items: center;
+  min-width: 62px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  border: 1px solid rgba(249, 115, 22, 0.28);
+  background: rgba(249, 115, 22, 0.14);
+  color: #fed7aa;
+}
+
+.review-hold-reasons {
+  margin: 0;
+  padding-left: 14px;
+  max-width: 160px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fdba74;
+}
+
 .review-modal-backdrop {
   position: fixed;
   inset: 0;

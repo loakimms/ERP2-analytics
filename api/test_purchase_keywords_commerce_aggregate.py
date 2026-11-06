@@ -97,6 +97,54 @@ class PurchaseKeywordsCommerceAggregateTest(unittest.TestCase):
             # auto는 commerce를 우선 사용하므로 product_id=2가 나와야 한다.
             self.assertEqual(int(out[0]["product_id"]), 2)
 
+    def test_source_auto_applies_product_filter_before_source_choice(self) -> None:
+        d = date(2026, 3, 9)
+        from db import replace_purchase_keyword_daily_from_df
+
+        df_cdp = pd.DataFrame.from_records(
+            [
+                {
+                    "상품ID": 111,
+                    "상품명": "다른 상품",
+                    "채널그룹": "CDP",
+                    "채널명": "X",
+                    "키워드": "다른키워드",
+                    "결제수": 1,
+                    "결제금액": 100,
+                }
+            ]
+        )
+        replace_purchase_keyword_daily_from_df(df_cdp, d.isoformat(), source="smartstore_cdp")
+
+        df_commerce = pd.DataFrame.from_records(
+            [
+                {
+                    "상품ID": 222,
+                    "상품명": "선택 상품",
+                    "채널그룹": "SEARCH",
+                    "채널명": "X",
+                    "키워드": "선택키워드",
+                    "결제수": 3,
+                    "결제금액": 300,
+                }
+            ]
+        )
+        replace_purchase_keyword_daily_from_df(df_commerce, d.isoformat(), source="purchase_commerce_api")
+
+        with SessionLocal() as s:
+            out = main.list_purchase_keywords_daily(
+                date_from=d,
+                date_to=d,
+                source="auto",
+                product_id=222,
+                limit=50,
+                offset=0,
+                db=s,
+            )  # type: ignore[arg-type]
+            self.assertEqual(len(out), 1)
+            self.assertEqual(int(out[0]["product_id"]), 222)
+            self.assertEqual(out[0]["keyword"], "선택키워드")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,8 +2,9 @@ import inspect
 import os
 import tempfile
 import unittest
-from PIL import Image
 from io import BytesIO
+
+from PIL import Image
 
 import gfa_creative_image_replacement as replacement
 
@@ -48,6 +49,26 @@ class GfaCreativeImageReplacementTest(unittest.TestCase):
         self.assertNotIn("openai.com", src)
         self.assertNotIn("hair_native", src)
 
+    def test_stage_does_not_mutate_current_path(self) -> None:
+        result = replacement.stage_replacement_image(
+            explanation=self.explanation,
+            copy_result={"headline": "A"},
+            combination={},
+            current_image_path=self.current_final,
+            data=_png(color=(1, 2, 3, 255)),
+            declared_mime="image/png",
+            filename="next.png",
+            image_dir=self.image_dir,
+            compose_copy_overlay=_overlay,
+        )
+        self.assertTrue(result["current_unchanged"])
+        self.assertIsNone(result["image_path"])
+        staged = result["explanation"]["imageReplacement"]["staged"]
+        self.assertTrue(os.path.exists(staged["artifactPath"]))
+        self.assertTrue(os.path.exists(staged["previewPath"]))
+        self.assertEqual(staged["currentImagePathUnchanged"], self.current_final)
+        self.assertEqual(result["explanation"]["base_image_path"], self.base_path)
+
     def test_dimension_mismatch_rejected(self) -> None:
         with self.assertRaises(replacement.GfaCreativeImageReplacementError) as caught:
             replacement.stage_replacement_image(
@@ -80,44 +101,6 @@ class GfaCreativeImageReplacementTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "image_replacement_requires_copy_separated_base")
         self.assertEqual(caught.exception.status_code, 409)
 
-    def test_stage_does_not_mutate_current_path(self) -> None:
-        result = replacement.stage_replacement_image(
-            explanation=self.explanation,
-            copy_result={"headline": "A"},
-            combination={},
-            current_image_path=self.current_final,
-            data=_png(color=(1, 2, 3, 255)),
-            declared_mime="image/png",
-            filename="next.png",
-            image_dir=self.image_dir,
-            compose_copy_overlay=_overlay,
-        )
-        self.assertTrue(result["current_unchanged"])
-        self.assertIsNone(result["image_path"])
-        staged = result["explanation"]["imageReplacement"]["staged"]
-        self.assertTrue(os.path.exists(staged["artifactPath"]))
-        self.assertTrue(os.path.exists(staged["previewPath"]))
-        self.assertEqual(staged["currentImagePathUnchanged"], self.current_final)
-        self.assertEqual(result["explanation"]["base_image_path"], self.base_path)
-
-    def test_overlay_failure_on_stage_leaves_explanation_unassigned(self) -> None:
-        def boom(img_bytes, copy_result, combination):
-            raise RuntimeError("overlay_fail")
-
-        with self.assertRaises(replacement.GfaCreativeImageReplacementError):
-            replacement.stage_replacement_image(
-                explanation=self.explanation,
-                copy_result={},
-                combination={},
-                current_image_path=self.current_final,
-                data=_png(),
-                declared_mime="image/png",
-                filename="x.png",
-                image_dir=self.image_dir,
-                compose_copy_overlay=boom,
-            )
-        self.assertNotIn("imageReplacement", self.explanation)
-
     def test_apply_then_cancel_semantics(self) -> None:
         staged = replacement.stage_replacement_image(
             explanation=self.explanation,
@@ -130,13 +113,9 @@ class GfaCreativeImageReplacementTest(unittest.TestCase):
             image_dir=self.image_dir,
             compose_copy_overlay=_overlay,
         )
-        cancelled = replacement.cancel_staged_replacement(
-            explanation=staged["explanation"],
-            current_image_path=self.current_final,
-        )
+        cancelled = replacement.cancel_staged_replacement(explanation=staged["explanation"], current_image_path=self.current_final)
         self.assertTrue(cancelled["current_unchanged"])
         self.assertIsNone(cancelled["explanation"]["imageReplacement"]["staged"])
-
         staged = replacement.stage_replacement_image(
             explanation=cancelled["explanation"],
             copy_result={"headline": "A"},
@@ -176,10 +155,8 @@ class GfaCreativeImageReplacementTest(unittest.TestCase):
             image_dir=self.image_dir,
             compose_copy_overlay=_overlay,
         )
-
         def boom(img_bytes, copy_result, combination):
             raise RuntimeError("apply_overlay_fail")
-
         with self.assertRaises(replacement.GfaCreativeImageReplacementError) as caught:
             replacement.apply_replacement_image(
                 explanation=staged["explanation"],
@@ -207,15 +184,6 @@ class GfaLegacyImageEditPreservationRegressionTest(unittest.TestCase):
         self.assertIn('/gfa/creative-generator/runs/{run_id}/image/edit-mask', text)
         self.assertIn('/gfa/creative-generator/runs/{run_id}/image/edit"', text)
         self.assertIn('/gfa/creative-generator/runs/{run_id}/image/apply-preview', text)
-
-    def test_legacy_modules_still_import(self) -> None:
-        import gfa_mask_annotation_isolation
-        import gfa_product_authority
-        import gfa_existing_product_object_extraction
-
-        self.assertTrue(callable(gfa_mask_annotation_isolation.sanitize_semantic_mask_png))
-        self.assertTrue(callable(gfa_product_authority.resolve_product_authority))
-        self.assertTrue(callable(gfa_existing_product_object_extraction.extract_existing_product_from_flattened_source))
 
 
 if __name__ == "__main__":

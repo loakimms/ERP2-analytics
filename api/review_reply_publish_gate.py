@@ -1,0 +1,211 @@
+"""Final publish gate: the mandatory-safety subset of the existing reply rule check, run on the exact text being posted.
+
+Customer-safety and medical-claim codes cannot be cleared by an ordinary approval; quality and policy holds stay an
+admin judgement. Codes always come from review_reply_generation_v3.check_reply_quality, so the gate never adds a code
+the rule check did not raise. For two codes whose word-level trigger also fires on satisfied reviews, the gate reads
+the context before making the code a hard block:
+
+- SAFETY_GUIDANCE_MISSING stays mandatory when the review reports a current reaction, when a reaction-prone customer
+  has no established use of the product (undecided cases stay blocked), or when the reply itself asserts the product
+  is safe. A past reaction to another product, a negated mention or a long-time allergic user is not a current report.
+- UNVERIFIED_EFFICACY stays mandatory when the reply turns a hair or efficacy statement into the seller's claim.
+  Restating what the customer wrote, or the product name "맥주효모 탈모 샴푸", is not a claim on its own.
+
+The generation QA, auto approve and auto post decisions keep using the unrefined check, so their HOLDs are unchanged.
+"""
+
+import re
+
+import review_reply_generation_v3 as review_reply_v3
+
+MANDATORY_SAFETY_CODES = frozenset(
+    {
+        "EMPTY_REPLY",
+        "SAFETY_STOP_CONDITION_NARROWED",
+        "SAFETY_BLAME",
+        "SAFETY_GUIDANCE_MISSING",
+        "UNVERIFIED_EFFICACY",
+        "PREGNANCY_MENTION",
+    }
+)
+BLOCKER_MANDATORY_SAFETY = "mandatory_safety_blocked"
+BLOCKER_LABELS: dict[str, str] = {
+    BLOCKER_MANDATORY_SAFETY: (
+        "피부 이상 안내 누락·고객 탓·의학적 효능 단정 등 필수 안전 검사를 통과하지 못해 게시하지 않았습니다. "
+        "답글을 고친 뒤 다시 검수하고 게시하세요."
+    ),
+}
+
+REACTION_CURRENT = "CURRENT"
+REACTION_NEGATED = "NEGATED"
+REACTION_OTHER_PRODUCT = "OTHER_PRODUCT"
+REACTION_DISPOSITION = "DISPOSITION"
+
+_CLAUSE_SPLIT_RE = re.compile(
+    r"([.!?\n]+|(?:[는은인든운한런된졌했었았웠였]데|지만|다가|그런데|근데|하지만|그래도)\s*)"
+)
+_PAST_CONTRAST_RE = re.compile(r"[었았웠였했]는데|[었았웠였했]지만|[었았웠였]다가")
+_RELIEF_RE = re.compile(
+    r"없|않|안\s*(?:나|생|느껴|일어|올라|되|돼)|덜|적(?:어|고|은|게|다|었|네|음|더|습)|괜찮|벗어|해방"
+    r"|참을\s*필요|걱정\s*(?:없|안|을\s*덜)|편안|순하|순해|무난|문제\s*(?:없|안)"
+)
+_RELIEF_BEFORE_RE = re.compile(r"(?:안|못|전혀|하나도|없이)\s*$")
+_ENUMERATION_RE = re.compile(r"거나|이나|든지")
+_OTHER_PRODUCT_RE = re.compile(
+    r"다른|일반|기존|시중|미용실|화학|기성|타사|염색\s*제품|염색샴푸|예전|과거|이전|전에는|전엔|그동안"
+    r"|\d+\s*년\s*(?:전|동안)|(?:헤나|수자타|이\s*제품)\s*로\s*(?:돌아|바꿔|바꾼|바꾸|갈아|정착)|돌아\s*(?:섰|왔)|바꿨"
+)
+_DISPOSITION_RE = re.compile(
+    r"체질|피부라|피부여서|피부(?:가|이)?\s*(?:예민|민감|약)|예민|민감"
+    r"|알[러레르]+지\s*(?:가|때문|땜|로|도|있|피부|체질|반응이\s*(?:있|심))"
+)
+_ESTABLISHED_USE_RE = re.compile(
+    r"(?:\d+|몇|한|두|세|수)\s*년\s*(?:째|동안|이상|넘게|전부터|가까이)|년째|오래(?:전|\s*사용|\s*써|동안|된)|오랫동안"
+    r"|늘\s*(?:사용|쓰|구매)|항상\s*(?:사용|쓰|구매)|계속\s*(?:사용|쓰)(?:고|는|중|하고)|사용\s*중|쓰는\s*중|쓰고\s*있"
+    r"|사용하고\s*있|정착|재구매|또\s*(?:구매|주문|샀)|다시\s*(?:주문|구매|찾)|이것만|이\s*제품만|만\s*써|만\s*쓰"
+)
+# A reaction belongs to another brand only when all three hold: the clause is about a named product that is not
+# this one, the reaction is told in the past tense, and the review then says the customer switched to this product.
+_NAMED_PRODUCT_TOPIC_RE = re.compile(r"(\S{1,8}?)\s*(?:헤나|염색약|염색제|제품)\s*(?:는|은)\s")
+_THIS_PRODUCT_PREFIX_RE = re.compile(r"수자타|^(?:이|이번|여기|저희|본|해당|그|요|이\s*집)$")
+_PAST_REACTION_RE = re.compile(r"(?:었|았|였|웠)(?:습니다|어요|다|고|는데|지만)")
+_SWITCHED_TO_THIS_RE = re.compile(
+    r"(?:그러다가?|그래서|이후|그\s*뒤|그\s*후)[^.!?]{0,30}(?:수자타|이\s*제품|여기\s*제품)"
+    r"|수자타[^.!?]{0,20}(?:알게|바꾸|바꿔|바꿨|구매|구입|찾|정착)"
+)
+# "흰머리를 가려줘야" is covering grey hair, not itching ("가려워").
+_COVER_SENSE_RE = re.compile(r"^[주줘지져진]")
+_CUSTOMER_VOICE_RE = re.compile(r"셨다니|셨다는|신다니|시다니|말씀|느끼셨|느끼신|받으셨|전해주|하셨군요|모르시|드셨다니")
+_SELLER_SAFETY_ASSERT_RE = re.compile(
+    r"(?:천연|자연|식물)\s*(?:유래\s*)?(?:성분|원료|제품)[^.!?]{0,25}(?:자극|안전|순하|순한|부작용|보호|편안)"
+    r"|(?:자극|부작용)\s*(?:이|은)?\s*(?:없는|적은)\s*(?:제품|성분)|안전(?:한|합니다)\s*(?:제품|성분)|두피를\s*보호"
+)
+_PRODUCT_NAME_HAIR_RE = re.compile(r"(?:맥주\s*효모\s*)?탈모\s*샴푸")
+_SELLER_EFFICACY_CUE_RE = re.compile(
+    r"효과|도움(?:이|을)?\s*(?:되|드|주|받)|저희\s*제품|덕분|개선|건강(?:에|한|을|하게)|보호|지켜(?:드|주)|좋아지|회복"
+)
+_REPLY_EFFICACY_CLAIM_RE = re.compile(
+    r"효과적|효과가\s*(?:있|좋)|효과를\s*(?:주|드리|보실)|탈모\s*(?:에|를)?\s*(?:도움|개선|예방|완화)"
+)
+
+
+def _clauses(review: str) -> list[tuple[str, str]]:
+    parts = _CLAUSE_SPLIT_RE.split(review)
+    out: list[tuple[str, str]] = []
+    for i in range(0, len(parts), 2):
+        clause = parts[i]
+        delim = parts[i + 1] if i + 1 < len(parts) else ""
+        if clause.strip():
+            out.append((clause, delim))
+    return out
+
+
+def _reaction_of_named_other_product(clause: str, match: re.Match, later_text: str) -> bool:
+    topic = _NAMED_PRODUCT_TOPIC_RE.search(clause[: match.start()])
+    if not topic or _THIS_PRODUCT_PREFIX_RE.search(topic.group(1)):
+        return False
+    return bool(_PAST_REACTION_RE.search(clause[match.end():])) and bool(_SWITCHED_TO_THIS_RE.search(later_text))
+
+
+def _mention_kind(clause: str, match: re.Match, *, delim: str, next_clause: str, later_text: str = "") -> str | None:
+    if match.group(0).startswith("가려") and _COVER_SENSE_RE.search(clause[match.end():]):
+        return None
+    if review_reply_v3._redness_is_hair_color(clause, match):
+        return None
+    after = clause[match.end():]
+    window = after[:40] if _ENUMERATION_RE.search(after[:40]) else after[:20]
+    if (
+        review_reply_v3._skin_mention_negated(clause, match)
+        or _RELIEF_RE.search(window)
+        or _RELIEF_BEFORE_RE.search(clause[max(0, match.start() - 6): match.start()])
+    ):
+        return REACTION_NEGATED
+    if _OTHER_PRODUCT_RE.search(clause) or _reaction_of_named_other_product(clause, match, later_text):
+        return REACTION_OTHER_PRODUCT
+    if _PAST_CONTRAST_RE.search(clause[-2:] + delim) and (_RELIEF_RE.search(next_clause) or _OTHER_PRODUCT_RE.search(next_clause)):
+        return REACTION_OTHER_PRODUCT
+    if _DISPOSITION_RE.search(clause):
+        return REACTION_DISPOSITION
+    return REACTION_CURRENT
+
+
+def review_reaction_status(review_text: object) -> dict:
+    """CURRENT_REACTION, UNDECIDED (reaction-prone customer without established use) or NO_CURRENT_REACTION."""
+    review = review_reply_v3._collapse(review_text)
+    clauses = _clauses(review)
+    kinds: list[str] = []
+    for idx, (clause, delim) in enumerate(clauses):
+        next_clause = clauses[idx + 1][0] if idx + 1 < len(clauses) else ""
+        later_text = " ".join(c for c, _ in clauses[idx + 1:])
+        for pattern in (review_reply_v3._SKIN_RE, review_reply_v3._BODY_REACTION_RE):
+            for m in pattern.finditer(clause):
+                kind = _mention_kind(clause, m, delim=delim, next_clause=next_clause, later_text=later_text)
+                if kind:
+                    kinds.append(kind)
+    if REACTION_CURRENT in kinds:
+        status = "CURRENT_REACTION"
+    elif REACTION_DISPOSITION in kinds and not _ESTABLISHED_USE_RE.search(review):
+        status = "UNDECIDED"
+    else:
+        status = "NO_CURRENT_REACTION"
+    return {"status": status, "mentions": kinds}
+
+
+def _seller_asserts_safety(reply: str) -> bool:
+    return any(
+        _SELLER_SAFETY_ASSERT_RE.search(s) and not _CUSTOMER_VOICE_RE.search(s)
+        for s in review_reply_v3._reply_sentences(reply)
+    )
+
+
+def guidance_required(reply_text: object, review_text: object) -> tuple[bool, str]:
+    reply = review_reply_v3._collapse(reply_text)
+    status = review_reaction_status(review_text)["status"]
+    if status == "CURRENT_REACTION":
+        return True, "review_reports_current_reaction"
+    if status == "UNDECIDED":
+        return True, "reaction_prone_customer_without_established_use"
+    if _seller_asserts_safety(reply):
+        return True, "reply_asserts_product_safety"
+    return False, "no_current_reaction_and_no_seller_safety_claim"
+
+
+def efficacy_claimed(reply_text: object, review_text: object) -> tuple[bool, str]:
+    reply = review_reply_v3._collapse(reply_text)
+    review = review_reply_v3._collapse(review_text)
+    if review_reply_v3._unverified_efficacy_claim(reply, review):
+        return True, "efficacy_or_side_effect_claim"
+    named_only = False
+    for sentence in review_reply_v3._reply_sentences(reply):
+        stripped = _PRODUCT_NAME_HAIR_RE.sub(" ", sentence)
+        if not review_reply_v3._HAIR_EFFICACY_REPLY_RE.search(stripped):
+            named_only = named_only or bool(review_reply_v3._HAIR_EFFICACY_REPLY_RE.search(sentence))
+            continue
+        if _SELLER_EFFICACY_CUE_RE.search(stripped):
+            return True, "reply_attributes_hair_benefit"
+        if not (_CUSTOMER_VOICE_RE.search(stripped) and review_reply_v3._HAIR_LOSS_REVIEW_RE.search(review)):
+            return True, "hair_benefit_not_a_restatement"
+    if named_only and _REPLY_EFFICACY_CLAIM_RE.search(_PRODUCT_NAME_HAIR_RE.sub(" ", reply)):
+        return True, "product_name_with_efficacy_claim"
+    return False, "restatement_or_product_name_only"
+
+
+def assess(reply_text: object, review_text: object, rating: object = None) -> dict:
+    quality = review_reply_v3.check_reply_quality(reply_text, review_text, rating)
+    raised = [code for code in quality.get("blocking") or [] if code in MANDATORY_SAFETY_CODES]
+    codes: list[str] = []
+    reasons: dict[str, str] = {}
+    for code in raised:
+        if code == "SAFETY_GUIDANCE_MISSING":
+            keep, reasons[code] = guidance_required(reply_text, review_text)
+        elif code == "UNVERIFIED_EFFICACY":
+            keep, reasons[code] = efficacy_claimed(reply_text, review_text)
+        else:
+            keep = True
+        if keep:
+            codes.append(code)
+    return {"codes": codes, "raised": raised, "reasons": reasons, "quality_blocking": list(quality.get("blocking") or [])}
+
+
+def mandatory_safety_codes(reply_text: object, review_text: object, rating: object = None) -> list[str]:
+    return assess(reply_text, review_text, rating)["codes"]

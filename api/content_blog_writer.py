@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import copy
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,31 +11,12 @@ from sqlalchemy.orm import Session
 
 from content_blog_planner import CTA_TYPES, RESTRICTED_BYPASS_HINTS, STATUS_PASS, _catalogs
 from content_blog_profiles import FAKE_EXPERIENCE_PHRASES, find_phrase_hits
-from content_blog_writer_contract import (
-    CODE_BRAND_FACT_FABRICATION,
-    CODE_CATEGORY_TO_PRODUCT_CLAIM_LEAP,
-    CODE_DEFENSIVE_META_LANGUAGE_LEAKAGE,
-    CODE_INVALID_REFERENCE,
-    CODE_MARKETING_OBJECTIVE_NOT_EXECUTED,
-    CODE_PRODUCT_VALUE_NOT_COMMUNICATED,
-    CODE_QUALIFIED_KNOWLEDGE_USED_WITHOUT_QUALIFIER,
-    CODE_REVIEW_PATTERN_OVERCLAIM,
-    CODE_UNSUPPORTED_SUPERIORITY,
-    QUALIFIER_HINTS,
-    WRITER_IDENTITY,
-    WRITER_MODE,
-    check_writer_marketing_contract,
-    collect_used_knowledge,
-    known_knowledge_blob,
-    planned_knowledge_ids,
-    qualified_category_ids,
-)
 from settings_store import get_api_settings
 
 
 WRITER_VERSION = "blog_professional_writer_v1"
 DRAFT_VERSION = "blog_professional_draft_v1"
-WRITER_PROMPT_VERSION = "blog_professional_writer_prompt_v2"
+WRITER_PROMPT_VERSION = "blog_professional_writer_prompt_v1"
 WRITER_MODEL_DEFAULT = "gpt-5.5"
 GENERATION_VERSION = "blog_v2"
 SEO_KEYWORD_ORIGIN = "MODEL_DERIVED_CONTENT_KEYWORDS"
@@ -67,7 +47,7 @@ INTERNAL_TOKENS = (
     "IN-full",
 )
 
-SCIENCE_LEAK_HINTS = ("로소니아", "로손", "lawsonia", "lawsone", "왁스 에스터", "wax ester", "임상 시험", "시험 성적", "단백질 공급")
+SCIENCE_LEAK_HINTS = ("로소니아", "왁스 에스터", "lawsone", "임상 시험", "시험 성적")
 
 HARD_SELL_CTA = ("지금 바로 구매", "놓치면 손해", "무조건 써보")
 
@@ -192,25 +172,15 @@ def validate_blog_professional_draft(
     _check_general_knowledge(public_text, catalogs, issues)
     _check_internal_tokens(public_text, issues)
     _check_title_preservation(draft, issues)
-    check_writer_marketing_contract(
-        draft=draft,
-        public_text=public_text,
-        content_plan=content_plan,
-        intent_analysis=intent_analysis,
-        catalogs=catalogs,
-        issues=issues,
-    )
     source_usage = _source_usage(draft, content_plan)
     draft["sourceUsage"] = source_usage
-    draft["writerMode"] = WRITER_MODE
-    draft["marketingExecution"] = _marketing_execution(draft, intent_analysis, content_plan, source_usage)
     draft["seoKeywordOrigin"] = SEO_KEYWORD_ORIGIN
     draft["writerProvenance"] = {
         "writerVersion": WRITER_VERSION,
         "generationVersion": GENERATION_VERSION,
         "plannerVersion": str(content_plan.get("version") or "blog_content_plan_v1"),
         "contextVersion": str(blog_context.get("version") or "blog_generation_context_v1"),
-        "writerIdentity": WRITER_IDENTITY,
+        "promptVersion": WRITER_PROMPT_VERSION,
         "model": model or _active_writer_model(),
         "generatedAt": datetime.now(timezone.utc).isoformat(),
     }
@@ -270,20 +240,11 @@ def _primary_issue_code(issues: list[dict[str, Any]]) -> str | None:
         return None
     priority = (
         CODE_INVALID_SOURCE_REFERENCE,
-        CODE_INVALID_REFERENCE,
         CODE_PLANNER_STRUCTURE_VIOLATION,
         CODE_FAQ_BOUNDARY,
         CODE_FAKE_EXPERIENCE,
         CODE_RESTRICTED_CLAIM_LEAKAGE,
         CODE_GENERAL_KNOWLEDGE_LEAKAGE,
-        CODE_QUALIFIED_KNOWLEDGE_USED_WITHOUT_QUALIFIER,
-        CODE_CATEGORY_TO_PRODUCT_CLAIM_LEAP,
-        CODE_UNSUPPORTED_SUPERIORITY,
-        CODE_REVIEW_PATTERN_OVERCLAIM,
-        CODE_BRAND_FACT_FABRICATION,
-        CODE_DEFENSIVE_META_LANGUAGE_LEAKAGE,
-        CODE_PRODUCT_VALUE_NOT_COMMUNICATED,
-        CODE_MARKETING_OBJECTIVE_NOT_EXECUTED,
         CODE_WRITER_OUTPUT_REJECTED,
         CODE_SCHEMA_INVALID,
     )
@@ -375,20 +336,6 @@ def _writer_messages(
                 "bullets": [],
                 "sourceRefs": ["sf_..."],
                 "evidenceRefs": [],
-                "knowledgeUsage": {
-                    "productKnowledgeRefs": [],
-                    "brandKnowledgeRefs": [],
-                    "categoryKnowledgeRefs": [],
-                    "experiencePatternRefs": [],
-                },
-                "qualifiedKnowledgeUsage": [
-                    {
-                        "knowledgeRef": "CK-...",
-                        "qualificationRequired": True,
-                        "qualificationApplied": True,
-                        "qualificationText": "일부 실험 조건에서는...",
-                    }
-                ],
                 "imageStatus": "PENDING",
             }
         ],
@@ -397,204 +344,42 @@ def _writer_messages(
         "cta": {"type": "CHECK_PRODUCT_INFO", "text": "string"},
         "seoKeywords": ["string"],
         "draftWarnings": [],
-        "writerMode": WRITER_MODE,
-        "marketingExecution": {
-            "coreMarketingMessage": "string",
-            "customerProblemAddressed": "string",
-            "productValueCommunicated": "string",
-            "educationValueDelivered": "string",
-            "socialProofUsed": "string",
-            "ctaIntent": "string",
-        },
     }
-    knowledge = catalogs.get("marketingKnowledge") if isinstance(catalogs.get("marketingKnowledge"), dict) else {}
     return [
         {
             "role": "system",
             "content": (
-                f"당신은 {WRITER_IDENTITY}다. 학술 논문 작성자도, 근거 없는 광고 카피라이터도 아니다. "
-                "검증된 전문 Knowledge, 실제 제품 정보, 대규모 고객 경험, 소비자 Insight를 이용해 "
-                "독자가 정보를 이해하고 공감하며 제품의 확인된 가치를 자연스럽게 이해하도록 쓴다. "
-                "MARKETING DEFINES THE STORY. KNOWLEDGE PROVIDES THE SUBSTANCE. COMPLIANCE DEFINES THE BOUNDARY. "
-                "흐름: 고객 고민/공감 → 유용한 전문 정보 → 제품 relevance → 고객 경험/소셜프루프 → 기대치 조정 → 자연스러운 설득 → CTA. "
-                "FACTUAL CLAIM과 EDITORIAL/RHETORICAL BRIDGE를 구분한다. 공감, 전환, 질문, 요약, 독자 안내는 새 사실이 아니다. "
-                "UNVERIFIED_GENERAL_KNOWLEDGE는 금지. 새 scientific/product/usage/인증 fact를 만들지 않는다. "
-                "Category Knowledge는 원리와 선택 기준 교육에만 쓰고 수자타 고유 효능으로 바꾸지 않는다. "
-                "DIRECT CK는 일반 교육에 사용할 수 있다. QUALIFIED CK는 본문에 실제 조건/해석 차이 qualifier를 넣어야 한다. "
-                "논문명을 문단마다 나열하지 말고, 관련 연구에서는/주요 착색 성분으로 같이 쉽게 설명한다. "
-                "내부 knowledgeGaps, unsupportedTopics, claimBoundary, planningWarnings를 독자에게 설명하지 않는다. "
-                "현재 제공된 정보로 말할 수 있는 범위, 이 글에서 다룰 수 있는 정보, 제공된 정보 기준, 상품URL에서 직접 확인 같은 defensive meta를 본문에 쓰지 않는다. "
-                "승인된 Product Knowledge가 있으면 회피하지 말고 적극적으로 설명한다. Brand Knowledge가 없으면 브랜드 철학/인증/역사를 만들지 않는다. 제품명에 수자타를 쓰는 것은 가능하다. "
-                "Corpus pattern은 리뷰에서 반복적으로 언급됩니다 계열로 쓰고, 대부분/압도적/80% 같은 인구 과장을 하지 않는다. 가상 후기를 만들지 않는다. "
-                "Planner heading/purpose를 그대로 복사하지 말고 독자 문장으로 다시 쓴다. FAQ는 내부 데이터 설명이 아니라 독자 질문이어야 한다. "
-                "CTA는 확인된 제품 특성과 사용 경험으로 안내하되 지금 바로 구매/놓치면 후회 같은 강매를 쓰지 않는다. "
-                "sectionId는 Planner와 동일해야 한다. 본문에 sf_, EV-, PK-, CK-, XP-, AP- 식별자를 쓰지 않는다. "
-                "JSON만 반환한다."
+                "당신은 블로그 본문을 작성하는 전문 에디터다. 검색 의도를 다시 분석하거나 새 사실을 만들지 않는다. "
+                "우선순위: FACT ACCURACY, SOURCE BOUNDARY, SEARCH INTENT, PROFESSIONAL INFORMATION VALUE, CONTENT PLAN, READABILITY, BRAND, SEO. "
+                "SEO NEVER OVERRIDES FACT. SEO NEVER CREATES EXPERIENCE. SEO NEVER CREATES EVIDENCE. SEO NEVER CREATES PRODUCT CLAIMS. "
+                "각 섹션은 Planner sectionId를 유지하고, 해당 섹션의 factsToUse/evidenceToUse/sourceRefs만 사용한다. "
+                "새 섹션, 새 FAQ, 새 비교, 새 효능, 새 수치, 일반지식을 추가하지 않는다. "
+                "한 섹션을 한 문단으로 쓰지 말고 paragraphs 배열로 나눈다. "
+                "본문에 sf_, EV-, AP-, IN-, PLANNING_INFERENCE 같은 내부 식별자를 쓰지 않는다. "
+                "직접 써보니, 제가 사용해 보니 같은 허위 경험을 만들지 않는다. "
+                "알아보도록 하겠습니다, 현대 사회에서, 결론적으로 말하자면 같은 AI 상투 표현을 쓰지 않는다. "
+                "restrictedClaims와 unsupportedTopics를 본문 사실로 되살리지 않고 우회 표현도 만들지 않는다. "
+                "구매를 강요하는 CTA를 만들지 않는다. JSON만 반환한다."
             ),
         },
         {
             "role": "user",
             "content": json.dumps(
                 {
-                    "task": "Write one Evidence-Based Marketing blog draft from the approved plan and verified knowledge.",
-                    "writerMode": WRITER_MODE,
-                    "blogGenerationContext": _writer_safe_context(blog_context),
+                    "task": "Convert the approved content plan into a professional Korean blog draft.",
+                    "blogGenerationContext": blog_context,
                     "intentAnalysis": intent_analysis,
                     "contentPlan": content_plan,
-                    "categoryKnowledgeCatalog": catalogs.get("categoryKnowledgeCatalog") or [],
-                    "productKnowledge": list((catalogs.get("productById") or {}).values())[:20],
-                    "experiencePatternCatalog": catalogs.get("experiencePatternCatalog") or [],
                     "validFactIds": list(catalogs["factById"].keys()),
                     "validEvidenceIds": sorted(catalogs["evidenceIds"]),
-                    "allowedProductKnowledgeIds": list((catalogs.get("plannerReferenceCatalog") or {}).get("allowedProductKnowledgeIds") or []),
-                    "allowedCategoryKnowledgeIds": list((catalogs.get("plannerReferenceCatalog") or {}).get("allowedCategoryKnowledgeIds") or []),
-                    "allowedExperiencePatternIds": list((catalogs.get("plannerReferenceCatalog") or {}).get("allowedExperiencePatternIds") or []),
                     "restrictedTerms": catalogs["restrictedTerms"],
-                    "allowGeneralKnowledge": False,
-                    "brandKnowledgePresent": bool((knowledge.get("brandKnowledge") or [])),
+                    "allowGeneralKnowledge": catalogs["allowGeneralKnowledge"],
                     "required_output_schema": schema,
                 },
                 ensure_ascii=False,
             ),
         },
     ]
-
-
-def _writer_safe_context(blog_context: dict[str, Any]) -> dict[str, Any]:
-    safe = copy.deepcopy(blog_context)
-    knowledge = safe.get("marketingKnowledge") if isinstance(safe.get("marketingKnowledge"), dict) else {}
-    # Keep claim boundaries for compliance. Strip only process-facing dump fields that models copy into prose.
-    for key in ("planningWarnings",):
-        knowledge.pop(key, None)
-    return safe
-
-
-def _marketing_execution(
-    draft: dict[str, Any],
-    intent_analysis: dict[str, Any],
-    content_plan: dict[str, Any],
-    source_usage: dict[str, Any],
-) -> dict[str, Any]:
-    existing = draft.get("marketingExecution") if isinstance(draft.get("marketingExecution"), dict) else {}
-    marketing = intent_analysis.get("marketingIntent") if isinstance(intent_analysis.get("marketingIntent"), dict) else {}
-    strategy = content_plan.get("marketingStrategy") if isinstance(content_plan.get("marketingStrategy"), dict) else {}
-    used = collect_used_knowledge(draft)
-
-    def pick(key: str, fallback: str) -> str | None:
-        return _text(existing.get(key)) or fallback or None
-
-    return {
-        "coreMarketingMessage": pick("coreMarketingMessage", _text(marketing.get("coreMarketingMessage") or strategy.get("coreMarketingMessage"))),
-        "customerProblemAddressed": pick("customerProblemAddressed", _text(marketing.get("customerProblem") or strategy.get("coreCustomerProblem"))),
-        "productValueCommunicated": pick("productValueCommunicated", ", ".join(used["product"][:8]) or _text(source_usage.get("productKnowledgeUsed"))),
-        "educationValueDelivered": pick("educationValueDelivered", ", ".join(used["category"][:8])),
-        "socialProofUsed": pick("socialProofUsed", ", ".join(used["experience"][:8])),
-        "ctaIntent": pick("ctaIntent", _text((draft.get("cta") or {}).get("type") or (content_plan.get("ctaPlan") or {}).get("type"))),
-    }
-
-
-def _knowledge_bucket(ref: str) -> str | None:
-    if ref.startswith("PK-"):
-        return "productKnowledgeRefs"
-    if ref.startswith("BK-"):
-        return "brandKnowledgeRefs"
-    if ref.startswith("CK-"):
-        return "categoryKnowledgeRefs"
-    if ref.startswith("XP-"):
-        return "experiencePatternRefs"
-    return None
-
-
-def _split_refs(refs: list[str]) -> tuple[list[str], list[str], dict[str, list[str]]]:
-    source_refs: list[str] = []
-    evidence_refs: list[str] = []
-    usage: dict[str, list[str]] = {
-        "productKnowledgeRefs": [],
-        "brandKnowledgeRefs": [],
-        "categoryKnowledgeRefs": [],
-        "experiencePatternRefs": [],
-    }
-    for ref in refs:
-        value = _text(ref)
-        if not value:
-            continue
-        bucket = _knowledge_bucket(value)
-        if bucket:
-            if value not in usage[bucket]:
-                usage[bucket].append(value)
-            continue
-        if value.startswith("EV-") or value.startswith("AP-"):
-            if value not in evidence_refs:
-                evidence_refs.append(value)
-            continue
-        if value not in source_refs:
-            source_refs.append(value)
-    return source_refs, evidence_refs, usage
-
-
-def _merge_usage(base: dict[str, list[str]], extra: dict[str, list[str]]) -> dict[str, list[str]]:
-    out = {
-        "productKnowledgeRefs": list(base.get("productKnowledgeRefs") or []),
-        "brandKnowledgeRefs": list(base.get("brandKnowledgeRefs") or []),
-        "categoryKnowledgeRefs": list(base.get("categoryKnowledgeRefs") or []),
-        "experiencePatternRefs": list(base.get("experiencePatternRefs") or []),
-    }
-    for key, values in extra.items():
-        for ref in values:
-            if ref and ref not in out[key]:
-                out[key].append(ref)
-    return out
-
-
-def _knowledge_ref_list(value: Any) -> list[str]:
-    out: list[str] = []
-    for item in _as_list(value):
-        ref = _text(item.get("knowledgeRef") or item.get("knowledgeId") or item.get("patternId") if isinstance(item, dict) else item)
-        if ref and ref not in out:
-            out.append(ref)
-    return out
-
-
-def _normalize_knowledge_usage(item: dict[str, Any], planned: dict[str, Any]) -> dict[str, Any]:
-    usage_raw = item.get("knowledgeUsage") if isinstance(item.get("knowledgeUsage"), dict) else {}
-
-    def merge(key: str) -> list[str]:
-        values = _knowledge_ref_list(usage_raw.get(key)) + _knowledge_ref_list(item.get(key))
-        out: list[str] = []
-        for ref in values:
-            if ref and ref not in out:
-                out.append(ref)
-        return out
-
-    return {
-        "productKnowledgeRefs": merge("productKnowledgeRefs"),
-        "brandKnowledgeRefs": merge("brandKnowledgeRefs"),
-        "categoryKnowledgeRefs": merge("categoryKnowledgeRefs"),
-        "experiencePatternRefs": merge("experiencePatternRefs"),
-    }
-
-
-def _normalize_qualified_usage(item: dict[str, Any]) -> list[dict[str, Any]]:
-    raw = item.get("qualifiedKnowledgeUsage")
-    if not isinstance(raw, list):
-        usage = item.get("knowledgeUsage") if isinstance(item.get("knowledgeUsage"), dict) else {}
-        raw = usage.get("qualifiedKnowledge") if isinstance(usage.get("qualifiedKnowledge"), list) else []
-    out: list[dict[str, Any]] = []
-    for record in raw:
-        if not isinstance(record, dict):
-            continue
-        ref = _text(record.get("knowledgeRef"))
-        if not ref:
-            continue
-        out.append(
-            {
-                "knowledgeRef": ref,
-                "qualificationRequired": bool(record.get("qualificationRequired", True)),
-                "qualificationApplied": bool(record.get("qualificationApplied")),
-                "qualificationText": _text(record.get("qualificationText")) or None,
-            }
-        )
-    return out
 
 
 def _normalize_draft(
@@ -636,7 +421,7 @@ def _normalize_draft(
     core_answer = _text(content_plan.get("coreAnswer"))
     lead = {
         "problemHook": clean_blog_v2_paragraph(lead_raw.get("problemHook") or content_plan.get("coreQuestion")),
-        "coreSummary": clean_blog_v2_paragraph(lead_raw.get("coreSummary") or core_answer or "확인된 제품 특성과 실제 사용 경험을 함께 살펴보면 선택 기준이 더 분명해집니다."),
+        "coreSummary": clean_blog_v2_paragraph(lead_raw.get("coreSummary") or core_answer or "확인된 제품 정보 범위에서만 정리합니다."),
         "readerBenefit": clean_blog_v2_paragraph(lead_raw.get("readerBenefit") or content_plan.get("readerBenefit")),
     }
     planned_sections = {str(item.get("sectionId")): item for item in _as_list(content_plan.get("sections")) if isinstance(item, dict)}
@@ -655,23 +440,14 @@ def _normalize_draft(
         paragraphs = preserve_blog_v2_paragraphs(item.get("paragraphs") or item.get("body"))
         if not paragraphs:
             issues.append(_issue(CODE_SCHEMA_INVALID, "section paragraphs are required", extra={"sectionId": section_id}))
-        usage = _normalize_knowledge_usage(item, planned)
-        source_refs, evidence_from_source, usage_from_source = _split_refs(
-            [_text(ref) for ref in _as_list(item.get("sourceRefs") or item.get("source_refs")) if _text(ref)]
-            + [_text(ref) for ref in _as_list(item.get("evidenceRefs") or item.get("evidence_refs")) if _text(ref)]
-        )
-        usage = _merge_usage(usage, usage_from_source)
-        evidence_refs = list(evidence_from_source)
         sections.append(
             {
                 "sectionId": section_id,
                 "heading": _text(item.get("heading") or planned.get("headingIntent") or planned.get("userQuestion")),
                 "paragraphs": paragraphs,
                 "bullets": [clean_blog_v2_paragraph(value) for value in _as_list(item.get("bullets")) if clean_blog_v2_paragraph(value)],
-                "sourceRefs": source_refs,
-                "evidenceRefs": evidence_refs,
-                "knowledgeUsage": usage,
-                "qualifiedKnowledgeUsage": _normalize_qualified_usage(item),
+                "sourceRefs": [_text(ref) for ref in _as_list(item.get("sourceRefs") or item.get("source_refs")) if _text(ref)],
+                "evidenceRefs": [_text(ref) for ref in _as_list(item.get("evidenceRefs") or item.get("evidence_refs")) if _text(ref)],
                 "imageStatus": "PENDING",
             }
         )
@@ -714,7 +490,6 @@ def _normalize_faq(raw: dict[str, Any], content_plan: dict[str, Any], issues: li
         for item in _as_list(content_plan.get("faqPlan"))
         if isinstance(item, dict) and _text(item.get("question")) and _text(item.get("status")).upper() == "SUPPORTED"
     }
-    max_count = len(allowed)
     out = []
     for item in _as_list(raw.get("faq")):
         if not isinstance(item, dict):
@@ -722,17 +497,14 @@ def _normalize_faq(raw: dict[str, Any], content_plan: dict[str, Any], issues: li
         question = _text(item.get("question"))
         if not question:
             continue
-        exact = question in allowed
-        rephrase_ok = (not exact) and max_count > 0 and len(out) < max_count
-        if not exact and not rephrase_ok:
+        if question not in allowed:
             issues.append(_issue(CODE_FAQ_BOUNDARY, "FAQ is outside faqPlan", extra={"question": question}))
             continue
-        source_refs, evidence_refs, _usage = _split_refs([_text(ref) for ref in _as_list(item.get("sourceRefs")) if _text(ref)])
         out.append(
             {
                 "question": question,
                 "answer": clean_blog_v2_paragraph(item.get("answer")),
-                "sourceRefs": source_refs + evidence_refs,
+                "sourceRefs": [_text(ref) for ref in _as_list(item.get("sourceRefs")) if _text(ref)],
             }
         )
     return out
@@ -754,10 +526,9 @@ def _check_faq_boundary(draft: dict[str, Any], content_plan: dict[str, Any], iss
         for item in _as_list(content_plan.get("faqPlan"))
         if isinstance(item, dict) and _text(item.get("status")).upper() == "SUPPORTED"
     }
-    faq = [item for item in _as_list(draft.get("faq")) if _text(item.get("question"))]
-    extra = [item for item in faq if _text(item.get("question")) not in allowed]
-    if extra and len(faq) > len(allowed):
-        issues.append(_issue(CODE_FAQ_BOUNDARY, "FAQ question is not in supported faqPlan"))
+    for item in _as_list(draft.get("faq")):
+        if _text(item.get("question")) not in allowed:
+            issues.append(_issue(CODE_FAQ_BOUNDARY, "FAQ question is not in supported faqPlan"))
 
 
 def _section_allowed_refs(planned: dict[str, Any]) -> set[str]:
@@ -773,10 +544,6 @@ def _section_allowed_refs(planned: dict[str, Any]) -> set[str]:
         else:
             allowed.add(_text(item))
     allowed.update(_text(ref) for ref in _as_list(planned.get("sourceRefs")))
-    allowed.update(_knowledge_ref_list(planned.get("productKnowledgeRefs")))
-    allowed.update(_knowledge_ref_list(planned.get("categoryKnowledgeRefs")))
-    allowed.update(_knowledge_ref_list(planned.get("brandKnowledgeRefs")))
-    allowed.update(_knowledge_ref_list(planned.get("experiencePatternRefs")))
     return {item for item in allowed if item}
 
 
@@ -837,9 +604,9 @@ def _check_restricted_and_experience(public_text: str, catalogs: dict[str, Any],
 def _check_general_knowledge(public_text: str, catalogs: dict[str, Any], issues: list[dict[str, Any]]) -> None:
     if catalogs["allowGeneralKnowledge"]:
         return
-    known = known_knowledge_blob(catalogs)
+    known = " ".join(_text(item.get("statement")) for item in catalogs["facts"])
     for hint in SCIENCE_LEAK_HINTS:
-        if hint in public_text and hint.lower() not in known:
+        if hint in public_text and hint not in known:
             issues.append(_issue(CODE_GENERAL_KNOWLEDGE_LEAKAGE, "source-external scientific claim generated", extra={"term": hint}))
 
 
@@ -847,13 +614,7 @@ def _check_internal_tokens(public_text: str, issues: list[dict[str, Any]]) -> No
     for token in INTERNAL_TOKENS:
         if token in public_text:
             issues.append(_issue(CODE_WRITER_OUTPUT_REJECTED, "internal metadata leaked into public copy", extra={"token": token}))
-    if (
-        re.search(r"\bEV-[A-Za-z0-9-]+", public_text)
-        or re.search(r"\bAP-[A-Za-z0-9-]+", public_text)
-        or re.search(r"\bCK-[A-Za-z0-9-]+", public_text)
-        or re.search(r"\bPK-[A-Za-z0-9-]+", public_text)
-        or re.search(r"\bXP-[A-Za-z0-9-]+", public_text)
-    ):
+    if re.search(r"\bEV-[A-Za-z0-9-]+", public_text) or re.search(r"\bAP-[A-Za-z0-9-]+", public_text):
         issues.append(_issue(CODE_WRITER_OUTPUT_REJECTED, "internal evidence/appeal id leaked into public copy"))
 
 
@@ -865,9 +626,15 @@ def _check_title_preservation(draft: dict[str, Any], issues: list[dict[str, Any]
 
 
 def _source_usage(draft: dict[str, Any], content_plan: dict[str, Any]) -> dict[str, Any]:
-    used = collect_used_knowledge(draft)
-    facts_used: list[str] = list(used["facts"])
-    evidence_used: list[str] = list(used["evidence"])
+    facts_used: list[str] = []
+    evidence_used: list[str] = []
+    for section in _as_list(draft.get("sections")):
+        for ref in _as_list(section.get("sourceRefs")):
+            if ref not in facts_used:
+                facts_used.append(ref)
+        for ref in _as_list(section.get("evidenceRefs")):
+            if ref not in evidence_used:
+                evidence_used.append(ref)
     planned_facts: list[str] = []
     for section in _as_list(content_plan.get("sections")):
         for item in _as_list(section.get("factsToUse")):
@@ -880,43 +647,7 @@ def _source_usage(draft: dict[str, Any], content_plan: dict[str, Any]) -> dict[s
         "evidenceUsed": evidence_used,
         "unusedPlannedFacts": unused,
         "unsupportedFactGenerated": False,
-        "productKnowledgeUsed": list(used["product"]),
-        "brandKnowledgeUsed": list(used["brand"]),
-        "categoryKnowledgeUsed": list(used["category"]),
-        "experiencePatternsUsed": list(used["experience"]),
     }
-
-
-def _planned_fact_ids(planned: dict[str, Any]) -> list[str]:
-    ids: list[str] = []
-    for item in _as_list(planned.get("factsToUse")) + _as_list(planned.get("sourceRefs")):
-        fact_id = _text(item.get("factId") or item.get("sourceRef") if isinstance(item, dict) else item)
-        if fact_id and fact_id not in ids:
-            ids.append(fact_id)
-    return ids
-
-
-def _safe_statement(text: str, restricted: list[str]) -> str:
-    value = _text(text)
-    if not value:
-        return ""
-    blocked = list(restricted) + [
-        "함량이 높아",
-        "염색력이 우수",
-        "시중 최고",
-        "압도적",
-        "대부분 고객",
-        "임상 시험",
-        "시험 성적",
-        "단백질 공급",
-        "자연주의 철학",
-        "유기농 원료만",
-    ]
-    if any(term and term in value for term in blocked):
-        return ""
-    if len(value) > 180:
-        value = value[:180].rstrip()
-    return value.replace(".", " ").replace(";", " ").strip()
 
 
 def _fixture_writer_output(
@@ -929,138 +660,57 @@ def _fixture_writer_output(
     titles = []
     for item in _as_list(content_plan.get("workingTitleCandidates"))[:3]:
         if isinstance(item, dict) and _text(item.get("title")):
-            title = _text(item.get("title"))
-            if any(token in title for token in ("말할 수 있는", "확인할 수 있는 범위", "보기 전 체크할 점")):
-                title = f"{_text(blog_context.get('topic')) or '제품'} 고민과 확인된 사용 기준"
-            titles.append({"title": title, "angle": item.get("angle"), "primaryIntent": item.get("primaryIntent")})
+            titles.append({"title": _text(item.get("title")), "angle": item.get("angle"), "primaryIntent": item.get("primaryIntent")})
     if not titles:
-        titles = [{"title": _text(blog_context.get("topic")) or "반복되는 관리 고민과 제품 선택 기준", "angle": intent_analysis.get("primaryIntent"), "primaryIntent": intent_analysis.get("primaryIntent")}]
-    marketing = intent_analysis.get("marketingIntent") if isinstance(intent_analysis.get("marketingIntent"), dict) else {}
-    problem = _text(
-        marketing.get("customerProblem")
-        or content_plan.get("coreQuestion")
-        or blog_context.get("audienceProblem")
-        or "반복되는 관리가 신경 쓰일 수 있습니다."
-    )
-    core = _text(content_plan.get("coreAnswer") or marketing.get("coreMarketingMessage"))
+        titles = [{"title": _text(blog_context.get("topic")) or "확인된 제품 정보", "angle": intent_analysis.get("primaryIntent"), "primaryIntent": intent_analysis.get("primaryIntent")}]
+    problem = _text(content_plan.get("coreQuestion") or blog_context.get("audienceProblem") or "사용 전에 확인할 항목이 궁금할 수 있습니다.")
+    core = _text(content_plan.get("coreAnswer"))
     if not core:
-        core = (
-            "확인된 제품 특성과 실제 사용 경험을 함께 보면, 지금 필요한 선택 기준이 더 분명해집니다."
-            if has_source
-            else "지금은 확인된 사용 맥락을 중심으로 다음 선택에 도움이 되는 질문만 정리합니다."
-        )
-    benefit = _text(content_plan.get("readerBenefit") or "이 글을 읽으면 고민과 제품 특성, 실제 사용 경험을 연결해 볼 수 있습니다.")
-    qualified_ids = qualified_category_ids(catalogs)
+        core = "현재 확인된 제품 정보 범위에서만 정리합니다. 확인되지 않은 효과는 단정하지 않습니다."
+    benefit = _text(content_plan.get("readerBenefit") or "무엇을 확인할 수 있고 무엇을 확인할 수 없는지 구분할 수 있습니다.")
     sections = []
     for planned in _as_list(content_plan.get("sections")):
         if not isinstance(planned, dict):
             continue
-        fact_ids = _planned_fact_ids(planned)
-        fact_lines = []
-        for fact_id in fact_ids:
-            statement = _safe_statement((catalogs["factById"].get(fact_id) or {}).get("statement"), catalogs["restrictedTerms"])
-            if statement:
-                fact_lines.append(statement)
+        fact_lines = [_text(item.get("statement")) for item in _as_list(planned.get("factsToUse")) if _text(item.get("statement") if isinstance(item, dict) else "")]
         evidence_note = ""
-        evidence_refs = []
-        for item in _as_list(planned.get("evidenceToUse")):
-            ref = _text(item.get("evidenceRef") if isinstance(item, dict) else item)
-            if ref:
-                evidence_refs.append(ref)
-        if evidence_refs and catalogs["evidence"]:
-            snippet = _safe_statement(catalogs["evidence"][0].get("statement"), catalogs["restrictedTerms"])
-            if snippet:
-                evidence_note = f"실제 사용자 경험 중에는 '{snippet}'와 같은 반응이 확인됩니다."
-        product_refs = _knowledge_ref_list(planned.get("productKnowledgeRefs"))
-        brand_refs = _knowledge_ref_list(planned.get("brandKnowledgeRefs"))
-        category_refs = _knowledge_ref_list(planned.get("categoryKnowledgeRefs"))
-        experience_refs = _knowledge_ref_list(planned.get("experiencePatternRefs"))
-        role = _text(planned.get("marketingRole")).upper()
-        heading = {
-            "EMPATHY": "반복되는 고민, 어디서부터 보면 좋을까",
-            "EDUCATION": "선택 전에 알아두면 좋은 기본 원리",
-            "PRODUCT_RELEVANCE": "실제 제품을 볼 때 확인할 점",
-            "SOCIAL_PROOF": "실제 사용자들이 자주 말한 경험",
-            "EXPECTATION_SETTING": "기대치를 어떻게 맞출까",
-            "CTA": "다음으로 비교해 보면 좋은 포인트",
-        }.get(role) or _text(planned.get("userQuestion") or planned.get("headingIntent") or "선택 기준을 정리하면")
-        used_qualified = [ref for ref in category_refs if ref in qualified_ids]
-        qualifier = "일부 실험 조건에서는 해석의 차이가 있어 일반 효능으로 단정하지 않습니다."
-        if role == "EMPATHY" or (not has_source and role != "SOCIAL_PROOF"):
+        if planned.get("evidenceToUse") and catalogs["evidence"]:
+            snippet = _text(catalogs["evidence"][0].get("statement"))
+            if snippet and not any(term and term in snippet for term in catalogs["restrictedTerms"]):
+                evidence_note = f"고객 표현 중에는 '{snippet}'와 같은 이야기도 있습니다."
+        heading = _text(planned.get("userQuestion") or planned.get("headingIntent") or "확인할 내용")
+        if has_source and fact_lines:
             paragraphs = [
-                "반복되는 관리 고민이 생기면 색만 고르기 전에 기준을 먼저 살펴볼 수 있습니다.",
-                "제품 특성과 실제 사용 경험을 함께 보면 선택 기준을 이해할 수 있습니다.",
+                f"{heading.rstrip('?')}에 대해 확인된 정보부터 보겠습니다.",
+                f"현재 자료에서 확인되는 내용은 {fact_lines[0]}입니다.",
             ]
-            if has_source:
-                paragraphs.append("확인된 제품 정보와 후기를 연결하면 다음 선택을 준비할 수 있습니다.")
-        elif role == "EDUCATION":
-            paragraphs = [
-                "제품을 고를 때 색이나 향만 보면 기준이 흔들릴 수 있습니다.",
-                "카테고리의 작동 방식을 먼저 정리하면 제품 비교가 더 분명해질 수 있습니다.",
-            ]
-            for ref in category_refs[:1]:
-                item = (catalogs.get("categoryById") or {}).get(ref) or {}
-                statement = _safe_statement(item.get("statement") or item.get("topic"), catalogs["restrictedTerms"])
-                if statement:
-                    if ref in qualified_ids:
-                        paragraphs.append(f"{qualifier} {statement}")
-                    else:
-                        paragraphs.append(f"관련 연구에서는 {statement} 점을 참고할 수 있습니다.")
-            if fact_lines and len(paragraphs) < 3:
-                paragraphs.append(f"실제 제품을 볼 때는 {fact_lines[0]}를 확인할 수 있습니다.")
-        elif role in {"PRODUCT_RELEVANCE", "CTA"} or (has_source and not category_refs and fact_lines and role != "SOCIAL_PROOF"):
-            paragraphs = ["그렇다면 실제 제품을 볼 때 확인할 점을 정리할 수 있습니다."]
-            if fact_lines:
-                paragraphs.append(f"{fact_lines[0]}를 공식 안내에서 확인할 수 있습니다.")
-            first_pk = (catalogs.get("productById") or {}).get(product_refs[0]) if product_refs else {}
-            pk_statement = _safe_statement((first_pk or {}).get("statement"), catalogs["restrictedTerms"])
-            if pk_statement and len(paragraphs) < 3:
-                paragraphs.append(f"{pk_statement} 점도 함께 볼 수 있습니다.")
-            elif len(paragraphs) < 3:
-                paragraphs.append("확인된 제품 특성과 공식 사용 안내를 기준으로 비교할 수 있습니다.")
+            if len(fact_lines) > 1:
+                paragraphs.append(f"이어서 {fact_lines[1]} 기준으로 준비하면 됩니다.")
+            else:
+                paragraphs.append("자료에 없는 시간이나 효과는 임의로 보태지 않습니다.")
+            if evidence_note:
+                paragraphs.append(evidence_note)
         else:
             paragraphs = [
-                "실제 사용자들이 반복해서 말하는 경험을 함께 볼 수 있습니다.",
-                "리뷰에서 반복적으로 언급되는 반응이 있습니다.",
+                f"{heading.rstrip('?')}는 지금 확인된 자료만으로는 자세히 단정하기 어렵습니다.",
+                "확인되지 않은 성분 설명이나 효과를 채워 넣지 않고, 알 수 있는 범위만 남깁니다.",
             ]
-            if evidence_note:
-                paragraphs.append(evidence_note if evidence_note.endswith("습니다.") or evidence_note.endswith("습니다") else evidence_note.rstrip(".") + " 점이 있습니다.")
-            elif fact_lines:
-                paragraphs.append(f"{fact_lines[0]}와 함께 보면 기대치를 조정할 수 있습니다.")
-        target_len = 3 if has_source else 2
-        if used_qualified and not any(hint in " ".join(paragraphs) for hint in QUALIFIER_HINTS):
-            if len(paragraphs) >= target_len:
-                paragraphs[target_len - 1] = qualifier
-            else:
-                paragraphs.append(qualifier)
-        if len(paragraphs) > target_len:
-            paragraphs = paragraphs[:target_len]
-        while len(paragraphs) < target_len:
-            paragraphs.append("확인된 특성과 사용 경험을 함께 보면 다음 선택이 더 분명해질 수 있습니다.")
-        qualified_usage = [
-            {
-                "knowledgeRef": ref,
-                "qualificationRequired": True,
-                "qualificationApplied": True,
-                "qualificationText": "일부 실험 조건에서는",
-            }
-            for ref in used_qualified
-        ]
         sections.append(
             {
                 "sectionId": planned.get("sectionId"),
-                "heading": heading,
+                "heading": heading if heading.endswith("?") or heading.endswith("요") else heading,
                 "paragraphs": paragraphs,
-                "bullets": fact_lines[2:3],
-                "sourceRefs": fact_ids,
-                "evidenceRefs": evidence_refs,
-                "knowledgeUsage": {
-                    "productKnowledgeRefs": product_refs,
-                    "brandKnowledgeRefs": brand_refs,
-                    "categoryKnowledgeRefs": category_refs,
-                    "experiencePatternRefs": experience_refs,
-                },
-                "qualifiedKnowledgeUsage": qualified_usage,
+                "bullets": fact_lines[1:] if len(fact_lines) > 2 else [],
+                "sourceRefs": [
+                    _text(item.get("factId") if isinstance(item, dict) else item)
+                    for item in _as_list(planned.get("factsToUse"))
+                    if _text(item.get("factId") if isinstance(item, dict) else item)
+                ],
+                "evidenceRefs": [
+                    _text(item.get("evidenceRef") if isinstance(item, dict) else item)
+                    for item in _as_list(planned.get("evidenceToUse"))
+                    if _text(item.get("evidenceRef") if isinstance(item, dict) else item)
+                ],
                 "imageStatus": "PENDING",
             }
         )
@@ -1074,17 +724,16 @@ def _fixture_writer_output(
             fact = catalogs["factById"].get(ref)
             if fact:
                 statements.append(_text(fact.get("statement")))
-        answer = "처음 사용할 때는 공식 사용 안내와 실제 후기에서 반복되는 포인트를 함께 보면 됩니다."
+        answer = "확인된 자료 기준으로만 안내합니다."
         if statements:
-            answer = f"{statements[0]}를 기준으로 공식 사용 안내와 후기를 비교할 수 있습니다."
+            answer = f"{statements[0]} 범위에서 확인하면 됩니다."
         faq.append({"question": _text(item.get("question")), "answer": answer, "sourceRefs": refs})
     cta_type = _text((content_plan.get("ctaPlan") or {}).get("type")).upper() or "NONE"
-    product_name = _text(blog_context.get("topic")) or "이 제품"
     cta_text = {
-        "CHECK_PRODUCT_INFO": f"관리 방식과 사용 경험이 맞는지 보고 있다면, {product_name}의 공식 사용법과 실제 구매자 후기를 비교해 보세요.",
-        "APPLY_GUIDE": "확인된 사용 순서와 본인 상황을 맞춰 본 뒤 공식 안내를 다시 살펴보세요.",
-        "READ_MORE": "비슷한 고민을 가진 사용 경험과 공식 안내를 더 살펴보세요.",
-        "ASK_EXPERIENCE": "사용 전 궁금한 점은 공식 안내와 반복되는 후기 포인트를 기준으로 확인해 보세요.",
+        "CHECK_PRODUCT_INFO": "공식 제품 정보에서 사용 순서를 한 번 더 확인해 보세요.",
+        "APPLY_GUIDE": "확인된 순서대로 준비 과정을 맞춰 보세요.",
+        "READ_MORE": "관련 안내를 더 살펴보세요.",
+        "ASK_EXPERIENCE": "사용 전 궁금한 점을 제품 안내에서 확인해 보세요.",
         "NONE": None,
     }.get(cta_type)
     keyword_plan = intent_analysis.get("keywordPlan") if isinstance(intent_analysis.get("keywordPlan"), dict) else {}
@@ -1096,22 +745,13 @@ def _fixture_writer_output(
         "faq": faq,
         "conclusion": {
             "summaryPoints": [
-                "고객 고민과 확인된 제품 특성, 실제 사용 경험을 함께 보면 선택 기준을 이해할 수 있습니다.",
-                "확인되지 않은 효과는 약속하지 않고 본인 상황에 맞는지를 기준으로 볼 수 있습니다.",
+                "확인된 제품 정보 범위만 정리했습니다.",
+                "자료에 없는 효과는 단정하지 않았습니다.",
             ],
-            "actionGuidance": _text((content_plan.get("conclusionPlan") or {}).get("judgmentCriteria")) or "공식 사용 안내와 반복되는 후기 포인트를 기준으로 비교할 수 있습니다.",
-            "closingQuestion": _text((content_plan.get("conclusionPlan") or {}).get("closingQuestion")) or "지금 가장 중요한 기준은 무엇인가요?",
+            "actionGuidance": _text((content_plan.get("conclusionPlan") or {}).get("judgmentCriteria")) or "공식 자료에 있는 항목만 기준으로 삼으면 됩니다.",
+            "closingQuestion": _text((content_plan.get("conclusionPlan") or {}).get("closingQuestion")) or "사용 전에 어떤 항목을 더 확인하고 싶으신가요?",
         },
         "cta": {"type": cta_type, "text": cta_text},
         "seoKeywords": [_text(keyword_plan.get("primaryKeyword"))] + [_text(item) for item in _as_list(keyword_plan.get("relatedKeywords")) if _text(item)],
         "draftWarnings": [] if has_source else ["SPARSE_SOURCE"],
-        "writerMode": WRITER_MODE,
-        "marketingExecution": {
-            "coreMarketingMessage": _text(marketing.get("coreMarketingMessage")),
-            "customerProblemAddressed": problem,
-            "productValueCommunicated": "confirmed product characteristics" if has_source else "",
-            "educationValueDelivered": "category education when verified knowledge exists",
-            "socialProofUsed": "corpus or review patterns when planned",
-            "ctaIntent": cta_type,
-        },
     }

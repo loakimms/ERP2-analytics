@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest';
+import {
+	REQUIRED_HOST_AGENT_MANAGE_NO,
+	REQUIRED_HOST_AGENT_VERSION,
+	VISIT_PATH_CAPABLE_AGENT_RELEASES,
+	isVisitPathCapableRelease,
+} from './hostAgentRelease';
+
+describe('isVisitPathCapableRelease', () => {
+	it('allows only the exact approved release', () => {
+		expect(isVisitPathCapableRelease('2026.10.24-visit-release-guard', '20261024-1930')).toBe(true);
+	});
+
+	it('requires the required Host Agent release to be visit-path capable', () => {
+		expect(isVisitPathCapableRelease(REQUIRED_HOST_AGENT_VERSION, REQUIRED_HOST_AGENT_MANAGE_NO)).toBe(true);
+	});
+
+	it('blocks legacy releases regardless of manage-number size', () => {
+		expect(isVisitPathCapableRelease('2026.10.19-page-metrics-badge-sampling', '20261019-1310')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.10.22-store-visit-path-excel', '20261022-2310')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.10.24-local-admin-update-only', '20261024-1300')).toBe(false);
+		expect(isVisitPathCapableRelease('2099.12.31-future', '20991231-9999')).toBe(false);
+	});
+
+	it('blocks mismatched pairs and unknown values', () => {
+		expect(isVisitPathCapableRelease('2026.10.24-visit-release-guard', '20261024-1931')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.10.24-local-admin-update-only', '20261024-1930')).toBe(false);
+		expect(isVisitPathCapableRelease('', '20261024-1930')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.10.24-visit-release-guard', null)).toBe(false);
+		expect(isVisitPathCapableRelease(undefined, undefined)).toBe(false);
+	});
+
+	it('keeps the approved list explicit', () => {
+		expect(VISIT_PATH_CAPABLE_AGENT_RELEASES).toEqual([{ version: '2026.10.24-visit-release-guard', manageNo: '20261024-1930' }]);
+	});
+});

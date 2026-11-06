@@ -62,6 +62,7 @@ from qna_expert_analysis import (
     build_qna_quality_issues,
     run_qna_analysis,
 )
+from review_reply_safety_conditions import VERDICT_NARROWED, assess_stop_guidance
 from settings_store import get_api_settings
 
 
@@ -1228,10 +1229,31 @@ def _build_qna_category_guidance(qna_row: CommerceQnaRaw) -> list[str]:
     return guidance_map.get(topic, guidance_map["일반"])
 
 
+def _qna_stop_guidance_issue(text: object) -> str | None:
+    """Covers HR-01 only (stop guidance narrowed or contradicted); not a general medical-claim check."""
+    result = assess_stop_guidance(text)
+    if not result["blocking"]:
+        return None
+    finding = next((f for f in result["findings"] if f["type"] == result["verdict"]), None)
+    sentence = str((finding or {}).get("sentence") or "").strip()
+    if result["verdict"] == VERDICT_NARROWED:
+        qualifier = str((finding or {}).get("qualifier") or "").strip()
+        reason = f"이상 시 '즉시 사용 중단' 안내를 '{qualifier}' 같은 조건으로 좁혔습니다"
+    else:
+        reason = "증상이 있어도 계속 사용하거나 중단할 필요가 없다고 안내했습니다"
+    return (
+        f"{reason}: \"{sentence}\" "
+        "이상이 있으면 즉시 사용을 중단하고, 증상이 계속되면 전문의와 상담하도록 고쳐 주세요."
+    )
+
+
 def _validate_qna_generated_text(qna_row: CommerceQnaRaw, draft_text: str) -> list[str]:
     text0 = _collapse_ws_text(draft_text, 2000)
     lowered = text0.lower()
     issues: list[str] = []
+    stop_issue = _qna_stop_guidance_issue(draft_text)
+    if stop_issue:
+        issues.append(stop_issue)
     banned_patterns = [
         ("100%", "근거 없는 100% 확정 표현을 쓰지 마세요."),
         ("무조건", "근거 없는 단정 표현(무조건)을 쓰지 마세요."),
@@ -1888,6 +1910,10 @@ def _submit_qna_draft(db: Session, *, draft_id: str) -> QnaDraftSubmitResponse:
     draft_text = _collapse_ws_text(getattr(draft_row, "draft_text", None), 4000)
     if not draft_text:
         raise HTTPException(status_code=400, detail="draft_text empty")
+    # Always re-checked on the exact text sent below, regardless of earlier validation results.
+    stop_issue = _qna_stop_guidance_issue(draft_text)
+    if stop_issue:
+        raise HTTPException(status_code=409, detail=f"safety_stop_condition_narrowed: {stop_issue}")
 
     if kind == "customer":
         answer_content_id = str(getattr(qna_row, "answer_content_id", "") or "").strip()

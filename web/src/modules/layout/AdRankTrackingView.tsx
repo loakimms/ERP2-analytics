@@ -369,7 +369,7 @@ const AdRankTrackingDetail: React.FC<DetailProps> = ({ product, apiBaseUrl, onBa
 		const existing = new Map(product.keywords.map((kw) => [kw.keyword, kw] as const));
 		for (const keyword of parseKeywords(keywordInput)) {
 			if (!existing.has(keyword)) {
-				existing.set(keyword, { id: 0, keyword, isActive: true });
+				existing.set(keyword, { id: 0, keyword, isActive: false });
 			}
 		}
 		const nextKeywords = Array.from(existing.values());
@@ -535,19 +535,7 @@ const AdRankTrackingDetail: React.FC<DetailProps> = ({ product, apiBaseUrl, onBa
 	}, [keywordTargets, targetKeywordFilter, targetSortDir, targetSortKey]);
 
 	const visibleTargetKeys = useMemo(() => visibleKeywordTargets.map((target) => targetKey(target)), [visibleKeywordTargets]);
-	const targetKeySet = useMemo(() => new Set(keywordTargets.map((target) => targetKey(target))), [keywordTargets]);
-	const selectedVisibleTargetCount = visibleTargetKeys.filter((key) => selectedTargetKeys.includes(key)).length;
-	const hiddenSelectedTargetCount = Math.max(0, selectedTargetKeys.length - selectedVisibleTargetCount);
-	const allVisibleTargetsSelected = visibleTargetKeys.length > 0 && selectedVisibleTargetCount === visibleTargetKeys.length;
-	const someVisibleTargetsSelected = selectedVisibleTargetCount > 0 && !allVisibleTargetsSelected;
-
-	useEffect(() => {
-		setSelectedTargetKeys((prev) => {
-			if (prev.length === 0) return prev;
-			const next = prev.filter((key) => targetKeySet.has(key));
-			return next.length === prev.length ? prev : next;
-		});
-	}, [targetKeySet]);
+	const allVisibleTargetsSelected = visibleTargetKeys.length > 0 && visibleTargetKeys.every((key) => selectedTargetKeys.includes(key));
 
 	const toggleSelectAllTargets = () => {
 		setSelectedTargetKeys((prev) => {
@@ -769,7 +757,7 @@ const AdRankTrackingDetail: React.FC<DetailProps> = ({ product, apiBaseUrl, onBa
 				<div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', marginBottom: 10 }}>
 					<div>
 						<div className="card-title">광고 진단 키워드</div>
-						<div className="card-caption">등록한 키워드는 바로 수집 대상이 됩니다. 필요 없는 키워드는 체크를 해제해 광고 순위 수집에서 제외할 수 있습니다. 내 상품 추적 키워드는 더 이상 자동으로 가져오지 않습니다.</div>
+						<div className="card-caption">등록한 키워드는 후보가 되며, 수집 대상으로 체크한 키워드만 광고 순위 수집에 사용합니다. 내 상품 추적 키워드는 더 이상 자동으로 가져오지 않습니다.</div>
 					</div>
 					<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
 						<span style={chipStyle('ok')}>후보 {product.keywords.length}개</span>
@@ -780,12 +768,12 @@ const AdRankTrackingDetail: React.FC<DetailProps> = ({ product, apiBaseUrl, onBa
 					<textarea
 						className="input"
 						style={{ minHeight: 70, flex: 1, resize: 'vertical' }}
-						placeholder="진단 키워드를 줄바꿈 또는 쉼표로 입력하세요. 등록 즉시 수집 대상에 포함됩니다."
+						placeholder="후보 키워드를 줄바꿈 또는 쉼표로 입력하세요. 등록 후 체크해야 수집 대상이 됩니다."
 						value={keywordInput}
 						onChange={(e) => setKeywordInput(e.target.value)}
 					/>
 					<button type="button" className="btn-primary" onClick={addKeywords} disabled={!keywordInput.trim() || savingKeywords}>
-						{savingKeywords ? '저장 중...' : '키워드 등록'}
+						{savingKeywords ? '저장 중...' : '후보 등록'}
 					</button>
 				</div>
 				<div className="rank-product-keywords">
@@ -852,7 +840,6 @@ const AdRankTrackingDetail: React.FC<DetailProps> = ({ product, apiBaseUrl, onBa
 							<span style={{ color: '#94a3b8', fontSize: 12, fontWeight: 700 }}>
 								선택 {selectedTargetKeys.length.toLocaleString()} / 표시 {visibleKeywordTargets.length.toLocaleString()}
 								{targetKeywordFilter.trim() ? ` (전체 ${keywordTargets.length.toLocaleString()})` : ''}
-								{hiddenSelectedTargetCount > 0 ? ` · 숨김 선택 ${hiddenSelectedTargetCount.toLocaleString()}` : ''}
 							</span>
 							<input
 								className="input"
@@ -889,7 +876,7 @@ const AdRankTrackingDetail: React.FC<DetailProps> = ({ product, apiBaseUrl, onBa
 							</button>
 							{selectedTargetKeys.length > 0 ? (
 								<button type="button" className="btn-ghost" onClick={() => setSelectedTargetKeys([])} disabled={savingBatch}>
-									전체 선택 해제
+									선택 해제
 								</button>
 							) : null}
 						</div>
@@ -901,9 +888,6 @@ const AdRankTrackingDetail: React.FC<DetailProps> = ({ product, apiBaseUrl, onBa
 											<input
 												type="checkbox"
 												checked={allVisibleTargetsSelected}
-												ref={(el) => {
-													if (el) el.indeterminate = someVisibleTargetsSelected;
-												}}
 												onChange={toggleSelectAllTargets}
 												disabled={visibleKeywordTargets.length === 0 || savingBatch}
 												aria-label="표시 중인 기준 순위 전체 선택"

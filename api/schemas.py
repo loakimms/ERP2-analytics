@@ -730,6 +730,10 @@ class ReviewReplyDraftResponse(ModelNameCompatibleBaseModel):
     rejection_comment: str | None = None
     rejection_problem_summary: str | None = None
     rejection_analysis: dict = Field(default_factory=dict)
+    ai_review_verdict: str | None = None
+    ai_review_reason: str | None = None
+    ai_review_codes: list[str] = Field(default_factory=list)
+    ai_review_needs_admin_review: bool = False
 
 
 class ReviewReplyDraftBatchGenerateRequest(BaseModel):
@@ -829,6 +833,16 @@ class ReviewWorkbenchDashboard(BaseModel):
     approved_count: int = 0
     rejected_count: int = 0
     rejection_history_count: int = 0
+    # Workflow stages: each review is counted in exactly one stage (current state, not cumulative).
+    unwritten_count: int = 0
+    rewrite_needed_count: int = 0
+    ai_review_waiting_count: int = 0
+    ai_review_hold_count: int = 0
+    approval_waiting_count: int = 0
+    posted_count: int = 0
+    posted_erp2_count: int = 0
+    posted_existing_count: int = 0
+    posted_enrichment_count: int = 0
 
 
 class ReviewWorkbenchItem(BaseModel):
@@ -847,6 +861,8 @@ class ReviewWorkbenchItem(BaseModel):
     reply_collect_status: str | None = None
     reply_status: str
     reply_status_label: str
+    workflow_stage: str = "unwritten"
+    posted_source: str | None = None
     draft_id: str | None = None
     draft_status: str | None = None
     draft_text: str | None = None
@@ -858,6 +874,11 @@ class ReviewWorkbenchItem(BaseModel):
     rejection_comment: str | None = None
     rejection_problem_summary: str | None = None
     rejection_analysis: dict = Field(default_factory=dict)
+    ai_review_verdict: str | None = None
+    ai_review_reason: str | None = None
+    ai_review_codes: list[str] = Field(default_factory=list)
+    ai_review_needs_admin_review: bool = False
+    review_hold_reasons: list[str] = Field(default_factory=list)
     can_rewrite_from_rejection: bool = False
     has_rejection_history: bool = False
     rejection_history_count: int = 0
@@ -1079,10 +1100,12 @@ class ReviewReplyDraftBulkSubmitJobResponse(BaseModel):
     pending_targets: int = 0
     processed: int = 0
     succeeded: int = 0
+    held: int = 0
     failed: int = 0
     skipped: int = 0
     existing_reply_completed: int = 0
     existing_reply_enrichment: int = 0
+    terminal_completed: int = 0
     cancel_requested: bool = False
     detail: str | None = None
     started_at: datetime | None = None
@@ -1480,6 +1503,8 @@ class MenuSyncTableSummary(BaseModel):
     file_name: str
     row_count: int = 0
     source_row_count: int | None = None
+    blocked_reason: str | None = None
+    skipped_reason: str | None = None
 
 
 class MenuSyncMenuSummary(BaseModel):
@@ -1515,6 +1540,10 @@ class MenuSyncImportResponse(BaseModel):
     menus: list[str] = Field(default_factory=list)
     imported_tables: list[MenuSyncTableSummary] = Field(default_factory=list)
     detail: str | None = None
+    sync_status: str = "SUCCESS"
+    skipped_datasets: list[str] = Field(default_factory=list)
+    source_image_tag: str | None = None
+    source_api_version: str | None = None
 
 
 class MenuSyncInventoryRequest(BaseModel):
@@ -1542,9 +1571,23 @@ class MenuSyncInventoryResponse(BaseModel):
     tables: list[MenuSyncInventoryTableItem] = Field(default_factory=list)
 
 
-ReviewWorkbenchStatusFilter = Literal["all", "new", "pending", "approved", "enrichment_target", "completed", "rejected"]
+ReviewWorkbenchStatusFilter = Literal[
+    "all",
+    "new",
+    "pending",
+    "approved",
+    "enrichment_target",
+    "completed",
+    "rejected",
+    "unwritten",
+    "ai_review_waiting",
+    "ai_review_hold",
+    "approval_waiting",
+    "posted",
+    "seller_recheck",
+]
 ReviewRatingFilter = Literal["1", "2", "3", "4", "5", "none"]
-ReviewReplyBulkStageId = Literal["generate", "approve", "reject", "submit", "backfill"]
+ReviewReplyBulkStageId = Literal["generate", "ai_review", "ai_recheck", "approve", "reject", "seller_recheck", "submit", "backfill"]
 
 
 class ReviewReplyBulkStagePreviewResponse(BaseModel):
@@ -1552,10 +1595,13 @@ class ReviewReplyBulkStagePreviewResponse(BaseModel):
     filtered_total: int = 0
     filter_summary: str | None = None
     generate_count: int = 0
+    ai_review_count: int = 0
+    ai_recheck_count: int = 0
     approve_count: int = 0
     reject_count: int = 0
     submit_count: int = 0
     backfill_count: int = 0
+    seller_recheck_count: int = 0
 
 
 class ReviewReplyBulkStageStartRequest(BaseModel):
@@ -1585,8 +1631,10 @@ class ReviewReplyBulkStageJobResponse(BaseModel):
     succeeded: int = 0
     failed: int = 0
     skipped: int = 0
+    held: int = 0
     existing_reply_completed: int = 0
     existing_reply_enrichment: int = 0
+    terminal_completed: int = 0
     cancel_requested: bool = False
     detail: str | None = None
     started_at: datetime | None = None

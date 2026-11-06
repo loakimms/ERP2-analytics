@@ -32,6 +32,19 @@ async function buildRoleProtectedHeadersWithRefreshFallback(getIdToken: GetIdTok
 	return await buildRoleProtectedHeaders(getIdToken, true);
 }
 
+async function mergeRoleProtectedHeaders(
+	getIdToken: GetIdTokenLike,
+	existingHeaders: Record<string, any> | undefined,
+	forceRefresh = false,
+): Promise<Record<string, any>> {
+	return {
+		...(existingHeaders || {}),
+		...(forceRefresh
+			? await buildRoleProtectedHeaders(getIdToken, true)
+			: await buildRoleProtectedHeadersWithRefreshFallback(getIdToken)),
+	};
+}
+
 export async function authRetryGet<T>(
 	client: AuthRetryClient,
 	getIdToken: GetIdTokenLike,
@@ -41,9 +54,7 @@ export async function authRetryGet<T>(
 	const request = async (forceRefresh = false) =>
 		await client.get(url, {
 			...(config || {}),
-			headers: forceRefresh
-				? await buildRoleProtectedHeaders(getIdToken, true)
-				: await buildRoleProtectedHeadersWithRefreshFallback(getIdToken),
+			headers: await mergeRoleProtectedHeaders(getIdToken, config?.headers, forceRefresh),
 		});
 	try {
 		return (await request(false)) as { data: T };
@@ -63,9 +74,7 @@ export async function authRetryPost<T>(
 	const request = async (forceRefresh = false) =>
 		await client.post(url, body, {
 			...(config || {}),
-			headers: forceRefresh
-				? await buildRoleProtectedHeaders(getIdToken, true)
-				: await buildRoleProtectedHeadersWithRefreshFallback(getIdToken),
+			headers: await mergeRoleProtectedHeaders(getIdToken, config?.headers, forceRefresh),
 		});
 	try {
 		return (await request(false)) as { data: T };

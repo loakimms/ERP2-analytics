@@ -15,6 +15,7 @@ from content_center_assets import register_content_asset_routes
 from content_shorts_audio import get_music_track, music_library, register_shorts_audio_routes
 from content_shorts_claims import claim_grounding_for_scenes
 from content_shorts_narration_fit import register_shorts_narration_fit_routes
+from content_shorts_render import register_shorts_render_routes
 from content_center_generate import artifact_to_dict, generate_artifact, generate_manual_artifact, generate_shorts_artifact, review_artifact
 from content_shorts import build_render_plan, build_scene_plan, build_visual_asset, estimate as shorts_estimate, music_eligibility, rank_music_tracks, resolve_shorts_config, scene_visual_prompt, shorts_registry
 from content_image_generation import content_image_path, content_image_prompt_for_channel, content_image_size_for_channel, generate_content_image
@@ -281,6 +282,7 @@ def register_content_center_routes(app, *, get_db_dep) -> None:
     register_content_asset_routes(app, get_db_dep=get_db_dep)
     register_shorts_audio_routes(app, get_db_dep=get_db_dep)
     register_shorts_narration_fit_routes(app, get_db_dep=get_db_dep)
+    register_shorts_render_routes(app, get_db_dep=get_db_dep)
 
     @app.post("/content/sku-scope/sync")
     def sync_sku_scope(db: Session = Depends(get_db_dep)):

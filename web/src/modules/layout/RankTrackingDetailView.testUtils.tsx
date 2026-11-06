@@ -2,7 +2,7 @@ import React from 'react';
 import { beforeEach, vi } from 'vitest';
 import { act, fireEvent, render, type RenderResult } from '@testing-library/react';
 import axios from 'axios';
-import { fetchKeywordDaily, fetchSearchwordDaily } from '../ads/adsApi';
+import { fetchKeywordDaily, fetchSearchwordDailyAll } from '../ads/adsApi';
 import { fetchPurchaseKeywordsDaily } from '../purchase/purchaseApi';
 import type { RankHistory } from './rankUtils';
 import type { RankTrackingDetailProduct } from './RankTrackingDetailView';
@@ -21,6 +21,7 @@ vi.mock('../ads/adsApi', () => {
 	return {
 		fetchKeywordDaily: vi.fn(),
 		fetchSearchwordDaily: vi.fn(),
+		fetchSearchwordDailyAll: vi.fn(),
 	};
 });
 
@@ -31,7 +32,8 @@ vi.mock('../purchase/purchaseApi', () => {
 });
 
 export const mockedAxios = axios as any;
-export const fetchSearchwordDailyMock = fetchSearchwordDaily as any;
+export const fetchSearchwordDailyMock = fetchSearchwordDailyAll as any;
+export const fetchSearchwordDailyAllMock = fetchSearchwordDailyAll as any;
 export const fetchKeywordDailyMock = fetchKeywordDaily as any;
 export const fetchPurchaseKeywordsDailyMock = fetchPurchaseKeywordsDaily as any;
 
@@ -93,6 +95,7 @@ export function registerRankTrackingDetailTestLifecycle(): void {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		fetchSearchwordDailyMock.mockResolvedValue([]);
+		fetchSearchwordDailyAllMock.mockResolvedValue([]);
 		fetchKeywordDailyMock.mockResolvedValue([]);
 		fetchPurchaseKeywordsDailyMock.mockResolvedValue([]);
 		mockedAxios.get.mockResolvedValue({ data: [] });

@@ -1,0 +1,659 @@
+/* 리뷰 관리 화면 전용 스타일. 전역 styles.css를 건드리지 않도록 .rw-root 아래로 한정한다. */
+.rw-root {
+  --rw-surface: rgba(15, 23, 42, 0.92);
+  --rw-surface-2: rgba(2, 6, 23, 0.6);
+  --rw-line: rgba(148, 163, 184, 0.16);
+  --rw-text: #f1f5f9;
+  --rw-muted: #94a3b8;
+  --rw-green: #22c55e;
+  --rw-blue: #60a5fa;
+  --rw-amber: #fbbf24;
+  --rw-red: #f87171;
+  --rw-violet: #a78bfa;
+  --rw-teal: #2dd4bf;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 상단 헤더: 제목 + 전역 필터 */
+.rw-root .rw-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--rw-line);
+  background: linear-gradient(135deg, rgba(6, 78, 59, 0.35), rgba(15, 23, 42, 0.92) 55%);
+}
+.rw-root .rw-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--rw-text);
+}
+.rw-root .rw-subtitle {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--rw-muted);
+}
+.rw-root .rw-header-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.rw-root .rw-header-filters .rw-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.rw-root .rw-header-filters .rw-field > span {
+  white-space: nowrap;
+}
+.rw-root .rw-date {
+  display: flex;
+  align-items: center;
+}
+.rw-root .rw-date .ads-controls {
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+}
+.rw-root .rw-date .ads-controls-left {
+  display: none;
+}
+.rw-root .rw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rw-muted);
+}
+.rw-root .rw-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.rw-root .rw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #d1fae5;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+.rw-root .rw-chip-btn {
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  opacity: 0.8;
+}
+.rw-root .rw-chip-btn:hover {
+  opacity: 1;
+}
+
+/* 페이지/영역 탭 */
+.rw-root .rw-page-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rw-root .rw-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--rw-surface-2);
+  border: 1px solid var(--rw-line);
+}
+.rw-root .rw-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.rw-root .rw-tab:hover {
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--rw-text);
+}
+.rw-root .rw-tab[aria-pressed='true'] {
+  background: #065f46;
+  border-color: #34d399;
+  color: #ecfdf5;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25);
+}
+.rw-root .rw-badge {
+  min-width: 22px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+  color: #0f172a;
+  background: var(--rw-amber);
+}
+.rw-root .rw-badge.is-muted {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+/* 공통 패널 */
+.rw-root .rw-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+.rw-root .rw-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rw-root .rw-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--rw-text);
+}
+.rw-root .rw-count {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--rw-muted);
+}
+.rw-root .rw-empty {
+  padding: 28px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--rw-line);
+  text-align: center;
+  font-size: 14px;
+  color: var(--rw-muted);
+}
+
+/* 리뷰 현황: 처리 필요 히어로 */
+.rw-root .rw-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 20px 22px;
+  border-radius: 16px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: linear-gradient(120deg, rgba(120, 53, 15, 0.45), rgba(15, 23, 42, 0.92) 60%);
+}
+.rw-root .rw-hero.is-clear {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: linear-gradient(120deg, rgba(6, 78, 59, 0.45), rgba(15, 23, 42, 0.92) 60%);
+}
+.rw-root .rw-hero-label {
+  font-size: 14px;
+  font-weight: 700;
+  color: #fde68a;
+}
+.rw-root .rw-hero.is-clear .rw-hero-label {
+  color: #a7f3d0;
+}
+.rw-root .rw-hero-value {
+  margin-top: 2px;
+  font-size: 40px;
+  line-height: 1.1;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  color: var(--rw-text);
+}
+.rw-root .rw-hero-value small {
+  margin-left: 4px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--rw-muted);
+}
+.rw-root .rw-hero-meta {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+.rw-root .rw-hero-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rw-root .rw-collect-latest {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--rw-text);
+}
+.rw-root .rw-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--rw-amber);
+}
+.rw-root .rw-dot.is-ok {
+  background: var(--rw-green);
+}
+.rw-root .rw-hero-cta {
+  padding: 12px 22px;
+  border-radius: 10px;
+  font-size: 15px;
+}
+
+/* KPI 카드 */
+.rw-root .rw-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+.rw-root .rw-kpi-grid.is-alerts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 1280px) {
+  .rw-root .rw-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.rw-root .rw-kpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 14px 16px 14px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--rw-line);
+  background: var(--rw-surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+}
+.rw-root button.rw-kpi {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.rw-root button.rw-kpi:hover {
+  transform: translateY(-1px);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+.rw-root .rw-kpi::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--rw-tone, #64748b);
+}
+.rw-root .rw-kpi .review-analysis-stat-label {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #cbd5e1;
+}
+.rw-root .rw-kpi .review-analysis-stat-value {
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: var(--rw-text);
+}
+.rw-root .rw-kpi .rw-kpi-hint {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rw-muted);
+}
+.rw-root .rw-kpi.is-action .review-analysis-stat-value {
+  color: var(--rw-tone);
+}
+.rw-root .rw-kpi.tone-slate { --rw-tone: #94a3b8; }
+.rw-root .rw-kpi.tone-amber { --rw-tone: var(--rw-amber); }
+.rw-root .rw-kpi.tone-violet { --rw-tone: var(--rw-violet); }
+.rw-root .rw-kpi.tone-blue { --rw-tone: var(--rw-blue); }
+.rw-root .rw-kpi.tone-teal { --rw-tone: var(--rw-teal); }
+.rw-root .rw-kpi.tone-green { --rw-tone: var(--rw-green); }
+.rw-root .rw-kpi.tone-red { --rw-tone: var(--rw-red); }
+.rw-root .rw-skeleton {
+  display: inline-block;
+  width: 56px;
+  height: 26px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.12), rgba(148, 163, 184, 0.28), rgba(148, 163, 184, 0.12));
+  background-size: 200% 100%;
+  animation: rw-shimmer 1.2s ease-in-out infinite;
+}
+@keyframes rw-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* 리뷰 작업: 액션 바 */
+.rw-root .rw-actionbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 10px;
+}
+.rw-root .rw-action-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--rw-surface-2);
+  border: 1px solid var(--rw-line);
+}
+.rw-root .rw-action-group.is-primary {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(6, 78, 59, 0.28);
+}
+.rw-root .rw-action-group.is-publish {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(30, 58, 138, 0.25);
+}
+.rw-root .rw-group-label {
+  margin-right: 4px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--rw-muted);
+}
+.rw-root .rw-action-group .btn-primary {
+  padding: 9px 16px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.rw-root .rw-action-group .btn-ghost {
+  border-radius: 8px;
+}
+.rw-root .rw-file-input {
+  max-width: 230px;
+  font-size: 12px;
+}
+.rw-root .rw-spacer {
+  flex: 1 1 auto;
+}
+.rw-root .rw-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rw-muted);
+}
+.rw-root .rw-details[open] summary {
+  margin-bottom: 6px;
+}
+
+/* 필터 바 */
+.rw-root .rw-filterbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--rw-surface-2);
+  border: 1px solid var(--rw-line);
+}
+.rw-root .rw-filterbar .review-filter-row {
+  align-items: center;
+  gap: 6px;
+}
+.rw-root .rw-filterbar .review-filter-btn {
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.rw-root .rw-filterbar .review-filter-btn.btn-primary {
+  background: #065f46;
+  color: #ecfdf5;
+  box-shadow: inset 0 0 0 1px #34d399;
+}
+.rw-root .rw-filterbar .review-form-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--rw-muted);
+}
+.rw-root .rw-filterbar .review-form-field .review-filter-btn {
+  padding: 5px 11px;
+  font-size: 12px;
+}
+.rw-root .rw-flow-sep {
+  color: #475569;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+/* 리뷰 표 */
+.rw-root .review-analysis-table th {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--rw-muted);
+  background: rgba(2, 6, 23, 0.85);
+}
+.rw-root .review-analysis-table td {
+  font-size: 14px;
+  vertical-align: top;
+}
+.rw-root .review-analysis-table tbody tr:hover td {
+  background: rgba(148, 163, 184, 0.05);
+}
+.rw-root .review-status-pill {
+  font-size: 12px;
+}
+.rw-root .rw-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--rw-amber);
+  white-space: nowrap;
+}
+.rw-root .rw-rating.is-low {
+  color: var(--rw-red);
+}
+.rw-root .review-draft-review-cell > div:first-child {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--rw-text);
+}
+.rw-root .review-draft-review-meta {
+  font-size: 12px;
+  color: var(--rw-muted);
+}
+.rw-root .review-draft-textarea {
+  font-size: 14px;
+  line-height: 1.55;
+}
+.rw-root .review-draft-actions .btn-primary,
+.rw-root .review-draft-actions .btn-ghost {
+  border-radius: 8px;
+}
+
+/* AI 답글 설정 */
+.rw-root .rw-settings-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(0, 2fr);
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .rw-root .rw-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.rw-root .rw-setting-value {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--rw-text);
+}
+.rw-root .rw-setting-note {
+  font-size: 13px;
+  color: var(--rw-muted);
+}
+.rw-root .rw-level-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+}
+.rw-root .rw-level {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--rw-line);
+  background: var(--rw-surface-2);
+  color: #cbd5e1;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rw-root .rw-level span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rw-muted);
+}
+.rw-root .rw-level strong {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--rw-text);
+}
+.rw-root .rw-level.is-active {
+  border: 2px solid #34d399;
+  background: rgba(6, 78, 59, 0.45);
+}
+.rw-root .rw-level.is-active span {
+  color: #6ee7b7;
+}
+.rw-root .rw-preset-summary {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.08);
+  border-left: 3px solid #34d399;
+  font-size: 14px;
+  color: #d1fae5;
+}
+.rw-root .rw-meter-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px 18px;
+}
+.rw-root .rw-meter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+.rw-root .rw-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rw-root .rw-meter i {
+  width: 18px;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.2);
+}
+.rw-root .rw-meter i.is-on {
+  background: var(--rw-green);
+}
+.rw-root .rw-meter strong {
+  min-width: 28px;
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--rw-muted);
+  text-align: right;
+}
+.rw-root .rw-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 1280px) {
+  .rw-root .rw-mini-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.rw-root .rw-mini {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--rw-surface-2);
+  border: 1px solid var(--rw-line);
+}
+.rw-root .rw-mini .review-analysis-stat-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--rw-muted);
+}
+.rw-root .rw-mini .review-analysis-stat-value {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--rw-text);
+}
+.rw-root .rw-guide-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+.rw-root .rw-guide {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--rw-surface-2);
+  border: 1px solid var(--rw-line);
+  font-size: 13px;
+  color: #cbd5e1;
+}
+.rw-root .rw-guide strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 14px;
+  color: var(--rw-text);
+}
+.rw-root .rw-guide .review-analysis-field-why {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--rw-muted);
+}

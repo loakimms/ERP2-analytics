@@ -1,0 +1,582 @@
+{
+    "daily_totals":  [
+                         {
+                             "date":  "2026-10-07",
+                             "visit_count":  949,
+                             "payment_count":  43,
+                             "sales_amount":  1496600
+                         },
+                         {
+                             "date":  "2026-10-08",
+                             "visit_count":  1075,
+                             "payment_count":  73,
+                             "sales_amount":  3048100
+                         },
+                         {
+                             "date":  "2026-10-09",
+                             "visit_count":  882,
+                             "payment_count":  48,
+                             "sales_amount":  2260200
+                         }
+                     ],
+    "rows":  [
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "가격비교 검색",
+                     "path_level3":  "검색",
+                     "visit_count":  32,
+                     "payment_count":  5,
+                     "sales_amount":  152000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "네이버플러스스토어 검색",
+                     "path_level3":  "-",
+                     "visit_count":  20,
+                     "payment_count":  1,
+                     "sales_amount":  14000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "AI 탭",
+                     "visit_count":  1,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "가격비교",
+                     "visit_count":  44,
+                     "payment_count":  1,
+                     "sales_amount":  26000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "기타",
+                     "visit_count":  25,
+                     "payment_count":  4,
+                     "sales_amount":  135600
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "네이버플러스스토어",
+                     "visit_count":  3,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "검색 광고",
+                     "path_level3":  "쇼핑검색광고",
+                     "visit_count":  130,
+                     "payment_count":  7,
+                     "sales_amount":  318000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "검색 광고",
+                     "path_level3":  "파워링크",
+                     "visit_count":  67,
+                     "payment_count":  5,
+                     "sales_amount":  118000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "디스플레이 광고",
+                     "path_level3":  "ADVoost쇼핑(제품광고)",
+                     "visit_count":  54,
+                     "payment_count":  1,
+                     "sales_amount":  60000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "디스플레이 광고",
+                     "path_level3":  "성과형광고",
+                     "visit_count":  301,
+                     "payment_count":  2,
+                     "sales_amount":  40000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 광고 외 마케팅채널",
+                     "path_level2":  "브랜드커넥트",
+                     "path_level3":  "-",
+                     "visit_count":  15,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 광고 외 마케팅채널",
+                     "path_level2":  "톡톡",
+                     "path_level3":  "-",
+                     "visit_count":  1,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "기타",
+                     "path_level3":  "-",
+                     "visit_count":  26,
+                     "payment_count":  1,
+                     "sales_amount":  22000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버 페이",
+                     "path_level3":  "결제내역",
+                     "visit_count":  7,
+                     "payment_count":  1,
+                     "sales_amount":  110000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버 페이",
+                     "path_level3":  "장바구니",
+                     "visit_count":  33,
+                     "payment_count":  5,
+                     "sales_amount":  152000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "그 외",
+                     "visit_count":  11,
+                     "payment_count":  2,
+                     "sales_amount":  52000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "네플스홈 \u003e 홈탭",
+                     "visit_count":  9,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "마이쇼핑",
+                     "visit_count":  41,
+                     "payment_count":  4,
+                     "sales_amount":  82000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "스토어 내부",
+                     "path_level3":  "다른 상품",
+                     "visit_count":  27,
+                     "payment_count":  2,
+                     "sales_amount":  86000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "스토어 내부",
+                     "path_level3":  "스토어 홈",
+                     "visit_count":  36,
+                     "payment_count":  2,
+                     "sales_amount":  129000
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "네이버 외부",
+                     "path_level2":  "l.facebook.com",
+                     "path_level3":  "-",
+                     "visit_count":  37,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-07",
+                     "path_level1":  "직유입",
+                     "path_level2":  "-",
+                     "path_level3":  "-",
+                     "visit_count":  29,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "가격비교 검색",
+                     "path_level3":  "검색",
+                     "visit_count":  31,
+                     "payment_count":  9,
+                     "sales_amount":  404000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "네이버플러스스토어 검색",
+                     "path_level3":  "-",
+                     "visit_count":  28,
+                     "payment_count":  4,
+                     "sales_amount":  210000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "AI 탭",
+                     "visit_count":  4,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "가격비교",
+                     "visit_count":  89,
+                     "payment_count":  11,
+                     "sales_amount":  650000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "기타",
+                     "visit_count":  30,
+                     "payment_count":  2,
+                     "sales_amount":  52000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "검색 광고",
+                     "path_level3":  "쇼핑검색광고",
+                     "visit_count":  135,
+                     "payment_count":  9,
+                     "sales_amount":  392000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "검색 광고",
+                     "path_level3":  "파워링크",
+                     "visit_count":  59,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "디스플레이 광고",
+                     "path_level3":  "ADVoost쇼핑(제품광고)",
+                     "visit_count":  54,
+                     "payment_count":  3,
+                     "sales_amount":  112000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "디스플레이 광고",
+                     "path_level3":  "성과형광고",
+                     "visit_count":  305,
+                     "payment_count":  5,
+                     "sales_amount":  132000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 광고 외 마케팅채널",
+                     "path_level2":  "브랜드커넥트",
+                     "path_level3":  "-",
+                     "visit_count":  16,
+                     "payment_count":  3,
+                     "sales_amount":  54000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "기타",
+                     "path_level3":  "-",
+                     "visit_count":  29,
+                     "payment_count":  3,
+                     "sales_amount":  144200
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버 페이",
+                     "path_level3":  "결제내역",
+                     "visit_count":  6,
+                     "payment_count":  1,
+                     "sales_amount":  28000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버 페이",
+                     "path_level3":  "장바구니",
+                     "visit_count":  14,
+                     "payment_count":  1,
+                     "sales_amount":  110000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "그 외",
+                     "visit_count":  18,
+                     "payment_count":  4,
+                     "sales_amount":  173000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "네플스홈 \u003e 홈탭",
+                     "visit_count":  10,
+                     "payment_count":  1,
+                     "sales_amount":  26000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "마이쇼핑",
+                     "visit_count":  31,
+                     "payment_count":  3,
+                     "sales_amount":  150000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "스토어 내부",
+                     "path_level3":  "다른 상품",
+                     "visit_count":  62,
+                     "payment_count":  5,
+                     "sales_amount":  150000
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "스토어 내부",
+                     "path_level3":  "스토어 홈",
+                     "visit_count":  48,
+                     "payment_count":  7,
+                     "sales_amount":  188900
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 외부",
+                     "path_level2":  "l.facebook.com",
+                     "path_level3":  "-",
+                     "visit_count":  46,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "네이버 외부",
+                     "path_level2":  "www.youtube.com",
+                     "path_level3":  "-",
+                     "visit_count":  1,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-08",
+                     "path_level1":  "직유입",
+                     "path_level2":  "-",
+                     "path_level3":  "-",
+                     "visit_count":  59,
+                     "payment_count":  2,
+                     "sales_amount":  72000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "가격비교 검색",
+                     "path_level3":  "검색",
+                     "visit_count":  27,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "네이버플러스스토어 검색",
+                     "path_level3":  "-",
+                     "visit_count":  14,
+                     "payment_count":  1,
+                     "sales_amount":  78000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "가격비교",
+                     "visit_count":  62,
+                     "payment_count":  3,
+                     "sales_amount":  184000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 검색",
+                     "path_level2":  "통합검색",
+                     "path_level3":  "기타",
+                     "visit_count":  11,
+                     "payment_count":  3,
+                     "sales_amount":  268000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "검색 광고",
+                     "path_level3":  "쇼핑검색광고",
+                     "visit_count":  121,
+                     "payment_count":  9,
+                     "sales_amount":  454000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "검색 광고",
+                     "path_level3":  "파워링크",
+                     "visit_count":  70,
+                     "payment_count":  3,
+                     "sales_amount":  78000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "디스플레이 광고",
+                     "path_level3":  "ADVoost쇼핑(제품광고)",
+                     "visit_count":  47,
+                     "payment_count":  4,
+                     "sales_amount":  138000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 광고",
+                     "path_level2":  "디스플레이 광고",
+                     "path_level3":  "성과형광고",
+                     "visit_count":  241,
+                     "payment_count":  2,
+                     "sales_amount":  52000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 광고 외 마케팅채널",
+                     "path_level2":  "브랜드커넥트",
+                     "path_level3":  "-",
+                     "visit_count":  8,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "기타",
+                     "path_level3":  "-",
+                     "visit_count":  15,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버 페이",
+                     "path_level3":  "결제내역",
+                     "visit_count":  8,
+                     "payment_count":  2,
+                     "sales_amount":  40000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버 페이",
+                     "path_level3":  "장바구니",
+                     "visit_count":  15,
+                     "payment_count":  1,
+                     "sales_amount":  22000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "그 외",
+                     "visit_count":  15,
+                     "payment_count":  1,
+                     "sales_amount":  26000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "네플스홈 \u003e 홈탭",
+                     "visit_count":  8,
+                     "payment_count":  2,
+                     "sales_amount":  119000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "네이버플러스스토어",
+                     "path_level3":  "마이쇼핑",
+                     "visit_count":  54,
+                     "payment_count":  2,
+                     "sales_amount":  52000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "스토어 내부",
+                     "path_level3":  "다른 상품",
+                     "visit_count":  36,
+                     "payment_count":  5,
+                     "sales_amount":  164000
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 서비스",
+                     "path_level2":  "스토어 내부",
+                     "path_level3":  "스토어 홈",
+                     "visit_count":  60,
+                     "payment_count":  9,
+                     "sales_amount":  573200
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "네이버 외부",
+                     "path_level2":  "l.facebook.com",
+                     "path_level3":  "-",
+                     "visit_count":  40,
+                     "payment_count":  0,
+                     "sales_amount":  0
+                 },
+                 {
+                     "date":  "2026-10-09",
+                     "path_level1":  "직유입",
+                     "path_level2":  "-",
+                     "path_level3":  "-",
+                     "visit_count":  30,
+                     "payment_count":  1,
+                     "sales_amount":  12000
+                 }
+             ]
+}

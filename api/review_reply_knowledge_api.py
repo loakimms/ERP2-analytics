@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Body, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -70,7 +71,10 @@ import review_reply_knowledge_policy as policy_module
 from review_reply_lineage import build_lineage_view
 
 VALIDATION_WRITE_ENV = "REVIEW_KNOWLEDGE_VALIDATION_WRITE_ENABLED"
+# Opens only POST /policy-decisions; the other knowledge write routes stay on VALIDATION_WRITE_ENV.
+POLICY_WRITE_ENV = "REVIEW_KNOWLEDGE_POLICY_WRITE_ENABLED"
 VALIDATOR_MIN_ROLE = "ops_admin"
+POLICY_STORE_NOT_CONFIGURED = "POLICY_STORE_NOT_CONFIGURED"
 _TRI_STATE = ("yes", "no", "unsure")
 _QUESTION_FIELDS = ("reply_appropriate", "guidance_accurate", "currently_valid", "reference_worthy")
 _NOTE_MIN_CHARS = 5
@@ -80,6 +84,10 @@ _CACHE: dict = {"key": None, "corpus": None, "built_at": 0.0}
 
 def validation_write_enabled() -> bool:
     return str(os.getenv(VALIDATION_WRITE_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def policy_write_enabled() -> bool:
+    return str(os.getenv(POLICY_WRITE_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def validator_permission(request: Request) -> dict:
@@ -129,8 +137,13 @@ def private_view(request: Request, response: Response, payload: dict) -> dict:
     return {**(payload if visible else redact_identity(payload)), "identity_redacted": not visible}
 
 
-def validate_submission(content_validation: str, answers: dict, note: str | None) -> None:
-    if not note or len(note) < _NOTE_MIN_CHARS:
+def validate_submission(content_validation: str, answers: dict, note: str | None, review_form: str | None = None) -> None:
+    """Legacy form: a note is always required. QUICK_CONFIRM_V1: the note is optional only for an all-"yes" approval
+    (the quick route itself is checked by review_reply_knowledge_reply_quick.check_quick_submission)."""
+    quick_approval = review_form is not None and content_validation == "APPROVED"
+    if not quick_approval and (not note or len(note) < _NOTE_MIN_CHARS):
+        raise HTTPException(status_code=400, detail="validation_note_required")
+    if quick_approval and note and len(note) < _NOTE_MIN_CHARS:
         raise HTTPException(status_code=400, detail="validation_note_required")
     if content_validation == "APPROVED":
         if any(answers.get(field) is None for field in _QUESTION_FIELDS):
@@ -345,6 +358,85 @@ def _policy_dict(row: ReviewReplyKnowledgePolicyDecision) -> dict:
         "reviewer_role": row.reviewer_role,
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }
+
+
+def _policy_row(question: dict, artifact: dict, n: dict, payload: dict, items: dict[str, dict], *, reviewer_uid: str | None,
+                reviewer_email: str | None, reviewer_role: str | None) -> ReviewReplyKnowledgePolicyDecision:
+    # Reply fingerprints at decision time: a later reply change sends that member back to re-evaluation.
+    return ReviewReplyKnowledgePolicyDecision(
+        decision_id=str(uuid.uuid4()),
+        request_id=n["request_id"],
+        request_payload_sha256=policy_module.policy_request_sha256(payload),
+        supersedes_record_id=n["supersedes_record_id"],
+        question_id=question["question_id"],
+        question_version=artifact["version"],
+        question_sha256=question["question_sha256"],
+        decision=n["decision"],
+        decision_text=n["decision_text"],
+        products_json=json.dumps(n["products"], ensure_ascii=False),
+        issue_ids_json=json.dumps(n["issue_ids"], ensure_ascii=False),
+        condition_key=n["condition_key"],
+        exceptions_json=json.dumps(n["exception_knowledge_ids"], ensure_ascii=False),
+        evidence_json=json.dumps(n["evidence"], ensure_ascii=False),
+        source_registry_version=n["source_registry_version"],
+        linked_refs_json=json.dumps({
+            "artifact_version": artifact["version"],
+            "artifact_sha256": artifact["sha256"],
+            "linked_knowledge_ids": [m["knowledge_id"] for m in question["linked_replies"]],
+            "linked_reply_sha256": policy_module.linked_reply_fingerprints(question, items),
+            "analysis_refs": ["STAGE1_FINAL_SAFETY_SOURCE_AUDIT.md", "final-audit.json"],
+        }, ensure_ascii=False),
+        note=n["note"],
+        reviewer_uid=reviewer_uid,
+        reviewer_email=reviewer_email,
+        reviewer_role=reviewer_role,
+        created_at=datetime.now(ZoneInfo("Asia/Seoul")),
+    )
+
+
+def _policy_row(question: dict, artifact: dict, n: dict, payload: dict, items: dict[str, dict], *, reviewer_uid: str | None,
+                reviewer_email: str | None, reviewer_role: str | None) -> ReviewReplyKnowledgePolicyDecision:
+    # Reply fingerprints at decision time: a later reply change sends that member back to re-evaluation.
+    return ReviewReplyKnowledgePolicyDecision(
+        decision_id=str(uuid.uuid4()),
+        request_id=n["request_id"],
+        request_payload_sha256=policy_module.policy_request_sha256(payload),
+        supersedes_record_id=n["supersedes_record_id"],
+        question_id=question["question_id"],
+        question_version=artifact["version"],
+        question_sha256=question["question_sha256"],
+        decision=n["decision"],
+        decision_text=n["decision_text"],
+        products_json=json.dumps(n["products"], ensure_ascii=False),
+        issue_ids_json=json.dumps(n["issue_ids"], ensure_ascii=False),
+        condition_key=n["condition_key"],
+        exceptions_json=json.dumps(n["exception_knowledge_ids"], ensure_ascii=False),
+        evidence_json=json.dumps(n["evidence"], ensure_ascii=False),
+        source_registry_version=n["source_registry_version"],
+        linked_refs_json=json.dumps({
+            "artifact_version": artifact["version"],
+            "artifact_sha256": artifact["sha256"],
+            "linked_knowledge_ids": [m["knowledge_id"] for m in question["linked_replies"]],
+            "linked_reply_sha256": policy_module.linked_reply_fingerprints(question, items),
+            "analysis_refs": ["STAGE1_FINAL_SAFETY_SOURCE_AUDIT.md", "final-audit.json"],
+        }, ensure_ascii=False),
+        note=n["note"],
+        reviewer_uid=reviewer_uid,
+        reviewer_email=reviewer_email,
+        reviewer_role=reviewer_role,
+        created_at=datetime.now(ZoneInfo("Asia/Seoul")),
+    )
+
+
+def policy_store_configured(db: Session) -> bool:
+    """The K1 table exists only after the approved db.migrate_k1_policy_decision run (init_db never creates it)."""
+    return sa_inspect(db.get_bind()).has_table(ReviewReplyKnowledgePolicyDecision.__tablename__)
+
+
+def require_policy_store(db: Session) -> None:
+    """Missing K1 table is a distinct, explicit state; it is never reported as zero decisions."""
+    if not policy_store_configured(db):
+        raise HTTPException(status_code=503, detail=POLICY_STORE_NOT_CONFIGURED)
 
 
 def load_policy_records(db: Session) -> list[dict]:
@@ -952,8 +1044,9 @@ def register_review_reply_knowledge_routes(app, *, get_db_dep) -> None:
         artifact = policy_module.policy_artifact()
         if not artifact["available"]:
             raise HTTPException(status_code=503, detail="POLICY_QUESTIONS_UNAVAILABLE")
+        require_policy_store(db)
         view = policy_module.cards_view(artifact, load_policy_records(db), load_fact_registry(db))
-        return private_view(request, response, {**view, "validation_write_enabled": validation_write_enabled()})
+        return private_view(request, response, {**view, "policy_write_enabled": policy_write_enabled()})
 
     @app.get("/reviews/reply-knowledge/policy-questions/{question_id}", response_model=dict)
     def review_reply_knowledge_policy_question(question_id: str, request: Request, response: Response, db: Session = Depends(get_db_dep)):
@@ -963,24 +1056,78 @@ def register_review_reply_knowledge_routes(app, *, get_db_dep) -> None:
         question = artifact["questions"].get(question_id)
         if question is None:
             raise HTTPException(status_code=404, detail="policy_question_not_found")
+        require_policy_store(db)
         corpus = load_corpus(db)
         items = {x["knowledge_id"]: x for x in corpus["items"]}
         view = policy_module.question_detail(question, load_policy_records(db), corpus["fact_registry"], items)
         return private_view(request, response, {**view, "decisions": list(policy_module.DECISIONS),
-                                                "validation_write_enabled": validation_write_enabled()})
+                                                "policy_write_enabled": policy_write_enabled()})
+
+    @app.get("/reviews/reply-knowledge/policy-questions/{question_id}/prepared-decision", response_model=dict)
+    def review_reply_knowledge_prepared_policy_decision(
+        question_id: str, request: Request, response: Response, db: Session = Depends(get_db_dep)
+    ):
+        """Read only: the verified owner decision as an exact POST body plus the server-side preview. Never stores."""
+        require_role_level(request, minimum=VALIDATOR_MIN_ROLE)
+        artifact = policy_module.policy_artifact()
+        prepared_all = policy_module.prepared_decisions()
+        if not artifact["available"] or not prepared_all["available"]:
+            raise HTTPException(status_code=503, detail="POLICY_PREPARED_UNAVAILABLE")
+        question = artifact["questions"].get(question_id)
+        prepared = prepared_all["by_question"].get(question_id)
+        if question is None or prepared is None:
+            raise HTTPException(status_code=404, detail="POLICY_PREPARED_DECISION_NOT_FOUND")
+        payload = policy_module.prepared_payload(prepared)
+        require_policy_store(db)
+        records = load_policy_records(db)
+        registered = next((r for r in records if r["request_id"] == payload["request_id"]), None)
+        if registered is not None:
+            return private_view(request, response, {"registered": True, "policy_decision": registered, "payload": None,
+                                                    "policy_write_enabled": policy_write_enabled()})
+        corpus = load_corpus(db)
+        items = {x["knowledge_id"]: x for x in corpus["items"]}
+        stale = policy_module.prepared_check(prepared, question, artifact, items)
+        if stale:
+            raise HTTPException(status_code=409, detail=stale)
+        latest = policy_module.latest_by_question(records).get(question_id)
+        try:
+            n = policy_module.validate_policy_submission(question, latest, load_fact_registry(db), payload)
+        except UnitFactValidationError as exc:
+            raise HTTPException(status_code=exc.status, detail={"code": exc.code, "detail": exc.detail} if exc.detail else exc.code)
+        row = _policy_row(question, artifact, n, payload, items, reviewer_uid=None, reviewer_email=None, reviewer_role=None)
+        detail = policy_module.question_detail(question, records + [_policy_dict(row)], corpus["fact_registry"], items)
+        applications: dict[str, int] = {}
+        for m in detail["members"]:
+            for a in m["application"].values():
+                applications[a] = applications.get(a, 0) + 1
+        if applications != prepared["expected_applications"]:
+            raise HTTPException(status_code=409, detail={"code": "POLICY_PREPARED_PREVIEW_MISMATCH",
+                                                         "detail": {"expected": prepared["expected_applications"], "actual": applications}})
+        return private_view(request, response, {
+            "registered": False,
+            "payload": payload,
+            "preview": {"applications": applications, "member_count": len(detail["members"]),
+                        "exception_count": len(payload["exception_knowledge_ids"])},
+            "owner_decision": prepared["owner_decision"],
+            "prepared_version": prepared_all["version"],
+            "prepared_sha256": prepared_all["sha256"],
+            "stored": False,
+            "policy_write_enabled": policy_write_enabled(),
+        })
 
     @app.post("/reviews/reply-knowledge/policy-decisions", response_model=dict)
     def create_review_reply_knowledge_policy_decision(
         request: Request, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db_dep)
     ):
-        if not validation_write_enabled():
-            raise HTTPException(status_code=409, detail="knowledge_validation_write_not_enabled")
+        if not policy_write_enabled():
+            raise HTTPException(status_code=409, detail="knowledge_policy_write_not_enabled")
         roles = require_role_level(request, minimum=VALIDATOR_MIN_ROLE)
         claims = get_claims_from_request(request)
         reviewer_uid = str(claims.get("sub") or claims.get("uid") or claims.get("user_id") or "").strip() or None
         reviewer_email = str(claims.get("email") or "").strip() or None
         if not reviewer_uid and not reviewer_email:
             raise HTTPException(status_code=401, detail="reviewer_identity_missing")
+        require_policy_store(db)
 
         def _replay(request_id: str) -> dict | None:
             existing = (
@@ -1017,34 +1164,9 @@ def register_review_reply_knowledge_routes(app, *, get_db_dep) -> None:
             n = policy_module.validate_policy_submission(question, latest, registry, payload)
         except UnitFactValidationError as exc:
             raise HTTPException(status_code=exc.status, detail={"code": exc.code, "detail": exc.detail} if exc.detail else exc.code)
-        row = ReviewReplyKnowledgePolicyDecision(
-            decision_id=str(uuid.uuid4()),
-            request_id=n["request_id"],
-            request_payload_sha256=policy_module.policy_request_sha256(payload),
-            supersedes_record_id=n["supersedes_record_id"],
-            question_id=question["question_id"],
-            question_version=artifact["version"],
-            question_sha256=question["question_sha256"],
-            decision=n["decision"],
-            decision_text=n["decision_text"],
-            products_json=json.dumps(n["products"], ensure_ascii=False),
-            issue_ids_json=json.dumps(n["issue_ids"], ensure_ascii=False),
-            condition_key=n["condition_key"],
-            exceptions_json=json.dumps(n["exception_knowledge_ids"], ensure_ascii=False),
-            evidence_json=json.dumps(n["evidence"], ensure_ascii=False),
-            source_registry_version=n["source_registry_version"],
-            linked_refs_json=json.dumps({
-                "artifact_version": artifact["version"],
-                "artifact_sha256": artifact["sha256"],
-                "linked_knowledge_ids": [m["knowledge_id"] for m in question["linked_replies"]],
-                "analysis_refs": ["STAGE1_FINAL_SAFETY_SOURCE_AUDIT.md", "final-audit.json"],
-            }, ensure_ascii=False),
-            note=n["note"],
-            reviewer_uid=reviewer_uid,
-            reviewer_email=reviewer_email,
-            reviewer_role=_primary_role(roles),
-            created_at=datetime.now(ZoneInfo("Asia/Seoul")),
-        )
+        items = {x["knowledge_id"]: x for x in load_corpus(db)["items"]}
+        row = _policy_row(question, artifact, n, payload, items, reviewer_uid=reviewer_uid, reviewer_email=reviewer_email,
+                          reviewer_role=_primary_role(roles))
         db.add(row)
         try:
             db.commit()
@@ -1066,12 +1188,45 @@ def register_review_reply_knowledge_routes(app, *, get_db_dep) -> None:
 
     @app.get("/reviews/reply-knowledge/permission", response_model=dict)
     def review_reply_knowledge_permission(request: Request):
-        return {**validator_permission(request), "validation_write_enabled": validation_write_enabled()}
+        return {**validator_permission(request), "validation_write_enabled": validation_write_enabled(),
+                "policy_write_enabled": policy_write_enabled()}
+
+    @app.get("/reviews/reply-knowledge/ai-usage-status", response_model=dict)
+    def review_reply_knowledge_ai_usage_status(request: Request, response: Response, db: Session = Depends(get_db_dep)):
+        """Read only: what the running reply generator consumes, derived from the same functions/constants it uses."""
+        require_role_level(request, minimum=VALIDATOR_MIN_ROLE)
+        import review_reply_generation_v3 as review_reply_v3
+        from review_reply_knowledge import CONTENT_EXCLUDED, CONTENT_OUTDATED
+
+        gate = review_reply_v3.knowledge_gate_status()
+        mode = str(gate.get("mode") or "")
+        return private_view(request, response, {
+            "observed_at": datetime.now(ZoneInfo("Asia/Seoul")).isoformat(),
+            "review_reply_generation": {
+                "knowledge_gate": {k: gate.get(k) for k in ("mode", "reason", "release_id")},
+                "official_guide_units": {"OFF": "AS_LOADED", "ACTIVE": "RELEASE_FILTERED"}.get(mode, "GENERATION_BLOCKED"),
+                "applicability_and_policy_records_applied": mode == "ACTIVE",
+                "past_reply_examples": {
+                    "role": "TONE_AND_RESPONSE_EXAMPLES",
+                    "authorship": list(review_reply_v3.EXAMPLE_AUTHORSHIP_ORDER),
+                    "max_examples": review_reply_v3.MAX_HUMAN_EXAMPLES,
+                    "content_approval_required": False,
+                    "approved_reply_ranking_boost": True,
+                    "excluded_content_validation": [CONTENT_EXCLUDED, CONTENT_OUTDATED],
+                },
+            },
+            "k6_runtime_connected": False,
+            "policy_store_configured": policy_store_configured(db),
+            "validation_write_enabled": validation_write_enabled(),
+            "policy_write_enabled": policy_write_enabled(),
+        })
 
     @app.post("/reviews/reply-knowledge/validations", response_model=dict)
     def create_review_reply_knowledge_validation(
         request: Request, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db_dep)
     ):
+        import review_reply_knowledge_reply_quick as reply_quick
+
         if not validation_write_enabled():
             raise HTTPException(status_code=409, detail="knowledge_validation_write_not_enabled")
         roles = require_role_level(request, minimum=VALIDATOR_MIN_ROLE)
@@ -1091,13 +1246,20 @@ def register_review_reply_knowledge_routes(app, *, get_db_dep) -> None:
                 raise HTTPException(status_code=400, detail=f"invalid_{field}")
             answers[field] = value
         note = str(payload.get("note") or "").strip() or None
-        validate_submission(content_validation, answers, note)
+        review_form = str(payload.get("review_form") or "").strip() or None
+        if review_form is not None and review_form not in reply_quick.REVIEW_FORMS:
+            raise HTTPException(status_code=400, detail="invalid_review_form")
+        if review_form is not None and content_validation != "APPROVED":
+            raise HTTPException(status_code=400, detail="quick_form_approval_only")
+        validate_submission(content_validation, answers, note, review_form)
         corpus = load_corpus(db)
         item = next((x for x in corpus["items"] if x["knowledge_id"] == knowledge_id), None)
         if item is None:
             raise HTTPException(status_code=404, detail="knowledge_item_not_found")
         if item["tier"] not in HUMAN_REFERENCE_TIERS:
             raise HTTPException(status_code=409, detail="knowledge_item_not_eligible_for_human_reference_validation")
+        if review_form is not None:
+            reply_quick.check_quick_submission(db, item, content_validation, answers)
         row = ReviewReplyKnowledgeValidation(
             validation_id=str(uuid.uuid4()),
             knowledge_id=knowledge_id,
@@ -1147,6 +1309,13 @@ def register_review_reply_knowledge_routes(app, *, get_db_dep) -> None:
         revisions = db.query(ReviewReplyDraftRevision).filter(ReviewReplyDraftRevision.draft_id == draft_id).all()
         reply = db.query(NaverReviewReplyRaw).filter(NaverReviewReplyRaw.review_key == row.review_key).one_or_none()
         return build_lineage_view(row, revisions, getattr(reply, "reply_text", None))
+
+    from review_reply_knowledge_claim_approval import register_claim_approval_routes
+    from review_reply_knowledge_reply_quick import register_reply_quick_routes
+
+    register_claim_approval_routes(app, get_db_dep=get_db_dep)
+    register_reply_quick_routes(app, get_db_dep=get_db_dep, load_corpus=load_corpus, private_view=private_view,
+                                require_validator=lambda request: require_role_level(request, minimum=VALIDATOR_MIN_ROLE))
 
 
 __all__ = ["register_review_reply_knowledge_routes", "RETRIEVAL_STATUS", "load_corpus", "build_integrity_summary"]

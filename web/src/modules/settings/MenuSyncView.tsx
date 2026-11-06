@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { useMaybeAuth } from '../auth/AuthProvider';
 import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../hostAgentRelease';
+import { assertHostAgentUpdateAllowed, HOST_AGENT_ORIGIN as CONFIGURED_HOST_AGENT_ORIGIN } from '../hostAgentConfig';
+import { assertNasAccessAllowed } from '../analyticsApiConfig';
 
-const HOST_AGENT_ORIGIN = 'http://127.0.0.1:9230';
+const HOST_AGENT_ORIGIN = CONFIGURED_HOST_AGENT_ORIGIN;
 const HOST_AGENT_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start';
 const HOST_AGENT_REPO_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start?mode=repo';
 const COLLECTION_DATA_CHANGED_EVENT = 'erp2-analytics:collection-data-changed';
@@ -21,6 +23,7 @@ type MenuSyncTableSummary = {
 	file_name: string;
 	row_count: number;
 	source_row_count?: number | null;
+	skipped_reason?: string | null;
 };
 
 type MenuSyncManifest = {
@@ -126,6 +129,7 @@ function normalizeTableSummary(value: unknown): MenuSyncTableSummary | null {
 		file_name: String(row.file_name || '').trim(),
 		row_count: Number(row.row_count || 0),
 		source_row_count: row.source_row_count == null ? undefined : Number(row.source_row_count || 0),
+		skipped_reason: row.skipped_reason == null ? undefined : String(row.skipped_reason),
 	};
 }
 
@@ -318,7 +322,14 @@ async function restartHostAgentViaProtocol(): Promise<HostAgentVersionInfo | nul
 	return waitForHostAgent((info) => supportsMenuSync(info), 25_000);
 }
 
+function syncStatusOf(tables: MenuSyncTableSummary[]): 'SUCCESS' | 'SUCCESS_WITH_SKIPPED_DATASET' {
+	return tables.some((table) => table.skipped_reason) ? 'SUCCESS_WITH_SKIPPED_DATASET' : 'SUCCESS';
+}
+
 function formatImportTableSummary(table: MenuSyncTableSummary): string {
+	if (table.skipped_reason) {
+		return `${table.table_name} 건너뜀 (${table.skipped_reason}: 보낸 쪽 버전이 이 데이터를 지원하지 않음)`;
+	}
 	const inserted = Number(table.row_count || 0);
 	const source = table.source_row_count;
 	if (typeof source === 'number') {
@@ -615,6 +626,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 	};
 
 	const runHostAgentSelfUpdate = async (): Promise<HostAgentVersionInfo> => {
+		assertHostAgentUpdateAllowed();
 		const installerUrl = new URL('/nas/Install-Analytics-HostAgent.ps1', window.location.origin).toString();
 		const res = await fetch(`${HOST_AGENT_ORIGIN}/self-update`, {
 			method: 'POST',
@@ -660,14 +672,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 			}
 		}
 
-		setMessage('수집용 Host Agent는 정상이나 메뉴 동기화 기능이 없어 설치/프로토콜을 repo Agent 기준으로 갱신합니다.');
-		try {
-			info = await runHostAgentSelfUpdate();
-			if (isCompatibleMenuSyncHostAgent(info)) return;
-			switchDetail = `self_update_non_repo:${String(info.installMode || 'unknown')}`;
-		} catch (updateError: any) {
-			switchDetail = `self_update_failed:${String(updateError?.message || updateError || 'unknown')}`;
-		}
+		switchDetail = `standalone_agent:${String(info.installMode || 'unknown')}`;
 
 		setMessage('수집용 Host Agent는 정상이나 메뉴 동기화 기능은 repo 기반 Agent가 필요합니다. repo Agent로 전환합니다. 외부 앱 열기 확인창이 뜨면 허용해 주세요.');
 		info = await restartHostAgentViaProtocol();
@@ -688,6 +693,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 	};
 
 	const postHostAgent = async (path: string, payload: Record<string, unknown>): Promise<HostMenuSyncResponse> => {
+		if (path.startsWith('/menu-sync/')) assertNasAccessAllowed();
 		const send = async (): Promise<{ res: Response; data: HostMenuSyncResponse }> => {
 			const res = await fetch(`${HOST_AGENT_ORIGIN}${path}`, {
 				method: 'POST',
@@ -1080,6 +1086,9 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 					</button>
 					{importResult ? (
 						<div style={{ marginTop: 14, display: 'grid', gap: 6 }}>
+							<div style={{ fontSize: 13, color: '#cbd5e1' }}>
+								동기화 상태: {syncStatusOf(importResult.imported_tables || [])}
+							</div>
 							{(importResult.imported_tables || []).map((table) => (
 								<div key={table.table_name} style={{ fontSize: 13, color: '#cbd5e1' }}>
 									{formatImportTableSummary(table)}
@@ -1199,6 +1208,9 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 									<div style={{ marginTop: 6 }}>
 										<strong>총 반영:</strong> {reconcileTotalRows.toLocaleString()}건
 										{reconcileTotalRows === 0 ? ' (동기화할 누락 항목 없음)' : ''}
+									</div>
+									<div>
+										<strong>동기화 상태:</strong> {syncStatusOf(hostImportedTables)}
 									</div>
 								</div>
 							) : null}

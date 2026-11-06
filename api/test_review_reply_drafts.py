@@ -103,6 +103,17 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             )
             db.commit()
 
+    def _mark_ai_pass(self, draft_id: str) -> None:
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one()
+            main._record_review_reply_ai_review(
+                db,
+                row,
+                stage=main.review_reply_v3.AI_REVIEW_STAGE,
+                source="ai_review_v1:PASS::gpt-test:seed",
+            )
+            db.commit()
+
     def _insert_tracked_product(
         self,
         *,
@@ -275,7 +286,7 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
         self.assertTrue(captured_payloads)
         payload = captured_payloads[0]
         self.assertEqual(payload.get("model"), "gpt-5.2")
-        self.assertEqual(payload.get("max_completion_tokens"), 220)
+        self.assertEqual(payload.get("max_completion_tokens"), 400)
         self.assertNotIn("max_tokens", payload)
 
     def test_generate_review_reply_draft_retries_when_max_tokens_is_rejected(self) -> None:
@@ -327,9 +338,9 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             payload = dict(kwargs.get("json") or {})
             captured_payloads.append(payload)
             if len(captured_payloads) == 1:
-                self.assertEqual(payload.get("max_tokens"), 220)
+                self.assertEqual(payload.get("max_tokens"), 400)
                 return FailResp()
-            self.assertEqual(payload.get("max_completion_tokens"), 220)
+            self.assertEqual(payload.get("max_completion_tokens"), 400)
             self.assertNotIn("max_tokens", payload)
             return OkResp()
 
@@ -1864,6 +1875,7 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
                 ReviewReplyFeedbackKnowledge.source_draft_id == "draft-reject-feedback"
             ).all()
             self.assertEqual(len(knowledge_rows), 1)
+            self.assertEqual(knowledge_rows[0].status, "candidate")
             self.assertEqual(knowledge_rows[0].problem_type, "missing_empathy")
             self.assertIn("첫 문장에 공감", str(knowledge_rows[0].prevention_rule or ""))
 
@@ -2150,7 +2162,7 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             )
             self.assertEqual(len(knowledge_rows), 2)
             statuses = sorted(str(one.status) for one in knowledge_rows)
-            self.assertEqual(statuses, ["active", "archived"])
+            self.assertEqual(statuses, ["archived", "candidate"])
 
     def test_delete_review_reply_rejection_comment_clears_analysis(self) -> None:
         review_key = self._insert_review(
@@ -2690,6 +2702,92 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
         self.assertEqual(out["detail"], "댓글이 등록되었습니다.")
         self.assertEqual(out["reply_text"], "초안 본문")
 
+    def test_close_new_blank_pages_created_since_only_closes_new_blank_pages(self) -> None:
+        class FakePage:
+            def __init__(self, url: str):
+                self.url = url
+                self.closed = False
+                self.context = None
+                self.waits = 0
+
+            def is_closed(self):
+                return self.closed
+
+            def close(self):
+                self.closed = True
+
+            def wait_for_timeout(self, _ms):
+                self.waits += 1
+
+        class FakeContext:
+            def __init__(self, pages):
+                self.pages = pages
+
+        existing = FakePage("https://sell.smartstore.naver.com/#/review/search")
+        blank = FakePage("about:blank")
+        empty_url = FakePage("")
+        normal_new = FakePage("https://sell.smartstore.naver.com/#/review/search")
+        ctx = FakeContext([existing, blank, empty_url, normal_new])
+        for page in ctx.pages:
+            page.context = ctx
+
+        closed = main._close_new_blank_pages_created_since(existing, [existing], settle_ms=25)
+
+        self.assertEqual(closed, 2)
+        self.assertFalse(existing.closed)
+        self.assertTrue(blank.closed)
+        self.assertTrue(empty_url.closed)
+        self.assertFalse(normal_new.closed)
+        self.assertEqual(existing.waits, 1)
+
+    def test_close_existing_seller_center_review_detail_modal_closes_created_blank_tab(self) -> None:
+        class FakeBlankPage:
+            def __init__(self):
+                self.url = "about:blank"
+                self.closed = False
+
+            def is_closed(self):
+                return self.closed
+
+            def close(self):
+                self.closed = True
+
+        class FakeContext:
+            def __init__(self):
+                self.pages = []
+
+        class FakePage:
+            def __init__(self):
+                self.url = "https://sell.smartstore.naver.com/#/review/search"
+                self.context = FakeContext()
+                self.context.pages = [self]
+                self.eval_calls = 0
+                self.waits = 0
+                self.created_blank = None
+
+            def is_closed(self):
+                return False
+
+            def wait_for_timeout(self, _ms):
+                self.waits += 1
+
+            def evaluate(self, _script, _payload=None):
+                self.eval_calls += 1
+                if self.eval_calls == 1:
+                    self.created_blank = FakeBlankPage()
+                    self.context.pages.append(self.created_blank)
+                    return {"visible": True, "closed": True}
+                return {"visible": False, "closed": False}
+
+        fake_page = FakePage()
+
+        closed = main._close_existing_seller_center_review_detail_modal(fake_page)
+
+        self.assertTrue(closed)
+        self.assertIsNotNone(fake_page.created_blank)
+        self.assertTrue(fake_page.created_blank.closed)
+        self.assertFalse(fake_page.is_closed())
+
     def test_open_seller_center_review_detail_modal_retries_when_stale_modal_is_visible(self) -> None:
         class FakePage:
             def __init__(self):
@@ -2897,6 +2995,132 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
 
         self.assertEqual(items, [])
         self.assertFalse(fake_page.closed)
+
+    def test_collect_smartstore_admin_reply_candidates_closes_blank_tab_from_detail_modal(self) -> None:
+        class FakeBlankPage:
+            def __init__(self):
+                self.url = "about:blank"
+                self.closed = False
+
+            def is_closed(self):
+                return self.closed
+
+            def close(self):
+                self.closed = True
+
+        class FakeContext:
+            def __init__(self):
+                self.pages = []
+
+        class FakePage:
+            def __init__(self):
+                self.closed = False
+                self.context = FakeContext()
+                self.context.pages = [self]
+                self.blank_tabs: list[FakeBlankPage] = []
+                self.generic_close_calls = 0
+                self.modal_close_calls = 0
+
+            @property
+            def url(self):
+                return "https://sell.smartstore.naver.com/#/review/search"
+
+            def is_closed(self):
+                return self.closed
+
+            def evaluate(self, script, payload=None):
+                text = str(script or "")
+                if "ids.join('\\n')" in text:
+                    return True
+                if "review_id_original" in text and "has_reply" in text:
+                    return [{"review_id_original": "4941257154", "has_reply": True, "has_detail_link": True}]
+                if "target.click();" in text:
+                    blank = FakeBlankPage()
+                    self.blank_tabs.append(blank)
+                    self.context.pages.append(blank)
+                    return True
+                if "dialog_lines" in text:
+                    return {"review_id_original": "4941257154", "reply_written_at": "2026.10.15", "dialog_lines": [], "textarea_values": ["감사합니다 고객님"]}
+                if "리뷰상세보기" in text:
+                    self.modal_close_calls += 1
+                    return {"visible": self.modal_close_calls == 1, "closed": self.modal_close_calls == 1}
+                if "/닫기|취소|확인/" in text:
+                    self.generic_close_calls += 1
+                    return None
+                if "movedPage" in text and "scrollTop" in text:
+                    return {"scrolled": False, "movedPage": False, "scrollTop": 0, "maxScroll": 0}
+                return False
+
+            def wait_for_timeout(self, _ms):
+                return None
+
+            def close(self):
+                self.closed = True
+
+        fake_page = FakePage()
+        with patch("main._playwright_enabled", return_value=True), patch(
+            "main._pw_in_worker_thread",
+            return_value=True,
+        ), patch("main._use_host_chrome", return_value=True), patch(
+            "main._ensure_pw_context",
+            return_value=object(),
+        ), patch("main._pw_runtime_mode", return_value="host_cdp"), patch(
+            "main._find_existing_seller_review_page",
+            return_value=fake_page,
+        ), patch("main._get_captcha_shared_page", return_value=None), patch(
+            "main._get_shared_page_metrics_page",
+            return_value=None,
+        ), patch("main._pw_new_page", side_effect=AssertionError("새 탭을 만들면 안 됩니다")), patch(
+            "main._ensure_smartstore_review_management_page",
+            return_value=None,
+        ), patch("main._snapshot_blank_cdp_target_ids", return_value=set()), patch(
+            "main._close_new_blank_cdp_targets_created_since",
+            return_value=0,
+        ):
+            items = main._collect_smartstore_admin_reply_candidates(
+                max_pages=1,
+                max_items=5,
+                target_review_ids=["4941257154"],
+            )
+
+        self.assertEqual([item["review_id_original"] for item in items], ["4941257154"])
+        self.assertEqual(fake_page.generic_close_calls, 0, "문서 전체에서 닫기/확인 링크를 찾아 누르면 빈 탭이 열립니다")
+        self.assertGreaterEqual(fake_page.modal_close_calls, 1)
+        self.assertEqual(len(fake_page.blank_tabs), 1)
+        self.assertTrue(fake_page.blank_tabs[0].closed)
+        self.assertFalse(fake_page.closed)
+
+    def test_review_reply_browser_ready_probe_never_opens_new_tab(self) -> None:
+        new_page_calls: list[object] = []
+
+        def _fake_new_page(ctx):
+            new_page_calls.append(ctx)
+            return None
+
+        with patch("main._pw_runtime_mode", return_value="host_cdp"), patch(
+            "main._pw_call",
+            side_effect=lambda fn, *a, **k: fn(),
+        ), patch("main._ensure_pw_context", return_value=object()), patch(
+            "main._find_existing_product_page",
+            return_value=None,
+        ), patch("main._get_captcha_shared_page", return_value=None), patch(
+            "main._pw_new_page",
+            side_effect=_fake_new_page,
+        ), patch.object(main, "PAGE_METRICS_SHARED_PAGE", None):
+            status = main._check_review_reply_browser_ready("https://smartstore.naver.com/testmall/products/1")
+
+        self.assertEqual(new_page_calls, [], "준비 점검이 새 탭을 만들면 안 됩니다")
+        self.assertEqual(status, {"ready": False, "reason": "browser_page_not_prepared"})
+
+    def test_current_pw_cdp_http_base_strips_websocket_path(self) -> None:
+        with patch.object(main, "PW_CONTEXT_CDP_URL", "ws://192.168.0.28:9223/devtools/browser/abc-123"), patch.object(
+            main, "PW_CDP_URL_OVERRIDE", None
+        ):
+            self.assertEqual(main._current_pw_cdp_http_base(), "http://192.168.0.28:9223")
+        with patch.object(main, "PW_CONTEXT_CDP_URL", None), patch.object(
+            main, "PW_CDP_URL_OVERRIDE", "http://192.168.0.28:9223"
+        ):
+            self.assertEqual(main._current_pw_cdp_http_base(), "http://192.168.0.28:9223")
 
     def test_require_existing_seller_review_page_rejects_blank_tab_fallback(self) -> None:
         fake_ctx = object()
@@ -3217,10 +3441,10 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             status="approved",
             draft_text="일괄 자동 게시 승인 초안",
         )
+        self._mark_auto_post_ready(review_key)
 
         with patch("main.require_role_level", return_value=["ops_admin"]) as role_mock, patch(
             "main._check_review_reply_commerce_api_ready",
-        self._mark_auto_post_ready(review_key)
             return_value={"ready": True, "reason": None},
         ), patch(
             "main._check_review_reply_bulk_browser_ready",
@@ -3260,9 +3484,6 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             status="approved",
             draft_text="자동 게시 차단 승인 초안",
         )
-
-        with patch("main.require_role_level", return_value=["ops_admin"]), patch(
-            "main._check_review_reply_commerce_api_ready",
         self._mark_auto_post_ready(review_key)
 
         with patch("main.require_role_level", return_value=["ops_admin"]), patch(
@@ -3295,6 +3516,8 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             draft_text="자동 게시 중지 승인 초안",
         )
         self._mark_auto_post_ready(review_key)
+        with patch("main.require_role_level", return_value=["ops_admin"]) as role_mock, patch(
+            "main._check_review_reply_commerce_api_ready",
             return_value={"ready": True, "reason": None},
         ), patch(
             "main._check_review_reply_bulk_browser_ready",
@@ -3350,7 +3573,7 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
     def test_scan_review_reply_bulk_submit_targets_includes_reply_exists_flag_without_reply_text_for_auto_progress(self) -> None:
         reply_exists_key = self._insert_review(
             review_key="naver_review:bulk-submit-flag-only",
-    def test_scan_review_reply_bulk_submit_targets_excludes_reply_exists_flag_without_reply_text(self) -> None:
+            product_url="https://smartstore.naver.com/testmall/products/5111",
             review_text="답글여부만 있는 리뷰",
         )
         eligible_key = self._insert_review(
@@ -3375,9 +3598,6 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             status="approved",
             draft_text="정상 초안",
         )
-
-        with SessionLocal() as db, patch(
-            "main._check_review_reply_commerce_api_ready",
         self._mark_auto_post_ready(reply_exists_key, eligible_key)
 
         with SessionLocal() as db, patch(
@@ -3431,6 +3651,8 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             draft_text="정상 초안",
         )
         self._mark_auto_post_ready(deleted_key, blocked_key, eligible_key)
+        with SessionLocal() as db, patch(
+            "main._check_review_reply_commerce_api_ready",
             return_value={"ready": True, "reason": None},
         ), patch(
             "main._check_review_reply_bulk_browser_ready",
@@ -3475,6 +3697,7 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             status="generated",
             draft_text="검토대기 초안",
         )
+        self._mark_ai_pass("draft-bulk-stage-pending")
         self._insert_draft(
             draft_id="draft-bulk-stage-approved",
             review_key=approved_key,
@@ -3509,10 +3732,13 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["filtered_total"], 4)
         self.assertEqual(body["generate_count"], 1)
+        self.assertEqual(body["ai_review_count"], 0)
+        self.assertEqual(body["ai_recheck_count"], 0)
         self.assertEqual(body["approve_count"], 1)
         self.assertEqual(body["reject_count"], 1)
         self.assertEqual(body["submit_count"], 1)
-        self.assertEqual(body["backfill_count"], 2)
+        self.assertEqual(body["backfill_count"], 1)
+        self.assertEqual(body["seller_recheck_count"], 1)
 
     def test_review_reply_bulk_stage_start_and_status_returns_background_job_state(self) -> None:
         review_key = self._insert_review(
@@ -3527,6 +3753,7 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             status="generated",
             draft_text="검토대기 초안",
         )
+        self._mark_ai_pass("draft-bulk-stage-start")
 
         with patch("main.require_role_level", return_value=["superadmin"]) as role_mock, patch(
             "main._run_review_reply_bulk_stage_job",
@@ -3617,6 +3844,7 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             status="generated",
             draft_text="평점 없는 검토대기 초안",
         )
+        self._mark_ai_pass("draft-bulk-stage-no-rating")
 
         with patch("main.require_role_level", return_value=["superadmin"]):
             resp = self.client.get(
@@ -4250,6 +4478,47 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
                 out = main._pw_cdp_connect_url()
 
         self.assertEqual(out, "ws://192.168.65.254:9223/devtools/browser/test-id")
+
+    def test_host_cdp_override_does_not_use_docker_bridge_ip(self) -> None:
+        class _Headers:
+            def __init__(self) -> None:
+                self._data = {"host": "192.168.0.50:6189"}
+
+            def get(self, key: str, default=None):
+                return self._data.get(str(key).lower(), default)
+
+        class _Client:
+            host = "172.20.0.1"
+
+        class _Req:
+            headers = _Headers()
+            client = _Client()
+
+        with patch("main._use_host_chrome", return_value=True), \
+             patch("main._probe_cdp_json_version_sync", return_value=False):
+            self.assertIsNone(main._host_cdp_override_url_from_request(_Req()))
+
+    def test_host_cdp_override_discovers_lan_cdp_when_request_ip_is_bridge(self) -> None:
+        class _Headers:
+            def __init__(self) -> None:
+                self._data = {"host": "192.168.0.50:6189"}
+
+            def get(self, key: str, default=None):
+                return self._data.get(str(key).lower(), default)
+
+        class _Client:
+            host = "172.20.0.1"
+
+        class _Req:
+            headers = _Headers()
+            client = _Client()
+
+        def _probe(*, host: str, port: int, timeout_sec: float = 0.7) -> bool:
+            return host == "192.168.0.28" and port == 9223
+
+        with patch("main._use_host_chrome", return_value=True), \
+             patch("main._probe_cdp_json_version_sync", side_effect=_probe):
+            self.assertEqual(main._host_cdp_override_url_from_request(_Req()), "http://192.168.0.28:9223")
 
 
 if __name__ == "__main__":

@@ -494,6 +494,40 @@ class ShortsAudioFoundationTest(unittest.TestCase):
         self.assertEqual((voiced["budget"]["voiceId"], voiced["budget"]["profileId"], voiced["timingAuthority"]), ("VOICE_M_PRO", "GLOBAL_CONSERVATIVE_PROFILE", "ESTIMATED"))
         self.assertEqual(cs.NARRATION_ESTIMATOR["toneSpecificRate"], "UNKNOWN")
 
+    def test_listen_review_records_human_judgment_without_transcription_approval(self) -> None:
+        config = self._config(voice="VOICE_F_BRIGHT")
+        scene = _scene(4, text="또 한 후기엔 파마로 상한 머리가 수자타헤어팩으로 부드러워져 만족했대요.")
+        row = self._artifact("CT-listen", [scene], config)
+        filename, path, url = audio._store_file(b"RIFF-listen", prefix="shorts_tts_CT-listen_4", ext=".wav")
+        asset = audio._register(self.db, asset_id="CA-listen4", sku=audio.NARRATION_SKU, asset_type=audio.NARRATION_TYPE, group_key="k", category="CT-listen", keywords="scene_4", filename=filename, path=path, url=url, mime="audio/wav", status="READY", meta={})
+        stored = self._scenes(row)[0]
+        stored["narration_audio"] = {"audioAssetId": asset.asset_id, "url": url, "generationKey": "same", "textHash": "same", "durationMs": 6850, "status": "READY", "fidelity": {"status": "MINOR_PRONUNCIATION_VARIATION", "transcription": "또 한 후디엔 파마로 상한 머리가 수자타 헤어패드로 부드러워져 만족했대요.", "similarity": 0.903, "reviewRequired": True}}
+        body = json.loads(row.body_json)
+        body["shorts"]["scenes"] = [stored]
+        body["scenes"] = [stored]
+        audio._save_body(self.db, row, body)
+        before = audio.narration_render_identity(audio._load_body(row))["sha256"]
+        with self.assertRaises(ValueError):
+            audio.record_narration_listen_review(self.db, row, scene_order=4, decision="MINOR_DIFFERENCE_ACCEPTED", reason="비슷함", meaning_unaffected=True, attention_acknowledged=True)
+        with self.assertRaises(ValueError):
+            audio.record_narration_listen_review(self.db, row, scene_order=4, decision="TRANSCRIPTION_ERROR", reason="들어서 같음", attention_acknowledged=False)
+        result = audio.record_narration_listen_review(self.db, row, scene_order=4, decision="TRANSCRIPTION_ERROR", reason="실제 발화는 헤어팩이다", attention_acknowledged=True, actor="tester")
+        saved = audio._load_body(row)
+        fidelity = saved["shorts"]["scenes"][0]["narration_audio"]["fidelity"]
+        self.assertEqual((result["scriptFidelityDecision"], fidelity["humanAccepted"], fidelity["humanDecision"], fidelity["humanReview"]["source"]), ("LISTEN_PASS", True, "TRANSCRIPTION_ERROR", "human_listen"))
+        self.assertEqual(fidelity["humanReview"]["audioAssetId"], "CA-listen4")
+        self.assertEqual(len(fidelity["humanReview"]["audioSha256"]), 64)
+        self.assertNotIn("similarity", fidelity["humanReview"])
+        self.assertEqual(saved["shorts"]["scenes"][0]["voice_over"], scene["voice_over"])
+        self.assertEqual(saved["shorts"]["scenes"][0]["narration_audio"]["audioAssetId"], "CA-listen4")
+        self.assertEqual(audio.narration_render_identity(saved)["sha256"], before)
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), b"RIFF-listen")
+        held = audio.record_narration_listen_review(self.db, row, scene_order=4, decision="REGENERATION_REQUIRED", reason="실제로 헤어패드라고 들림", actor="tester")
+        held_body = audio._load_body(row)
+        held_fidelity = held_body["shorts"]["scenes"][0]["narration_audio"]["fidelity"]
+        self.assertEqual((held["scriptFidelityDecision"], held_fidelity["humanAccepted"], held_body["shorts"]["scenes"][0]["narration_audio"]["audioAssetId"]), ("HOLD_REGENERATION", False, "CA-listen4"))
+
 
 class _FakeResponse:
     def __init__(self, status: int, payload: dict[str, Any]) -> None:
@@ -662,6 +696,32 @@ class ShortsGeminiVoiceProfileTest(unittest.TestCase):
             audio.change_artifact_voice(self.db, child, voice_id="GEMINI_KO_ASSISTANT_7")
         with self.assertRaises(ValueError):
             audio.change_artifact_voice(self.db, child, voice_id="NOT_A_VOICE")
+
+    def test_bgm_off_revision_keeps_parent_and_narration_identity(self) -> None:
+        config = self._config("REAL_REVIEW", "VOICE_F_BRIGHT")
+        parent = self._artifact("CT-bgm", [_scene(1), _scene(2)], config)
+        audio.generate_artifact_narration(self.db, parent)
+        before = self._body(parent)
+        before_identity = audio.narration_render_identity(before)
+        self.assertEqual(len(before_identity["scenes"]), 2)
+        before_id = before_identity["sha256"]
+        calls = self.transcribe_calls
+        report = {"decision": "PASS", "inheritedFromMissingRecord": False, "scenes": [
+            {"order": 1, "inputTextMatch": True, "transcription": {"status": "EXACT", "reviewRequired": False, "transcription": "장면 1"}},
+            {"order": 2, "inputTextMatch": True, "transcription": {"status": "NORMALIZED_MATCH", "reviewRequired": False, "transcription": "장면 2"}},
+        ]}
+        child = audio.create_bgm_off_revision(self.db, parent, actor="tester", fidelity_report=report)
+        self.assertEqual(self._body(parent), before)
+        self.assertEqual(self.transcribe_calls, calls)
+        self.assertEqual((child.parent_artifact_id, child.revision_reason), (parent.artifact_id, "bgm_off"))
+        cbody = json.loads(child.body_json)
+        music = cbody["shorts_generation_config"]["resolved"]["music"]
+        self.assertEqual((music["enabled"], music["trackId"], music["mood"]), (False, None, None))
+        self.assertEqual(cbody["bgm_off_lineage"]["identitySha256"], before_id)
+        self.assertEqual(audio.narration_render_identity(cbody)["sha256"], before_id)
+        state = cs.scene_narration_state(cbody["shorts"]["scenes"][0], cbody["shorts_generation_config"])
+        self.assertEqual((state["status"], state["asset"]["audioAssetId"]), ("READY", before["shorts"]["scenes"][0]["narration_audio"]["audioAssetId"]))
+        self.assertEqual(cbody["shorts"]["scenes"][0]["narration_audio"]["fidelity"]["status"], "EXACT")
 
     def test_gemini_voice_preview_generated_once(self) -> None:
         item, reused = audio.ensure_voice_preview(self.db, "GEMINI_KO_TRAINING_4")

@@ -38,6 +38,7 @@ from db import (
     init_db,
 )
 from menu_sync_collection import collection_sync_required_files
+from schemas import MenuSyncTableSummary
 
 
 class TestMenuSyncApi(unittest.TestCase):
@@ -46,6 +47,9 @@ class TestMenuSyncApi(unittest.TestCase):
         os.environ["AUTH_TEST_MODE"] = "1"
         os.environ["FIREBASE_PROJECT_ID"] = "test-project"
         init_db()
+        self.derived_calls: list[list[str]] = []
+        self._orig_derived = main._trigger_derived_tasks_after_menu_sync
+        main._trigger_derived_tasks_after_menu_sync = lambda tables: self.derived_calls.append(main._menu_sync_derived_tasks(tables)) or []
         self.client = TestClient(main.app)
         self._clear_qna_tables()
         self._seed_qna_tables()
@@ -56,6 +60,7 @@ class TestMenuSyncApi(unittest.TestCase):
         self._clear_collection_jobs()
 
     def tearDown(self) -> None:
+        main._trigger_derived_tasks_after_menu_sync = self._orig_derived
         for key in ("REQUIRE_FIREBASE_AUTH", "AUTH_TEST_MODE", "FIREBASE_PROJECT_ID"):
             try:
                 os.environ.pop(key, None)
@@ -752,6 +757,7 @@ class TestMenuSyncApi(unittest.TestCase):
 
         res1 = self._import_bundle(bundle_bytes)
         self.assertEqual(res1.status_code, 200, msg=res1.text)
+        self.assertEqual(self.derived_calls[-1], ["content_insight_daily"])
         counts1 = self._table_counts()
         self.assertEqual(counts1["naver_review_raw"], expected_counts["naver_review_raw"])
         self.assertEqual(counts1["naver_review_reply_raw"], expected_counts["naver_review_reply_raw"])
@@ -766,7 +772,7 @@ class TestMenuSyncApi(unittest.TestCase):
         self.assertEqual(counts2["review_reply_draft"], expected_counts["review_reply_draft"])
         self.assertEqual(counts2["review_reply_feedback_knowledge"], expected_counts["review_reply_feedback_knowledge"])
 
-    def test_menu_sync_import_review_bundle_replaces_scoped_reply_and_draft_state(self) -> None:
+    def test_menu_sync_import_review_bundle_preserves_existing_scoped_draft_state(self) -> None:
         res = self.client.post(
             "/menu-sync/export",
             headers=self._auth_headers(),
@@ -796,14 +802,102 @@ class TestMenuSyncApi(unittest.TestCase):
 
         res2 = self._import_bundle(rewritten_bundle)
         self.assertEqual(res2.status_code, 200, msg=res2.text)
+        imported_tables = {item["table_name"]: item for item in res2.json()["imported_tables"]}
+        self.assertEqual(imported_tables["review_reply_draft"]["row_count"], 0)
+        self.assertEqual(imported_tables["review_reply_feedback_knowledge"]["row_count"], 0)
 
         with SessionLocal() as db:
             raw_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == "review:1001").one()
-            self.assertFalse(raw_row.reply_exists_flag)
-            self.assertEqual(raw_row.reply_collect_status, "pending")
-            self.assertEqual(db.query(NaverReviewReplyRaw).count(), 0)
-            self.assertEqual(db.query(ReviewReplyDraft).count(), 0)
-            self.assertEqual(db.query(ReviewReplyFeedbackKnowledge).count(), 0)
+            self.assertTrue(raw_row.reply_exists_flag)
+            self.assertEqual(raw_row.reply_collect_status, "done")
+            self.assertEqual(db.query(NaverReviewReplyRaw).count(), 1)
+            draft_row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.review_key == "review:1001").one()
+            self.assertEqual(draft_row.status, "approved")
+            self.assertEqual(draft_row.draft_text, "구매해 주셔서 감사합니다.")
+            self.assertEqual(db.query(ReviewReplyFeedbackKnowledge).count(), 1)
+
+    def test_menu_sync_import_older_review_bundle_keeps_terminal_status_and_fills_invalid_reply(self) -> None:
+        res = self.client.post(
+            "/menu-sync/export",
+            headers=self._auth_headers(),
+            json={"menu_ids": ["review_reply"]},
+        )
+        self.assertEqual(res.status_code, 200, msg=res.text)
+        entries = self._read_bundle_entries(bytes(res.content))
+        raw_name = "menus/review_reply/naver_review_raw.json"
+        reply_name = "menus/review_reply/naver_review_reply_raw.json"
+        reply_rows = json.loads(entries[reply_name].decode("utf-8"))
+        raw_rows = json.loads(entries[raw_name].decode("utf-8"))
+        raw_rows[0]["reply_exists_flag"] = False
+        raw_rows[0]["reply_collect_status"] = "not_needed"
+        entries[raw_name] = json.dumps(raw_rows, ensure_ascii=False, indent=2).encode("utf-8")
+        manifest = json.loads(entries["manifest.json"].decode("utf-8"))
+        manifest["checksums"][raw_name] = hashlib.sha256(entries[raw_name]).hexdigest()
+        entries["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
+        with SessionLocal() as db:
+            raw_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == "review:1001").one()
+            raw_row.reply_exists_flag = False
+            raw_row.reply_collect_status = "seller_deleted"
+            reply_row = db.query(NaverReviewReplyRaw).filter(NaverReviewReplyRaw.review_key == "review:1001").one()
+            reply_row.reply_text = ""
+            db.commit()
+
+        res2 = self._import_bundle(self._write_bundle_entries(entries))
+        self.assertEqual(res2.status_code, 200, msg=res2.text)
+
+        with SessionLocal() as db:
+            raw_row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == "review:1001").one()
+            self.assertEqual(raw_row.reply_collect_status, "seller_deleted")
+            reply_row = db.query(NaverReviewReplyRaw).filter(NaverReviewReplyRaw.review_key == "review:1001").one()
+            self.assertEqual(reply_row.reply_text, reply_rows[0]["reply_text"])
+
+    def test_menu_sync_import_review_bundle_adds_new_drafts_without_overwriting_existing(self) -> None:
+        res = self.client.post(
+            "/menu-sync/export",
+            headers=self._auth_headers(),
+            json={"menu_ids": ["review_reply"]},
+        )
+        self.assertEqual(res.status_code, 200, msg=res.text)
+        entries = self._read_bundle_entries(bytes(res.content))
+
+        draft_name = "menus/review_reply/review_reply_draft.json"
+        draft_rows = json.loads(entries[draft_name].decode("utf-8"))
+        existing = dict(draft_rows[0])
+        existing["status"] = "rejected"
+        existing["draft_text"] = "덮어쓰면 안 되는 문구"
+        newer = dict(draft_rows[0])
+        newer["draft_id"] = "draft-from-nas-new"
+        newer["status"] = "generated"
+        entries[draft_name] = json.dumps([existing, newer], ensure_ascii=False, indent=2).encode("utf-8")
+
+        manifest = json.loads(entries["manifest.json"].decode("utf-8"))
+        manifest["checksums"][draft_name] = hashlib.sha256(entries[draft_name]).hexdigest()
+        entries["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
+        res2 = self._import_bundle(self._write_bundle_entries(entries))
+        self.assertEqual(res2.status_code, 200, msg=res2.text)
+        imported_tables = {item["table_name"]: item for item in res2.json()["imported_tables"]}
+        self.assertEqual(imported_tables["review_reply_draft"]["row_count"], 1)
+
+        with SessionLocal() as db:
+            kept = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == existing["draft_id"]).one()
+            self.assertEqual(kept.status, "approved")
+            self.assertEqual(kept.draft_text, "구매해 주셔서 감사합니다.")
+            added = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == "draft-from-nas-new").one()
+            self.assertEqual(added.status, "generated")
+            self.assertEqual(added.review_key, existing["review_key"])
+
+    def test_menu_sync_derived_tasks_follow_imported_source_tables(self) -> None:
+        def summary(name: str, rows: int):
+            return MenuSyncTableSummary(table_name=name, file_name=f"x/{name}.json", row_count=rows)
+
+        self.assertEqual(main._menu_sync_derived_tasks([summary("naver_gfa_performance_daily", 3)]), ["gfa_strategy_daily_snapshot"])
+        self.assertEqual(
+            main._menu_sync_derived_tasks([summary("naver_gfa_performance_daily", 3), summary("naver_review_raw", 1)]),
+            ["gfa_strategy_daily_snapshot", "content_insight_daily"],
+        )
+        self.assertEqual(main._menu_sync_derived_tasks([summary("naver_gfa_performance_daily", 0), summary("tracked_product_meta", 5)]), [])
 
     def test_menu_sync_import_restores_qna_tables_and_is_idempotent(self) -> None:
         bundle_bytes = self._export_bundle_bytes()

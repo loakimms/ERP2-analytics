@@ -358,7 +358,7 @@ describe('ReviewAnalysisView rejection flow', () => {
 				return Promise.resolve({ data: { ok: true, scheduled: false, status: 'IDLE', filtered_total: 0, pending_targets: 0, processed: 0, succeeded: 0, failed: 0, skipped: 0, detail: '아직 시작된 슈퍼관리자 일괄 단계 작업이 없습니다.' } });
 			}
 			if (u.includes('/reviews/reply-bulk-stage/preview')) {
-				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, approve_count: 0, reject_count: 0, submit_count: 0, backfill_count: 0 } });
+				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, ai_review_count: 0, approve_count: 0, reject_count: 0, submit_count: 0, backfill_count: 0 } });
 			}
 			if (u.includes('/reviews/reply-drafts/rejection-history')) {
 				return Promise.resolve({ data: historyItems });
@@ -380,6 +380,7 @@ describe('ReviewAnalysisView rejection flow', () => {
 
 		await renderReviewAnalysisView();
 
+		await clickWithAct(await screen.findByRole('button', { name: '작업 이력' }));
 		expect(await screen.findByRole('table', { name: 'rejection-history-table' })).toBeTruthy();
 		await changeWithAct(await screen.findByLabelText('rejection-history-comment-draft-history-only-1'), {
 			target: { value: '사과와 원인 확인 안내가 필요합니다.' },

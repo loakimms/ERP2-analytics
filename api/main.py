@@ -111,6 +111,7 @@ from db import (
     upsert_gfa_daily_records,
     upsert_creative_organic_derived_many,
     replace_purchase_keyword_daily_from_df,
+    replace_store_visit_path_daily_rows,
     init_db,
     AppSetting,
     AiDecisionLog,
@@ -127,6 +128,18 @@ from db import (
     list_seo_category_dictionary_entries,
     apply_seo_category_dictionary_batch,
     delete_seo_category_dictionary_batch,
+)
+from store_visit_report import (
+    check_visit_expected_range,
+    chunk_visit_ranges,
+    missing_visit_dates,
+    normalize_visit_analysis_basis,
+    normalize_visit_query_basis,
+    normalize_visit_source,
+    parse_store_visit_xlsx,
+    previous_visit_period,
+    store_visit_cdp_url,
+    visit_gap_ranges,
 )
 from settings_store import get_api_settings as _get_api_settings, save_api_settings as _save_api_settings
 from ai_settings_store import (
@@ -316,6 +329,7 @@ from review_reply_integrity import (
 from review_reply_knowledge_api import load_corpus as _load_review_reply_knowledge_corpus
 from review_reply_knowledge_api import register_review_reply_knowledge_routes
 import review_reply_generation_v3 as review_reply_v3
+import review_reply_publish_gate
 from review_reply_lineage import (
     record_ai_review as _record_review_reply_ai_review,
     record_approval as _record_review_reply_approval,
@@ -330,6 +344,7 @@ from review_reply_lineage import (
 # ----------------------------
 
 OPENAI_DEFAULT_MODEL = (os.getenv("OPENAI_DEFAULT_MODEL") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+REVIEW_REPLY_DEFAULT_MODEL = review_reply_v3.REPLY_DEFAULT_MODEL
 GFA_CREATIVE_COPY_DEFAULT_MODEL = "gpt-5.5-2026-04-23"
 REVIEW_REPLY_PROMPT_VERSION = review_reply_v3.PROMPT_VERSION
 
@@ -818,11 +833,10 @@ def _get_page_metrics_seeds(db: Session, product_url: str) -> dict:
 
 def _apply_page_metrics_seed_fallback(db: Session, product_url: str, metrics: dict) -> dict:
     """
-    Host Agent/CDP가 일부 정적 필드(찜 수/등록일)를 못 읽은 경우,
-    최근 유효 스냅샷에서 보강한다.
+    Host Agent/CDP가 등록일을 못 읽은 경우, 최근 유효 스냅샷에서 보강한다.
 
-    이 두 값은 모달의 수집 완료 판정에 쓰이지만, 상품 상세 페이지 구조나
-    확장 UI 상태에 따라 매번 노출되지 않을 수 있다.
+    찜 수는 매일 변하는 값이라 과거 값을 복사하면 "수집된 것처럼 보이는 고정값"이 된다.
+    못 읽으면 비워 두고 상품지수에서 미수집으로 표시한다.
     """
     out = dict(metrics or {})
     try:
@@ -831,8 +845,6 @@ def _apply_page_metrics_seed_fallback(db: Session, product_url: str, metrics: di
         seeds = {}
     if out.get("registered_date") is None and seeds.get("existing_registered_date") is not None:
         out["registered_date"] = seeds.get("existing_registered_date")
-    if out.get("wish_count") is None and seeds.get("existing_wish_count") is not None:
-        out["wish_count"] = seeds.get("existing_wish_count")
     return out
 
 
@@ -956,13 +968,19 @@ def _host_cdp_override_url_from_request(req: Request | None, *, explicit_ip: str
     if req is None or not _use_host_chrome():
         return None
     picked_ip = _pick_client_ip_from_request(req, explicit_ip=explicit_ip)
-    if not picked_ip or picked_ip in ("127.0.0.1", "::1"):
-        return None
     try:
         u = urlparse((os.getenv("PW_CDP_URL", "") or "").strip() or "http://127.0.0.1:9223")
         port = int(u.port or 9223)
     except Exception:
         port = 9223
+    if picked_ip and picked_ip not in ("127.0.0.1", "::1") and not _looks_like_docker_bridge_ipv4(picked_ip):
+        if _probe_cdp_json_version_sync(host=picked_ip, port=port, timeout_sec=0.8):
+            return f"http://{picked_ip}:{port}"
+    discovered_ip = _discover_host_cdp_ip_from_request_sync(req, port=port)
+    if discovered_ip:
+        return f"http://{discovered_ip}:{port}"
+    if not picked_ip or picked_ip in ("127.0.0.1", "::1") or _looks_like_docker_bridge_ipv4(picked_ip):
+        return None
     return f"http://{picked_ip}:{port}"
 
 
@@ -977,6 +995,96 @@ def _looks_like_docker_bridge_ipv4(ip_s: str | None) -> bool:
         return first == 172 and 16 <= second <= 31
     except Exception:
         return False
+
+
+def _request_host_private_ipv4(req: Request | None) -> str | None:
+    if req is None:
+        return None
+    raw = str((req.headers.get("host") or req.headers.get("x-forwarded-host") or "")).strip()
+    if not raw:
+        return None
+    try:
+        if raw.startswith("[") and "]" in raw:
+            host = raw[1 : raw.index("]")]
+        elif ":" in raw:
+            host = raw.split(":", 1)[0].strip()
+        else:
+            host = raw
+        ip = ipaddress.ip_address(host)
+        if ip.version != 4 or not ip.is_private or ip.is_loopback:
+            return None
+        return str(ip)
+    except Exception:
+        return None
+
+
+def _probe_cdp_json_version_sync(*, host: str, port: int, timeout_sec: float = 0.7) -> bool:
+    h = str(host or "").strip()
+    if not h:
+        return False
+    try:
+        with socket.create_connection((h, int(port)), timeout=float(timeout_sec)) as sock:
+            sock.settimeout(float(timeout_sec))
+            req = f"GET /json/version HTTP/1.1\r\nHost: {h}:{int(port)}\r\nConnection: close\r\n\r\n"
+            sock.sendall(req.encode("ascii", errors="ignore"))
+            chunks: list[bytes] = []
+            deadline = time.perf_counter() + max(0.2, float(timeout_sec))
+            while time.perf_counter() < deadline:
+                try:
+                    part = sock.recv(4096)
+                except socket.timeout:
+                    break
+                if not part:
+                    break
+                chunks.append(part)
+                if b"webSocketDebuggerUrl" in part or b"Chrome/" in part:
+                    break
+        text0 = b"".join(chunks).decode("utf-8", errors="ignore")
+        first = (text0.splitlines()[0] if text0 else "").strip()
+        if first and " 200 " not in (" " + first + " "):
+            return False
+        return ("webSocketDebuggerUrl" in text0) or ("\"Browser\"" in text0) or ("Chrome/" in text0)
+    except Exception:
+        return False
+
+
+def _discover_host_cdp_ip_from_request_sync(req: Request | None, *, port: int) -> str | None:
+    host_ip = _request_host_private_ipv4(req)
+    if not host_ip:
+        return None
+    try:
+        parts = [int(p) for p in str(host_ip).split(".")]
+        if len(parts) != 4:
+            return None
+    except Exception:
+        return None
+    prefix = ".".join(str(p) for p in parts[:3])
+    candidates = [f"{prefix}.{i}" for i in range(1, 255) if i != parts[3]]
+
+    def _one(ip_s: str) -> str | None:
+        if _looks_like_docker_bridge_ipv4(ip_s):
+            return None
+        return ip_s if _probe_cdp_json_version_sync(host=ip_s, port=port, timeout_sec=0.35) else None
+
+    with ThreadPoolExecutor(max_workers=48) as pool:
+        futures = [pool.submit(_one, ip_s) for ip_s in candidates]
+        try:
+            for fut in as_completed(futures, timeout=10.0):
+                try:
+                    found = fut.result()
+                except Exception:
+                    found = None
+                if found:
+                    return found
+        except Exception:
+            pass
+        finally:
+            for fut in futures:
+                try:
+                    fut.cancel()
+                except Exception:
+                    pass
+    return None
 
 
 def _tcp_probe(*, host: str, port: int, timeout_sec: float = 1.5) -> bool:
@@ -5508,6 +5616,9 @@ def _analyze_review_reply_rejection_feedback(
         return fallback
 
 
+REVIEW_REPLY_FEEDBACK_CANDIDATE_STATUS = "candidate"
+
+
 def _save_review_reply_feedback_knowledge(
     db: Session,
     *,
@@ -5522,10 +5633,11 @@ def _save_review_reply_feedback_knowledge(
     example_fix = _collapse_ws_text(candidate.get("example_fix"))
     if not any((summary, prevention_rule, bad_pattern, example_fix)):
         return None
+    # An AI reading of one rejection is only a candidate; it never becomes a global writing rule without admin review.
     row = ReviewReplyFeedbackKnowledge(
         knowledge_id=str(uuid.uuid4()),
         source_draft_id=str(source_draft_id or "").strip(),
-        status="active",
+        status=REVIEW_REPLY_FEEDBACK_CANDIDATE_STATUS,
         problem_type=(str(candidate.get("problem_type") or "").strip() or None),
         problem_summary=(summary or None),
         bad_pattern=(bad_pattern or None),
@@ -5548,7 +5660,7 @@ def _archive_review_reply_feedback_knowledge(
         db.query(ReviewReplyFeedbackKnowledge)
         .filter(
             ReviewReplyFeedbackKnowledge.source_draft_id == source_draft_id0,
-            ReviewReplyFeedbackKnowledge.status == "active",
+            ReviewReplyFeedbackKnowledge.status.in_(("active", REVIEW_REPLY_FEEDBACK_CANDIDATE_STATUS)),
         )
         .all()
     )
@@ -5589,7 +5701,8 @@ def _build_review_reply_feedback_rules(db: Session, *, limit: int = 8) -> list[s
             continue
         seen.add(normalized)
         rules.append(line[:280])
-    return rules
+    kept, _superseded = review_reply_v3.filter_superseded_feedback(rules)
+    return kept
 
 
 def _reply_style_profile_source_label(source: str | None) -> str:
@@ -5638,7 +5751,14 @@ def _build_review_reply_style_corpus(
     )
     if product_url0:
         actual_query = actual_query.filter(NaverReviewRaw.product_url == product_url0)
-    for review_row, reply_row in actual_query.limit(limit0).all():
+    # A parallel hash join here exhausts the DB container's 64MB /dev/shm under concurrent requests.
+    serial_only = db.get_bind().dialect.name == "postgresql"
+    if serial_only:
+        db.execute(text("SET LOCAL max_parallel_workers_per_gather = 0"))
+    actual_rows = actual_query.limit(limit0).all()
+    if serial_only:
+        db.execute(text("RESET max_parallel_workers_per_gather"))
+    for review_row, reply_row in actual_rows:
         reply_text = _style_normalize_ws(getattr(reply_row, "reply_text", ""))
         if not should_include_reply_text(reply_text):
             continue
@@ -5897,7 +6017,9 @@ def _to_review_reply_draft_list_item(
     reply_text: str | None,
     style_context: dict | None = None,
     style_similarity_score: int | None = None,
+    ai_review_info: dict | None = None,
 ) -> ReviewReplyDraftListItem:
+    ai_review_info0 = dict(ai_review_info or {})
     return ReviewReplyDraftListItem(
         draft_id=str(draft_row.draft_id or ""),
         review_key=str(review_row.review_key or ""),
@@ -5925,6 +6047,10 @@ def _to_review_reply_draft_list_item(
         rejection_comment=(str(getattr(draft_row, "rejection_comment", "") or "").strip() or None),
         rejection_problem_summary=_summarize_review_reply_rejection_problem(getattr(draft_row, "rejection_analysis_json", None)),
         rejection_analysis=_parse_review_reply_rejection_analysis(getattr(draft_row, "rejection_analysis_json", None)),
+        ai_review_verdict=(str(ai_review_info0.get("ai_review_verdict") or "").strip() or None),
+        ai_review_reason=(str(ai_review_info0.get("ai_review_reason") or "").strip() or None),
+        ai_review_codes=list(ai_review_info0.get("ai_review_codes") or []),
+        ai_review_needs_admin_review=bool(ai_review_info0.get("ai_review_needs_admin_review")),
     )
 
 
@@ -5991,6 +6117,7 @@ def _list_latest_review_reply_drafts(
                 reply_text=(getattr(reply_row, "reply_text", None) if reply_row is not None else None),
                 style_context=style_context,
                 style_similarity_score=style_similarity_score,
+                ai_review_info=_review_reply_current_ai_review_info(db, draft_row),
             )
         )
         if len(out) >= max(1, min(int(limit or 50), 200)):
@@ -6086,6 +6213,7 @@ def _list_review_reply_rejection_history(
                 reply_text=(getattr(reply_row, "reply_text", None) if reply_row is not None else None),
                 style_context=style_context,
                 style_similarity_score=style_similarity_score,
+                ai_review_info=_review_reply_current_ai_review_info(db, draft_row),
             )
         )
     return out
@@ -6132,6 +6260,7 @@ def _get_review_reply_draft_list_item_by_draft_id(
         reply_text=(getattr(reply_row, "reply_text", None) if reply_row is not None else None),
         style_context=style_context,
         style_similarity_score=style_similarity_score,
+        ai_review_info=_review_reply_current_ai_review_info(db, row),
     )
 
 
@@ -6148,8 +6277,11 @@ REVIEW_REPLY_BULK_GENERATE_WORKERS = max(1, min(int(os.getenv("REVIEW_REPLY_BULK
 REVIEW_REPLY_AI_REVIEW_BATCH_SIZE = max(1, min(int(os.getenv("REVIEW_REPLY_AI_REVIEW_BATCH_SIZE") or "8"), 20))
 REVIEW_REPLY_BULK_STAGE_LABELS: dict[str, str] = {
     "generate": "미작성 초안 생성",
-    "approve": "검토대기 일괄 승인",
+    "ai_review": "AI 검증",
+    "ai_recheck": "AI 보류/불가 재검증",
+    "approve": "승인대기 일괄 승인",
     "reject": "검토대기 일괄 반려",
+    "seller_recheck": "게시 전 판매자센터 재확인",
     "submit": "승인 답글 자동 게시",
     "backfill": "답글 본문 보강",
 }
@@ -6157,7 +6289,7 @@ REVIEW_REPLY_BULK_STAGE_LABELS: dict[str, str] = {
 
 def _normalize_review_workbench_status_filter(value: str | None) -> ReviewWorkbenchStatusFilter:
     status = str(value or "").strip()
-    if status in ("new", "pending", "approved", "enrichment_target", "completed", "rejected"):
+    if status in ("new", "pending", "approved", "enrichment_target", "completed", "rejected", "seller_recheck", *REVIEW_REPLY_WORKFLOW_STAGES):
         return status
     return "all"
 
@@ -6342,7 +6474,10 @@ def _describe_review_reply_submit_blocker(blocker: str | None) -> str:
     if not blocker0:
         return "자동 게시 대상이 아닙니다."
     return REVIEW_REPLY_TERMINAL_BLOCKER_DETAILS.get(
-        blocker0, review_reply_v3.AUTO_POST_BLOCKER_LABELS.get(blocker0, blocker0)
+        blocker0,
+        review_reply_v3.AUTO_POST_BLOCKER_LABELS.get(
+            blocker0, review_reply_publish_gate.BLOCKER_LABELS.get(blocker0, blocker0)
+        ),
     )
 
 
@@ -6386,6 +6521,67 @@ def _resolve_review_reply_status(
     return "new", "미작성"
 
 
+REVIEW_REPLY_WORKFLOW_STAGES = ("unwritten", "ai_review_waiting", "ai_review_hold", "approval_waiting", "approved", "posted")
+
+
+def _review_reply_workflow_stage(reply_status: str, ai_verdict: str | None) -> str:
+    """Single current stage per review. A pending draft moves to approval only after a current AI PASS."""
+    if reply_status in ("completed", "enrichment_target"):
+        return "posted"
+    if reply_status == "approved":
+        return "approved"
+    if reply_status == "pending":
+        if not ai_verdict:
+            return "ai_review_waiting"
+        return "approval_waiting" if ai_verdict == review_reply_v3.AI_REVIEW_PASS else "ai_review_hold"
+    return "unwritten"
+
+
+def _review_reply_posted_source(reply_status: str, draft_row) -> str | None:
+    if reply_status not in ("completed", "enrichment_target"):
+        return None
+    return "erp2" if getattr(draft_row, "published_at", None) is not None else "existing"
+
+
+def _review_reply_current_ai_verdicts(db: Session, draft_rows: list) -> dict[str, str | None]:
+    """Latest AI review verdict per draft, None when missing or written for an older draft text."""
+    rows_by_id = {str(getattr(row, "draft_id", "") or ""): row for row in draft_rows if str(getattr(row, "draft_id", "") or "")}
+    out: dict[str, str | None] = {draft_id: None for draft_id in rows_by_id}
+    ids = sorted(rows_by_id)
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        seen: set[str] = set()
+        for draft_id, source, text_sha in (
+            db.query(ReviewReplyDraftRevision.draft_id, ReviewReplyDraftRevision.source, ReviewReplyDraftRevision.text_sha256)
+            .filter(ReviewReplyDraftRevision.draft_id.in_(chunk))
+            .filter(ReviewReplyDraftRevision.stage == review_reply_v3.AI_REVIEW_STAGE)
+            .order_by(ReviewReplyDraftRevision.draft_id, ReviewReplyDraftRevision.created_at.desc())
+            .all()
+        ):
+            key = str(draft_id or "")
+            if key in seen:
+                continue
+            seen.add(key)
+            if str(text_sha or "") != _review_reply_text_fingerprint(getattr(rows_by_id[key], "draft_text", None)):
+                continue
+            parts = str(source or "").split(":", 4)
+            out[key] = (parts[1].strip() if len(parts) > 1 else "") or None
+    return out
+
+
+def _is_review_reply_seller_recheck_target(reply_status: str, reply_collect_status: str | None) -> bool:
+    """Only a seller-center recheck (verified_absent) proves no reply exists; not_needed does not."""
+    return reply_status == "approved" and str(reply_collect_status or "").strip() != "verified_absent"
+
+
+def _review_reply_status_filter_matches(
+    status_filter: str, reply_status: str, workflow_stage: str, reply_collect_status: str | None = None
+) -> bool:
+    if status_filter == "seller_recheck":
+        return _is_review_reply_seller_recheck_target(reply_status, reply_collect_status)
+    return status_filter == "all" or status_filter in (reply_status, workflow_stage)
+
+
 def _build_review_bulk_filter_summary(
     *,
     product_url: str | None,
@@ -6411,6 +6607,12 @@ def _build_review_bulk_filter_summary(
         "enrichment_target": "보강 대상",
         "completed": "완료",
         "rejected": "반려",
+        "unwritten": "미작성",
+        "ai_review_waiting": "AI 검증 대기",
+        "ai_review_hold": "AI 보류/불가",
+        "approval_waiting": "승인 대기",
+        "posted": "게시 완료",
+        "seller_recheck": "게시 전 판매자센터 재확인 대상",
     }
     return (
         f"기간 {date_from.isoformat() if date_from else '-'}~{date_to.isoformat() if date_to else '-'} / "
@@ -6466,12 +6668,18 @@ def _build_review_bulk_stage_snapshot(
     normalized_status_filter = _normalize_review_workbench_status_filter(status_filter)
     filtered_total = 0
     generate_review_keys: list[str] = []
+    ai_review_draft_ids: list[str] = []
+    ai_recheck_draft_ids: list[str] = []
     approve_draft_ids: list[str] = []
     reject_draft_ids: list[str] = []
     submit_draft_ids: list[str] = []
     backfill_review_keys: list[str] = []
+    seller_recheck_review_keys: list[str] = []
     commerce_status = _check_review_reply_commerce_api_ready()
     browser_status_cache: dict[str, dict] = {}
+    ai_verdicts = _review_reply_current_ai_verdicts(
+        db, [row for row in latest_draft_map.values() if str(getattr(row, "status", "") or "").strip() == "generated"]
+    )
     for row in base_rows:
         review_key = str(getattr(row, "review_key", "") or "").strip()
         if not review_key:
@@ -6485,9 +6693,15 @@ def _build_review_bulk_stage_snapshot(
             reply_collect_status=str(getattr(row, "reply_collect_status", "") or "").strip() or None,
             draft_status=draft_status,
         )
+        workflow_stage = _review_reply_workflow_stage(reply_status, ai_verdicts.get(str(getattr(draft_row, "draft_id", "") or "")))
         if has_rejection_history_only and not has_rejection_history:
             continue
-        if normalized_status_filter != "all" and reply_status != normalized_status_filter:
+        if not _review_reply_status_filter_matches(
+            normalized_status_filter,
+            reply_status,
+            workflow_stage,
+            str(getattr(row, "reply_collect_status", "") or "").strip() or None,
+        ):
             continue
         filtered_total += 1
         if reply_status == "new":
@@ -6495,7 +6709,13 @@ def _build_review_bulk_stage_snapshot(
         elif reply_status == "pending":
             draft_id = str(getattr(draft_row, "draft_id", "") or "").strip()
             if draft_id:
-                approve_draft_ids.append(draft_id)
+                if not _review_reply_has_current_ai_review(db, draft_row):
+                    ai_review_draft_ids.append(draft_id)
+                if workflow_stage == "ai_review_hold":
+                    ai_recheck_draft_ids.append(draft_id)
+                # Bulk approval only takes drafts whose current AI review passed; HOLD needs admin review.
+                if workflow_stage == "approval_waiting":
+                    approve_draft_ids.append(draft_id)
                 reject_draft_ids.append(draft_id)
         elif reply_status == "approved":
             draft_id = str(getattr(draft_row, "draft_id", "") or "").strip()
@@ -6509,8 +6729,8 @@ def _build_review_bulk_stage_snapshot(
             )
             if draft_id and bool(eligibility.get("can_submit")):
                 submit_draft_ids.append(draft_id)
-            if str(getattr(row, "reply_collect_status", "") or "").strip() != "verified_absent":
-                backfill_review_keys.append(review_key)
+            if _is_review_reply_seller_recheck_target(reply_status, str(getattr(row, "reply_collect_status", "") or "").strip() or None):
+                seller_recheck_review_keys.append(review_key)
         elif reply_status == "enrichment_target":
             backfill_review_keys.append(review_key)
     return {
@@ -6524,10 +6744,13 @@ def _build_review_bulk_stage_snapshot(
             has_rejection_history_only=has_rejection_history_only,
         ),
         "generate_review_keys": generate_review_keys,
+        "ai_review_draft_ids": ai_review_draft_ids,
+        "ai_recheck_draft_ids": ai_recheck_draft_ids,
         "approve_draft_ids": approve_draft_ids,
         "reject_draft_ids": reject_draft_ids,
         "submit_draft_ids": submit_draft_ids,
         "backfill_review_keys": backfill_review_keys,
+        "seller_recheck_review_keys": seller_recheck_review_keys,
     }
 
 
@@ -6566,6 +6789,26 @@ def _build_review_workbench(
             return
         dashboard_obj.new_reviews += 1
         dashboard_obj.unreplied_count += 1
+
+    def _increment_workflow_counts(dashboard_obj: ReviewWorkbenchDashboard, reply_status_value: str, stage: str, posted_source: str | None) -> None:
+        if stage == "unwritten":
+            dashboard_obj.unwritten_count += 1
+            if reply_status_value == "rejected":
+                dashboard_obj.rewrite_needed_count += 1
+        elif stage == "ai_review_waiting":
+            dashboard_obj.ai_review_waiting_count += 1
+        elif stage == "ai_review_hold":
+            dashboard_obj.ai_review_hold_count += 1
+        elif stage == "approval_waiting":
+            dashboard_obj.approval_waiting_count += 1
+        elif stage == "posted":
+            dashboard_obj.posted_count += 1
+            if posted_source == "erp2":
+                dashboard_obj.posted_erp2_count += 1
+            else:
+                dashboard_obj.posted_existing_count += 1
+            if reply_status_value == "enrichment_target":
+                dashboard_obj.posted_enrichment_count += 1
 
     product_url0 = str(product_url or "").strip()
     normalized_status_filter = _normalize_review_workbench_status_filter(status_filter)
@@ -6610,7 +6853,11 @@ def _build_review_workbench(
     dashboard = ReviewWorkbenchDashboard()
     matching_review_rows: list[NaverReviewRaw] = []
     resolved_status_map: dict[str, tuple[str, str]] = {}
+    workflow_map: dict[str, tuple[str, str | None]] = {}
     target_meta_cache: dict[str, dict] = {}
+    ai_verdicts = _review_reply_current_ai_verdicts(
+        db, [row for row in latest_draft_map.values() if str(getattr(row, "status", "") or "").strip() == "generated"]
+    )
     for review_row in ordered_rows:
         review_key = str(getattr(review_row, "review_key", "") or "").strip()
         if not review_key:
@@ -6629,10 +6876,19 @@ def _build_review_workbench(
             draft_status=draft_status,
         )
         resolved_status_map[review_key] = (reply_status, reply_status_label)
+        workflow_stage = _review_reply_workflow_stage(reply_status, ai_verdicts.get(str(getattr(draft_row, "draft_id", "") or "")))
+        posted_source = _review_reply_posted_source(reply_status, draft_row)
+        workflow_map[review_key] = (workflow_stage, posted_source)
         _increment_dashboard_counts(dashboard, reply_status, has_rejection_history)
+        _increment_workflow_counts(dashboard, reply_status, workflow_stage, posted_source)
         if has_rejection_history_only and not has_rejection_history:
             continue
-        if normalized_status_filter == "all" or reply_status == normalized_status_filter:
+        if _review_reply_status_filter_matches(
+            normalized_status_filter,
+            reply_status,
+            workflow_stage,
+            str(getattr(review_row, "reply_collect_status", "") or "").strip() or None,
+        ):
             matching_review_rows.append(review_row)
 
     limited_review_rows = matching_review_rows[: max(1, min(int(limit or 2000), 5000))]
@@ -6672,6 +6928,10 @@ def _build_review_workbench(
             or str(getattr(review_row, "product_title", "") or "").strip()
             or None
         )
+        ai_review_info = _review_reply_current_ai_review_info(db, draft_row)
+        review_hold_reasons = (
+            _review_reply_workbench_hold_reasons(review_row, draft_row) if draft_status == "generated" else []
+        )
         items.append(
             ReviewWorkbenchItem(
                 review_key=review_key,
@@ -6689,6 +6949,8 @@ def _build_review_workbench(
                 reply_collect_status=reply_collect_status,
                 reply_status=reply_status,
                 reply_status_label=reply_status_label,
+                workflow_stage=workflow_map.get(review_key, ("unwritten", None))[0],
+                posted_source=workflow_map.get(review_key, ("unwritten", None))[1],
                 draft_id=(str(getattr(draft_row, "draft_id", "") or "").strip() or None),
                 draft_status=draft_status,
                 draft_text=draft_text,
@@ -6700,6 +6962,11 @@ def _build_review_workbench(
                 rejection_comment=rejection_comment,
                 rejection_problem_summary=_summarize_review_reply_rejection_problem(rejection_analysis),
                 rejection_analysis=rejection_analysis,
+                ai_review_verdict=(str(ai_review_info.get("ai_review_verdict") or "").strip() or None),
+                ai_review_reason=(str(ai_review_info.get("ai_review_reason") or "").strip() or None),
+                ai_review_codes=list(ai_review_info.get("ai_review_codes") or []),
+                ai_review_needs_admin_review=bool(ai_review_info.get("ai_review_needs_admin_review")),
+                review_hold_reasons=review_hold_reasons,
                 can_rewrite_from_rejection=bool(draft_status == "rejected" and draft_text and rejection_comment),
                 has_rejection_history=has_rejection_history,
                 rejection_history_count=rejection_history_count,
@@ -6740,7 +7007,8 @@ def _check_review_reply_browser_ready(product_url: str) -> dict:
 
     def _probe() -> dict:
         ctx = _ensure_pw_context()
-        page = _find_existing_product_page(ctx, u) or _get_captcha_shared_page(ctx) or _get_shared_page_metrics_page(ctx)
+        # Readiness must only inspect already-open tabs; creating a page here leaks one about:blank tab per post.
+        page = _find_existing_product_page(ctx, u) or _get_captcha_shared_page(ctx)
         if page is None:
             return {"ready": False, "reason": "browser_page_not_prepared"}
         try:
@@ -6816,6 +7084,21 @@ def _build_review_reply_submit_context(db: Session, *, draft_id: str) -> dict:
         blockers.append(terminal_blocker)
     if has_existing_reply:
         blockers.append("review_already_replied")
+    # Applies to admin-approved drafts too: the publish step is the last gate before the customer sees it.
+    mandatory_safety_codes = (
+        []
+        if has_existing_reply
+        else review_reply_publish_gate.mandatory_safety_codes(
+            getattr(draft_row, "draft_text", None),
+            getattr(review_row, "review_text", None),
+            getattr(review_row, "rating", None),
+        )
+    )
+    safety_stop_narrowed = "SAFETY_STOP_CONDITION_NARROWED" in mandatory_safety_codes
+    if safety_stop_narrowed:
+        blockers.append("safety_stop_condition_narrowed")
+    if any(code != "SAFETY_STOP_CONDITION_NARROWED" for code in mandatory_safety_codes):
+        blockers.append(review_reply_publish_gate.BLOCKER_MANDATORY_SAFETY)
 
     commerce_status = _check_review_reply_commerce_api_ready()
     browser_status = _check_review_reply_browser_ready(str(review_row.product_url or ""))
@@ -6838,6 +7121,7 @@ def _build_review_reply_submit_context(db: Session, *, draft_id: str) -> dict:
     can_submit = (
         (draft_status == "approved")
         and not draft_already_published
+        and not mandatory_safety_codes
         and ("review_collection_required" not in deduped_blockers)
         and not any(blocker in terminal_blockers for blocker in deduped_blockers)
         and (
@@ -6852,6 +7136,7 @@ def _build_review_reply_submit_context(db: Session, *, draft_id: str) -> dict:
         "reply_row": reply_row,
         "draft_status": draft_status,
         "blockers": deduped_blockers,
+        "mandatory_safety_codes": mandatory_safety_codes,
         "can_submit": bool(can_submit),
         "channels": {
             "commerce_api": commerce_status,
@@ -6862,6 +7147,8 @@ def _build_review_reply_submit_context(db: Session, *, draft_id: str) -> dict:
 
 def _close_existing_seller_center_review_detail_modal(page, *, timeout_ms: int = 2500, poll_ms: int = 200) -> bool:
     closed_any = False
+    before_close_pages = _snapshot_pw_context_pages(page)
+    before_close_blank_targets = _snapshot_blank_cdp_target_ids()
     deadline = time.perf_counter() + max(0.5, float(timeout_ms) / 1000.0)
     while time.perf_counter() < deadline:
         try:
@@ -6888,6 +7175,12 @@ def _close_existing_seller_center_review_detail_modal(page, *, timeout_ms: int =
                     dialog.querySelector('.close, .btn-close, [class*="close"]');
                   if (!closeBtn) return { visible: true, closed: false };
                   try {
+                    const preventDefaultOnce = (ev) => {
+                      try { ev.preventDefault(); } catch (_) {}
+                    };
+                    try {
+                      closeBtn.addEventListener('click', preventDefaultOnce, { capture: true, once: true });
+                    } catch (_) {}
                     closeBtn.click();
                     return { visible: true, closed: true };
                   } catch (_) {
@@ -6899,13 +7192,21 @@ def _close_existing_seller_center_review_detail_modal(page, *, timeout_ms: int =
             result = None
         if isinstance(result, dict):
             if not bool(result.get("visible")):
+                if closed_any:
+                    _close_new_blank_pages_created_since(page, before_close_pages, settle_ms=200)
+                    _close_new_blank_cdp_targets_created_since(before_close_blank_targets, settle_ms=500)
                 return closed_any
             if bool(result.get("closed")):
                 closed_any = True
+                _close_new_blank_pages_created_since(page, before_close_pages, settle_ms=150)
+                _close_new_blank_cdp_targets_created_since(before_close_blank_targets, settle_ms=250)
         try:
             page.wait_for_timeout(poll_ms)  # type: ignore[attr-defined]
         except Exception:
             pass
+    if closed_any:
+        _close_new_blank_pages_created_since(page, before_close_pages, settle_ms=0)
+        _close_new_blank_cdp_targets_created_since(before_close_blank_targets, settle_ms=500)
     return closed_any
 
 
@@ -7422,6 +7723,146 @@ def _seller_center_review_comment_state(page, review_row: NaverReviewRaw) -> dic
     return review_reply_v3.interpret_seller_center_probe(raw)
 
 
+def _seller_center_review_lookup_by_id(page, review_row: NaverReviewRaw) -> dict:
+    request = review_reply_v3.seller_center_id_lookup_request(
+        getattr(review_row, "review_id_original", None),
+        getattr(review_row, "review_written_at", None),
+        _today_kst(),
+    )
+    if request is None:
+        return {"state": review_reply_v3.SELLER_CENTER_UNKNOWN, "reason": "review_id_missing"}
+    try:
+        raw = page.evaluate(review_reply_v3.SELLER_CENTER_ID_LOOKUP_JS, request)  # type: ignore[attr-defined]
+    except Exception as exc:
+        raw = {"ok": False, "error": f"evaluate_failed:{type(exc).__name__}"}
+    return review_reply_v3.interpret_seller_center_probe(raw)
+
+
+def _snapshot_pw_context_pages(page) -> list:
+    try:
+        ctx = getattr(page, "context", None)
+        pages = getattr(ctx, "pages", []) if ctx is not None else []
+        return list(pages or [])
+    except Exception:
+        return []
+
+
+def _close_new_blank_pages_created_since(page, before_pages: list, *, settle_ms: int = 0) -> int:
+    if page is None:
+        return 0
+    if settle_ms > 0:
+        try:
+            page.wait_for_timeout(settle_ms)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+    before_ids = {id(p) for p in list(before_pages or [])}
+    try:
+        ctx = getattr(page, "context", None)
+        current_pages = list(getattr(ctx, "pages", []) or []) if ctx is not None else []
+    except Exception:
+        return 0
+    closed = 0
+    for candidate in current_pages:
+        if id(candidate) in before_ids or candidate is page:
+            continue
+        try:
+            if bool(candidate.is_closed()):  # type: ignore[attr-defined]
+                continue
+        except Exception:
+            pass
+        try:
+            url = str(getattr(candidate, "url", "") or "").strip()
+        except Exception:
+            url = ""
+        if url and url != "about:blank":
+            continue
+        try:
+            candidate.close()  # type: ignore[attr-defined]
+            closed += 1
+        except Exception:
+            pass
+    return closed
+
+
+def _current_pw_cdp_http_base() -> str | None:
+    try:
+        raw = str(PW_CONTEXT_CDP_URL or PW_CDP_URL_OVERRIDE or os.getenv("PW_CDP_URL", "") or "").strip()
+    except Exception:
+        raw = ""
+    if not raw:
+        return None
+    try:
+        u = urlparse(raw)
+        scheme = "https" if u.scheme in ("wss", "https") else "http"
+        host = u.hostname or ""
+        port = u.port or 9223
+        return f"{scheme}://{host}:{port}" if host else None
+    except Exception:
+        return None
+
+
+def _snapshot_blank_cdp_target_ids() -> set[str]:
+    base = _current_pw_cdp_http_base()
+    if not base:
+        return set()
+    try:
+        resp = requests.get(f"{base.rstrip('/')}/json/list", timeout=1.0)
+        if resp.status_code != 200:
+            return set()
+        targets = resp.json()
+    except Exception:
+        return set()
+    out: set[str] = set()
+    for target in targets if isinstance(targets, list) else []:
+        try:
+            if str(target.get("type") or "") != "page":
+                continue
+            url = str(target.get("url") or "").strip()
+            if url not in ("", "about:blank"):
+                continue
+            target_id = str(target.get("id") or "").strip()
+            if target_id:
+                out.add(target_id)
+        except Exception:
+            continue
+    return out
+
+
+def _close_new_blank_cdp_targets_created_since(before_target_ids: set[str], *, settle_ms: int = 0) -> int:
+    if settle_ms > 0:
+        try:
+            time.sleep(max(0.0, float(settle_ms) / 1000.0))
+        except Exception:
+            pass
+    base = _current_pw_cdp_http_base()
+    if not base:
+        return 0
+    before = set(before_target_ids or set())
+    try:
+        resp = requests.get(f"{base.rstrip('/')}/json/list", timeout=1.0)
+        if resp.status_code != 200:
+            return 0
+        targets = resp.json()
+    except Exception:
+        return 0
+    closed = 0
+    for target in targets if isinstance(targets, list) else []:
+        try:
+            if str(target.get("type") or "") != "page":
+                continue
+            url = str(target.get("url") or "").strip()
+            if url not in ("", "about:blank"):
+                continue
+            target_id = str(target.get("id") or "").strip()
+            if not target_id or target_id in before:
+                continue
+            requests.get(f"{base.rstrip('/')}/json/close/{quote(target_id, safe='')}", timeout=1.0)
+            closed += 1
+        except Exception:
+            continue
+    return closed
+
+
 def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str) -> dict:
     review_id_original = str(getattr(review_row, "review_id_original", "") or "").strip()
     if not review_id_original:
@@ -7485,6 +7926,12 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
         except Exception:
             pass
         precheck = _seller_center_review_comment_state(page, review_row)
+        if precheck.get("reason") == "review_not_found_in_search":
+            # Only a completed review-number lookup with zero hits proves deletion; the list UI search
+            # depends on the page's default date range and cannot decide it.
+            precheck = _seller_center_review_lookup_by_id(page, review_row)
+            if precheck.get("reason") == "review_not_found_in_search":
+                raise HTTPException(status_code=404, detail="seller_review_not_found")
         if precheck.get("state") == review_reply_v3.SELLER_CENTER_REPLIED:
             return _build_existing_reply_sync_result()
         if precheck.get("state") != review_reply_v3.SELLER_CENTER_NOT_REPLIED:
@@ -7494,7 +7941,7 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
             )
         try:
             if not _open_seller_center_review_detail_modal(page, review_id_original):
-                raise HTTPException(status_code=404, detail="seller_review_not_found")
+                raise HTTPException(status_code=409, detail="seller_review_detail_modal_not_opened")
         except HTTPException as exc:
             if exc.status_code == 409 and str(exc.detail or "").strip() == "review_already_replied":
                 return _build_existing_reply_sync_result()
@@ -7575,6 +8022,8 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
             raise HTTPException(status_code=409, detail=reason)
         editor_selector = str(result.get("editor_selector") or "").strip()
         submit_selector = str(result.get("submit_selector") or "").strip()
+        before_submit_pages: list = []
+        before_submit_blank_targets: set[str] = set()
         if hasattr(page, "locator") and editor_selector and submit_selector:
             try:
                 editor = page.locator(editor_selector).first  # type: ignore[attr-defined]
@@ -7622,7 +8071,13 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
                 pass
             try:
                 submit = page.locator(submit_selector).first  # type: ignore[attr-defined]
-                submit.click(timeout=5000)
+                before_submit_pages = _snapshot_pw_context_pages(page)
+                before_submit_blank_targets = _snapshot_blank_cdp_target_ids()
+                try:
+                    submit.click(timeout=5000)
+                finally:
+                    _close_new_blank_pages_created_since(page, before_submit_pages, settle_ms=250)
+                    _close_new_blank_cdp_targets_created_since(before_submit_blank_targets, settle_ms=0)
             except Exception:
                 # The click may have reached the page; callers must not retry without a seller-center recheck.
                 raise HTTPException(status_code=409, detail="reply_submit_click_uncertain")
@@ -7630,6 +8085,12 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
             page,
             timeout_ms=REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS,
         )
+        if before_submit_pages:
+            try:
+                _close_new_blank_pages_created_since(page, before_submit_pages, settle_ms=0)
+                _close_new_blank_cdp_targets_created_since(before_submit_blank_targets, settle_ms=0)
+            except Exception:
+                pass
         confirm_state = str((confirm or {}).get("state") or "").strip().lower()
         if confirm_state != "success":
             reason = str((confirm or {}).get("reason") or "reply_submit_failed").strip() or "reply_submit_failed"
@@ -7981,11 +8442,18 @@ def _submit_review_reply_and_sync(
             reply_written_at=local_sync.get("reply_written_at"),
             detail=local_sync.get("detail"),
         )
-    try:
-        submit_result = _submit_review_reply_via_browser(
-            review_row,
-            str(getattr(draft_row, "draft_text", "") or ""),
+    # Checked on the exact string handed to the browser, so a text changed after an earlier check is re-checked here.
+    reply_text = str(getattr(draft_row, "draft_text", "") or "")
+    mandatory_safety_codes = review_reply_publish_gate.mandatory_safety_codes(
+        reply_text, getattr(review_row, "review_text", None), getattr(review_row, "rating", None)
+    )
+    if mandatory_safety_codes:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{review_reply_publish_gate.BLOCKER_MANDATORY_SAFETY}:{','.join(mandatory_safety_codes)}",
         )
+    try:
+        submit_result = _submit_review_reply_via_browser(review_row, reply_text)
     except HTTPException as exc:
         blocker = _classify_review_reply_terminal_failure(exc)
         if blocker:
@@ -8018,6 +8486,7 @@ def _generate_review_reply_draft_for_row(
     rejection_comment: str | None = None,
     rejection_analysis: dict | None = None,
     knowledge_items: list[dict] | None = None,
+    rejected_reply: str | None = None,
 ) -> ReviewReplyDraftResponse:
     review_key = str(review_row.review_key or "").strip()
     if not review_key:
@@ -8083,8 +8552,9 @@ def _generate_review_reply_draft_for_row(
     keyword = str((target_meta or {}).get("keyword") or "").strip() or None
     feedback_rules = _build_review_reply_feedback_rules(db, limit=8)
 
-    model_name = str(model or "").strip() or OPENAI_DEFAULT_MODEL
+    model_name = str(model or "").strip() or REVIEW_REPLY_DEFAULT_MODEL
     v3_title = str(product_title or getattr(review_row, "product_title", "") or "").strip()
+    _review_reply_knowledge_gate_sync()
     try:
         v3_guide = review_reply_v3.select_guide(
             review_reply_v3.load_guide_units(),
@@ -8100,7 +8570,7 @@ def _generate_review_reply_draft_for_row(
             rating=review_row.rating,
         )
     except Exception as exc:
-        code = exc.code if isinstance(exc, review_reply_v3.GenerationV3Error) else f"context_failed:{type(exc).__name__}"
+        code = _review_reply_v3_error_code(exc) if isinstance(exc, review_reply_v3.GenerationV3Error) else f"context_failed:{type(exc).__name__}"
         v3_error = f"{REVIEW_REPLY_PROMPT_VERSION} 생성 준비 실패({code}). 기존 v2 프롬프트로 대체하지 않았습니다."
         _save_review_reply_draft_row(
             db,
@@ -8132,9 +8602,10 @@ def _generate_review_reply_draft_for_row(
             rejection_summary=_summarize_review_reply_rejection_problem(v3_rejection_analysis),
             rewrite_guidance=list(v3_rejection_analysis.get("rewrite_guidance") or []),
             tone_preset=(style_context or {}).get("style_preset"),
+            rejected_reply=rejected_reply,
         ),
         temperature=0.4,
-        max_output_tokens=220,
+        max_output_tokens=review_reply_v3.REPLY_MAX_OUTPUT_TOKENS,
     )
 
     if latest is not None and (
@@ -8229,7 +8700,9 @@ def _generate_review_reply_draft_for_row(
         raise HTTPException(status_code=502, detail="OpenAI 응답에 message가 없습니다.")
 
     draft_text = _collapse_ws_text(msg.get("content"))
-    if not draft_text:
+    truncated = str(((j.get("choices") or [{}])[0] or {}).get("finish_reason") or "") == "length"
+    if not draft_text or truncated:
+        empty_error = "OpenAI 답글이 출력 한도에서 잘렸습니다." if truncated else "OpenAI 응답에 content가 없습니다."
         _save_review_reply_draft_row(
             db,
             review_key=review_key,
@@ -8237,14 +8710,14 @@ def _generate_review_reply_draft_for_row(
             draft_text="",
             model_name=model_name,
             prompt_version=REVIEW_REPLY_PROMPT_VERSION,
-            error_message="OpenAI 응답에 content가 없습니다.",
+            error_message=empty_error,
             style_level=int((style_context or {}).get("style_level") or 3),
             style_preset_id=(style_context or {}).get("style_preset_id"),
             style_controls=(style_context or {}).get("style_controls"),
             rejection_comment=rejection_comment,
             rejection_analysis=rejection_analysis,
         )
-        raise HTTPException(status_code=502, detail="OpenAI 응답에 content가 없습니다.")
+        raise HTTPException(status_code=502, detail=empty_error)
 
     v3_quality = review_reply_v3.check_reply_quality(draft_text, review_row.review_text, review_row.rating)
     draft_row = _save_review_reply_draft_row(
@@ -9168,6 +9641,8 @@ def _collect_smartstore_admin_reply_candidates(
                     continue
                 if not bool(raw_row.get("has_reply")):
                     continue
+                before_open_pages = _snapshot_pw_context_pages(page)
+                before_open_blank_targets = _snapshot_blank_cdp_target_ids()
                 opened = bool(
                     page.evaluate(  # type: ignore[attr-defined]
                         """(reviewId) => {
@@ -9233,17 +9708,12 @@ def _collect_smartstore_admin_reply_candidates(
                     }"""
                 )
                 try:
-                    page.evaluate(  # type: ignore[attr-defined]
-                        """() => {
-                          const nodes = Array.from(document.querySelectorAll('button, a, [role=button]'));
-                          const closeBtn = nodes.find((el) => /닫기|취소|확인/.test((el.innerText || el.textContent || '').trim()));
-                          if (closeBtn) closeBtn.click();
-                        }"""
-                    )
+                    _close_existing_seller_center_review_detail_modal(page)
                 except Exception:
                     pass
                 try:
-                    page.wait_for_timeout(350)  # type: ignore[attr-defined]
+                    _close_new_blank_pages_created_since(page, before_open_pages, settle_ms=0)
+                    _close_new_blank_cdp_targets_created_since(before_open_blank_targets, settle_ms=0)
                 except Exception:
                     pass
                 if not isinstance(payload, dict):
@@ -14699,7 +15169,7 @@ def get_db() -> Session:
 # - get_db 의존성 정의 이후에 등록해야 한다.
 register_a1_trace_routes(app, get_db_dep=get_db)
 register_qna_routes(app, get_db_dep=get_db)
-register_menu_sync_routes(app, get_db_dep=get_db)
+register_menu_sync_routes(app, get_db_dep=get_db, after_import=lambda tables: _trigger_derived_tasks_after_menu_sync(tables))
 register_review_reply_knowledge_routes(app, get_db_dep=get_db)
 register_content_center_routes(app, get_db_dep=get_db)
 
@@ -14730,6 +15200,18 @@ COLLECTION_TASK_REGISTRY: dict[str, dict] = {
         "freshness_days": 1,
         "description": "Host Agent/CDP로 스마트스토어 판매분석의 구매 키워드 원본 화면을 수집합니다. 스마트스토어 정산 반영 이후 실행합니다.",
         "runnable": True,
+    },
+    "store_visit_path": {
+        "label": "스토어 방문 경로",
+        "domain": "sales",
+        "source_type": "host_cdp",
+        "provider": "smartstore_center_cdp",
+        "target_tables": ["naver_smartstore_visit_path_daily"],
+        "default_schedule_time": "10:30",
+        "freshness_days": 1,
+        "description": "커머스 API에는 방문 리포트(경로별 방문수/결제)가 없습니다. 구매 키워드·리뷰와 같이 Host Agent/CDP로 판매자센터 방문 리포트에서 조회기간·건수·경로를 고른 뒤 엑셀 만들기/엑셀 다운로드로 받아 업로드합니다. 경로 합계·일별 전체·기간 전체가 맞지 않는 파일은 저장하지 않습니다. 화면은 최대 60일이라 더 긴 구간은 60일 단위로 나눕니다. 리포트는 매일 09:30 반영이라 갱신 지연을 고려해 10:30에 실행합니다. 예약 실행은 최근 7일 중 저장되지 않은 날짜만, 누락 날짜 재수집은 최근 60일 중 저장되지 않은 날짜만 수집합니다.",
+        "runnable": True,
+        "supports_retry_incomplete": True,
     },
     "ads_daily": {
         "label": "광고 성과(API)",
@@ -14926,7 +15408,7 @@ COLLECTION_TASK_REGISTRY: dict[str, dict] = {
         "target_tables": ["tracked_product_index_score_daily"],
         "default_schedule_time": "06:40",
         "freshness_days": 1,
-        "description": "수집된 순위/메트릭 기반 상품지수 점수를 일괄 생성합니다.",
+        "description": "수집된 순위/메트릭 기반 상품지수 점수를 오늘 포함 최근 14일치 다시 계산해 저장합니다. 늦게 들어온 데이터나 누락 보정이 지난 날짜 점수에도 반영됩니다.",
         "runnable": True,
     },
     "qna_collect": {
@@ -14974,6 +15456,7 @@ COLLECTION_TABLE_DATE_COLUMNS: dict[str, str] = {
     "naver_commerce_product_order_raw": "payment_date",
     "naver_commerce_product_sales_daily": "date",
     "naver_smartstore_purchase_keyword_daily": "date",
+    "naver_smartstore_visit_path_daily": "date",
     "naver_ad_keyword_daily": "date",
     "naver_ad_searchword_daily": "date",
     "naver_ad_creative_daily": "date",
@@ -14990,6 +15473,9 @@ COLLECTION_TABLE_DATE_COLUMNS: dict[str, str] = {
     "content_plan_item": "plan_date",
     "tracked_product_manual_keyword": "updated_at",
 }
+
+# Rows exist only when a customer asks something, so a calendar day without rows is not a collection gap.
+COLLECTION_EVENT_TABLES: set[str] = {"commerce_qna_raw"}
 
 TODAY_ONLY_SNAPSHOT_TASKS: set[str] = {
     "rank_openapi",
@@ -15737,6 +16223,8 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             # separate backfill task. Page metrics readiness must be judged by
             # the primary fact table only.
             continue
+        if table in COLLECTION_EVENT_TABLES:
+            continue
         source_filter = _collection_table_source_filter(task_id, table)
         source_filters = (
             PURCHASE_KEYWORD_COMPLETE_SOURCES
@@ -16141,6 +16629,11 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
     if task_id == "qna_collect":
         today = _today_kst()
         return payload.model_copy(update={"date": today, "date_from": today - timedelta(days=89), "date_to": today})
+    if task_id == "store_visit_path" and (
+        str(payload.mode or "").strip().lower() == "schedule" or _collection_wants_ad_rank_retry_incomplete(payload)
+    ):
+        # 예약(최근 7일)·누락 재시도(최근 60일) 범위는 작업 전용 gap-fill이 정한다. 여기서 기간을 채우면 gap-fill이 꺼진다.
+        return payload
     target = _today_kst() - timedelta(days=1)
     meta = COLLECTION_TASK_REGISTRY.get(task_id) or {}
     if task_id == "purchase_keywords":
@@ -16203,7 +16696,9 @@ def _collection_persistence_summary(db: Session, task_id: str, d0: date, d1: dat
         )
         n = _collection_table_rows_for_range(db, table, d0, d1, source=source_filter, sources=source_filters)
         missing = (
-            _collection_gfa_performance_missing_dates(db, d0, d1)
+            []
+            if table in COLLECTION_EVENT_TABLES
+            else _collection_gfa_performance_missing_dates(db, d0, d1)
             if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily"
             else _collection_table_missing_dates(db, table, d0, d1, source=source_filter, sources=source_filters)
         )
@@ -17584,7 +18079,7 @@ def _review_reply_automation_config_view(raw: object) -> dict:
     config = review_reply_v3.normalize_daily_automation_config(raw)
     return {
         **config,
-        "effective_model": config["model"] or OPENAI_DEFAULT_MODEL,
+        "effective_model": config["model"] or REVIEW_REPLY_DEFAULT_MODEL,
         "model_options": list(review_reply_v3.REPLY_MODEL_OPTIONS),
     }
 
@@ -17645,6 +18140,55 @@ def _trigger_review_reply_daily_draft_after_collect(db: Session, *, collect_job_
     threading.Thread(target=_run, name="review-reply-daily-after-collect", daemon=True).start()
 
 
+MENU_SYNC_DERIVED_GFA_SOURCE_TABLES = {"naver_gfa_performance_daily"}
+MENU_SYNC_DERIVED_CONTENT_SOURCE_TABLES = {
+    "naver_commerce_product_order_raw",
+    "naver_commerce_product_sales_daily",
+    "naver_smartstore_purchase_keyword_daily",
+    "naver_ad_searchword_daily",
+    "tracked_product_rank_daily",
+    "naver_review_raw",
+    "commerce_qna_raw",
+}
+
+
+def _menu_sync_derived_tasks(imported_tables: list) -> list[str]:
+    tables = set()
+    for item in imported_tables or []:
+        try:
+            rows = item.source_row_count if item.source_row_count is not None else item.row_count
+            if int(rows or 0) > 0:
+                tables.add(str(item.table_name))
+        except Exception:
+            continue
+    tasks: list[str] = []
+    if tables & MENU_SYNC_DERIVED_GFA_SOURCE_TABLES:
+        tasks.append("gfa_strategy_daily_snapshot")
+    if tables & MENU_SYNC_DERIVED_CONTENT_SOURCE_TABLES:
+        tasks.append("content_insight_daily")
+    return tasks
+
+
+def _trigger_derived_tasks_after_menu_sync(imported_tables: list) -> list[str]:
+    """
+    GFA 전략 스냅샷/콘텐츠 소구 분석은 결과 표(게시 포인터·연관 표 포함)를 옮기지 않고,
+    동기화된 원천 데이터로 받는 쪽에서 다시 계산한다.
+    """
+    tasks = _menu_sync_derived_tasks(imported_tables)
+    if not tasks:
+        return []
+
+    def _run() -> None:
+        for task_id in tasks:
+            try:
+                _collection_run_task(task_id, CollectionRunPayload(mode="after_menu_sync"), run_mode="after_menu_sync")
+            except Exception as exc:
+                print(f"[menu-sync] derived task {task_id} failed: {exc}")
+
+    threading.Thread(target=_run, name="menu-sync-derived-tasks", daemon=True).start()
+    return tasks
+
+
 def _review_reply_product_title(db: Session, review_row: NaverReviewRaw) -> str:
     meta_filters = _smartstore_product_url_filters(TrackedProductMeta, product_url=review_row.product_url)
     if meta_filters:
@@ -17660,7 +18204,33 @@ def _review_reply_product_title(db: Session, review_row: NaverReviewRaw) -> str:
     return str(getattr(review_row, "product_title", "") or "").strip()
 
 
-def _review_reply_ai_review(db: Session, *, review_row: NaverReviewRaw, draft_text: str) -> dict:
+def _review_reply_rejection_context(db: Session, draft_row: ReviewReplyDraft | None) -> dict:
+    """Admin rejection of an earlier draft for the same review; it applies to this rewrite only."""
+    comment = str(getattr(draft_row, "rejection_comment", "") or "").strip()
+    if draft_row is None or not comment or str(getattr(draft_row, "status", "") or "").strip() == "rejected":
+        return {}
+    rejected = (
+        db.query(ReviewReplyDraft)
+        .filter(ReviewReplyDraft.review_key == str(draft_row.review_key or ""))
+        .filter(ReviewReplyDraft.status == "rejected")
+        .filter(ReviewReplyDraft.draft_id != str(draft_row.draft_id or ""))
+        .order_by(ReviewReplyDraft.updated_at.desc(), ReviewReplyDraft.generated_at.desc())
+        .first()
+    )
+    return {
+        "rejection_comment": comment,
+        "rejected_reply": (str(getattr(rejected, "draft_text", "") or "").strip() or None),
+    }
+
+
+def _review_reply_ai_review(
+    db: Session,
+    *,
+    review_row: NaverReviewRaw,
+    draft_text: str,
+    feedback_rules: list[str] | None = None,
+    rejection: dict | None = None,
+) -> dict:
     model_name = review_reply_v3.AI_REVIEW_MODEL
 
     def _unavailable(reason: str) -> dict:
@@ -17671,8 +18241,11 @@ def _review_reply_ai_review(db: Session, *, review_row: NaverReviewRaw, draft_te
         return _unavailable("openai_key_missing")
     try:
         product_title = _review_reply_product_title(db, review_row)
+        _review_reply_knowledge_gate_sync()
+        guide_units = review_reply_v3.load_guide_units()
+        knowledge_release = review_reply_v3.knowledge_gate_release_marker()
         guide = review_reply_v3.select_guide(
-            review_reply_v3.load_guide_units(),
+            guide_units,
             product_title=product_title,
             option_text=review_row.option_text,
             review_text=review_row.review_text,
@@ -17686,13 +18259,17 @@ def _review_reply_ai_review(db: Session, *, review_row: NaverReviewRaw, draft_te
                 review_text=str(review_row.review_text or ""),
                 reply_text=draft_text,
                 guide=guide,
+                product_guide=review_reply_v3.product_guide_reference(guide_units, guide["products"]),
+                feedback_rules=feedback_rules if feedback_rules is not None else _build_review_reply_feedback_rules(db, limit=8),
+                rejection_comment=(rejection or {}).get("rejection_comment"),
+                rejected_reply=(rejection or {}).get("rejected_reply"),
             ),
             max_output_tokens=review_reply_v3.AI_REVIEW_MAX_OUTPUT_TOKENS,
         )
         payload["response_format"] = {"type": "json_object"}
         resp = _post_openai_chat_completion_compatible(api_key=key, payload=payload, timeout=90)
     except Exception as exc:
-        return _unavailable(f"request_failed:{type(exc).__name__}")
+        return _unavailable(f"request_failed:{_review_reply_ai_review_failure(exc)}")
     if int(resp.status_code) != 200:
         return _unavailable(f"http_{int(resp.status_code)}")
     try:
@@ -17701,19 +18278,43 @@ def _review_reply_ai_review(db: Session, *, review_row: NaverReviewRaw, draft_te
     except Exception:
         return _unavailable("response_parse_failed")
     result = review_reply_v3.parse_ai_review_response(content)
-    return {**result, "model": str(body.get("model") or "").strip() or model_name}
+    out = {**result, "model": str(body.get("model") or "").strip() or model_name}
+    if knowledge_release:
+        out["knowledge_release"] = knowledge_release
+    return out
 
 
 def _review_reply_ai_review_many(db: Session, items: list[dict]) -> dict[str, dict]:
-    normalized = [item for item in items or [] if str(item.get("draft_id") or "").strip()]
+    normalized = [
+        {**item, "rejection": _review_reply_rejection_context(db, item.get("row"))}
+        for item in items or []
+        if str(item.get("draft_id") or "").strip()
+    ]
     if not normalized:
         return {}
+    results = _review_reply_ai_review_models(db, normalized)
+    for item in normalized:
+        draft_id = str(item["draft_id"])
+        review_row = item["review_row"]
+        gate = review_reply_v3.rule_gate_hold(item.get("draft_text"), review_row.review_text, review_row.rating)
+        results[draft_id] = review_reply_v3.apply_rule_gate(
+            results.get(draft_id) or {"verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE, "codes": [], "reason": "batch_result_missing",
+                                      "model": review_reply_v3.AI_REVIEW_MODEL},
+            gate,
+        )
+    return results
+
+
+def _review_reply_ai_review_models(db: Session, normalized: list[dict]) -> dict[str, dict]:
+    feedback_rules = _build_review_reply_feedback_rules(db, limit=8)
     if len(normalized) == 1:
         item = normalized[0]
         result = _review_reply_ai_review(
             db,
             review_row=item["review_row"],
             draft_text=str(item.get("draft_text") or ""),
+            feedback_rules=feedback_rules,
+            rejection=item.get("rejection"),
         )
         return {str(item["draft_id"]): result}
 
@@ -17734,7 +18335,9 @@ def _review_reply_ai_review_many(db: Session, items: list[dict]) -> dict[str, di
     if not key:
         return _unavailable("openai_key_missing")
     try:
+        _review_reply_knowledge_gate_sync()
         guide_units = review_reply_v3.load_guide_units()
+        knowledge_release = review_reply_v3.knowledge_gate_release_marker()
         batch_items: list[dict] = []
         expected_ids: list[str] = []
         for item in normalized:
@@ -17757,17 +18360,19 @@ def _review_reply_ai_review_many(db: Session, items: list[dict]) -> dict[str, di
                     "review_text": str(review_row.review_text or ""),
                     "reply_text": str(item.get("draft_text") or ""),
                     "guide": guide,
+                    "product_guide": review_reply_v3.product_guide_reference(guide_units, guide["products"]),
+                    **(item.get("rejection") or {}),
                 }
             )
         payload = _build_openai_chat_payload(
             model_name=model_name,
-            messages=review_reply_v3.build_ai_review_batch_messages(batch_items),
+            messages=review_reply_v3.build_ai_review_batch_messages(batch_items, feedback_rules=feedback_rules),
             max_output_tokens=max(review_reply_v3.AI_REVIEW_MAX_OUTPUT_TOKENS, 180 * len(batch_items)),
         )
         payload["response_format"] = {"type": "json_object"}
         resp = _post_openai_chat_completion_compatible(api_key=key, payload=payload, timeout=120)
     except Exception as exc:
-        return _unavailable(f"request_failed:{type(exc).__name__}")
+        return _unavailable(f"request_failed:{_review_reply_ai_review_failure(exc)}")
     if int(resp.status_code) != 200:
         return _unavailable(f"http_{int(resp.status_code)}")
     try:
@@ -17777,10 +18382,32 @@ def _review_reply_ai_review_many(db: Session, items: list[dict]) -> dict[str, di
         return _unavailable("response_parse_failed")
     parsed = review_reply_v3.parse_ai_review_batch_response(content, expected_ids)
     actual_model = str(body.get("model") or "").strip() or model_name
-    return {draft_id: {**result, "model": actual_model} for draft_id, result in parsed.items()}
+    out = {draft_id: {**result, "model": actual_model} for draft_id, result in parsed.items()}
+    if knowledge_release:
+        for result in out.values():
+            result["knowledge_release"] = knowledge_release
+    # Items the batch answer left out or garbled are re-checked one by one, never passed by default.
+    for item in normalized:
+        draft_id = str(item["draft_id"])
+        if out.get(draft_id, {}).get("reason") not in review_reply_v3.AI_REVIEW_BATCH_RECHECK_REASONS:
+            continue
+        out[draft_id] = _review_reply_ai_review(
+            db,
+            review_row=item["review_row"],
+            draft_text=str(item.get("draft_text") or ""),
+            feedback_rules=feedback_rules,
+            rejection=item.get("rejection"),
+        )
+    return out
 
 
-def _review_reply_ai_review_passed(db: Session, draft_row: ReviewReplyDraft) -> bool:
+def _review_reply_auto_post_review_blocker(db: Session, draft_row: ReviewReplyDraft, *, require_ai_pass: bool = True) -> str | None:
+    """One contract for every automatic posting path (daily auto-post, its retries, bulk submit).
+    Gate OFF: only the existing AI-review PASS requirement (bulk submit never had one). Gate ON: the current
+    text's PASS must have been recorded under the active release, after its activation."""
+    gate_on = review_reply_v3.knowledge_gate_enabled()
+    if not require_ai_pass and not gate_on:
+        return None
     latest = (
         db.query(ReviewReplyDraftRevision)
         .filter(ReviewReplyDraftRevision.draft_id == str(draft_row.draft_id or ""))
@@ -17788,19 +18415,162 @@ def _review_reply_ai_review_passed(db: Session, draft_row: ReviewReplyDraft) -> 
         .order_by(ReviewReplyDraftRevision.created_at.desc())
         .first()
     )
-    return bool(
+    if not (
         latest is not None
         and review_reply_v3.ai_review_passed(latest.source)
         and str(latest.text_sha256 or "") == _review_reply_text_fingerprint(draft_row.draft_text)
+    ):
+        return "ai_review_not_passed"
+    if not gate_on:
+        return None
+    reviewed_at = getattr(latest, "created_at", None)
+    if isinstance(reviewed_at, datetime) and reviewed_at.tzinfo is None:
+        reviewed_at = reviewed_at.replace(tzinfo=ZoneInfo("Asia/Seoul"))  # review_reply_lineage writes KST
+    return review_reply_v3.knowledge_gate_review_blocker(latest.source, reviewed_at)
+
+
+def _review_reply_ai_review_passed(db: Session, draft_row: ReviewReplyDraft) -> bool:
+    return _review_reply_auto_post_review_blocker(db, draft_row) is None
+
+
+def _review_reply_needs_ai_recheck(db: Session, draft_row: ReviewReplyDraft, review_row: NaverReviewRaw) -> bool:
+    """Only unapproved, unposted drafts whose current AI verdict is HOLD/UNAVAILABLE are re-reviewed.
+    Re-review only appends an AI_REVIEW revision; it never approves or posts."""
+    if str(getattr(draft_row, "status", "") or "").strip() != "generated":
+        return False
+    if bool(getattr(review_row, "reply_exists_flag", False)) or getattr(draft_row, "published_at", None) is not None:
+        return False
+    verdict = _review_reply_current_ai_verdicts(db, [draft_row]).get(str(draft_row.draft_id or ""))
+    return bool(verdict) and verdict != review_reply_v3.AI_REVIEW_PASS
+
+
+def _review_reply_v3_error_code(exc: Exception) -> str:
+    code = str(getattr(exc, "code", "") or type(exc).__name__)
+    if code == review_reply_v3.KNOWLEDGE_GATE_FAIL_CLOSED_CODE:
+        return f"{code}:{getattr(exc, 'detail', '')}"
+    return code
+
+
+def _review_reply_ai_review_failure(exc: Exception) -> str:
+    if getattr(exc, "code", None) == review_reply_v3.KNOWLEDGE_GATE_FAIL_CLOSED_CODE:
+        return _review_reply_v3_error_code(exc)
+    return type(exc).__name__
+
+
+def _review_reply_knowledge_gate_sync() -> None:
+    """Gate ON only: hands the operational decision rows to the generator so a release that does not match them
+    fails closed. An unreadable table registers None (FAIL_CLOSED), never an empty approval list."""
+    if not review_reply_v3.knowledge_gate_enabled():
+        return
+    from sqlalchemy import inspect as sa_inspect
+
+    from db import ReviewReplyKnowledgePolicyDecision, ReviewReplyKnowledgeSourceApplicability
+
+    applicability = policy = None
+    try:
+        with SessionLocal() as s:
+            applicability = s.query(ReviewReplyKnowledgeSourceApplicability).all()
+            if sa_inspect(s.get_bind()).has_table(ReviewReplyKnowledgePolicyDecision.__tablename__):
+                policy = s.query(ReviewReplyKnowledgePolicyDecision).all()
+    except Exception:
+        applicability = None
+    review_reply_v3.register_knowledge_gate_records(applicability, policy)
+
+
+def _review_reply_ai_knowledge_version() -> str:
+    knowledge = review_reply_v3.load_review_knowledge()
+    tag = review_reply_v3.knowledge_gate_version_tag()
+    if not tag:
+        return f"{knowledge.get('record_id') or '-'}/guide_units={len(review_reply_v3.load_guide_units())}"
+    if tag.startswith("gate=FAIL_CLOSED"):
+        return f"{knowledge.get('record_id') or '-'}/{tag}"
+    return f"{knowledge.get('record_id') or '-'}/guide_units={len(review_reply_v3.load_guide_units())}/{tag}"
+
+
+def _review_reply_has_current_ai_review(db: Session, draft_row: ReviewReplyDraft) -> bool:
+    """UNAVAILABLE (no verdict) is not a current review, so the next AI review run re-checks only those drafts."""
+    latest = (
+        db.query(ReviewReplyDraftRevision)
+        .filter(ReviewReplyDraftRevision.draft_id == str(draft_row.draft_id or ""))
+        .filter(ReviewReplyDraftRevision.stage == review_reply_v3.AI_REVIEW_STAGE)
+        .order_by(ReviewReplyDraftRevision.created_at.desc())
+        .first()
     )
+    if latest is None or str(latest.text_sha256 or "") != _review_reply_text_fingerprint(draft_row.draft_text):
+        return False
+    parts = str(getattr(latest, "source", "") or "").split(":", 4)
+    return not (len(parts) > 1 and parts[1].strip() == review_reply_v3.AI_REVIEW_UNAVAILABLE)
 
 
-def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str]) -> dict:
+def _review_reply_current_ai_review_info(db: Session, draft_row: ReviewReplyDraft | None) -> dict:
+    if draft_row is None:
+        return {
+            "ai_review_verdict": None,
+            "ai_review_reason": None,
+            "ai_review_codes": [],
+            "ai_review_needs_admin_review": False,
+        }
+    latest = (
+        db.query(ReviewReplyDraftRevision)
+        .filter(ReviewReplyDraftRevision.draft_id == str(draft_row.draft_id or ""))
+        .filter(ReviewReplyDraftRevision.stage == review_reply_v3.AI_REVIEW_STAGE)
+        .order_by(ReviewReplyDraftRevision.created_at.desc())
+        .first()
+    )
+    if latest is None or str(latest.text_sha256 or "") != _review_reply_text_fingerprint(draft_row.draft_text):
+        return {
+            "ai_review_verdict": None,
+            "ai_review_reason": None,
+            "ai_review_codes": [],
+            "ai_review_needs_admin_review": False,
+        }
+    source = str(getattr(latest, "source", "") or "").strip()
+    parts = source.split(":", 4)
+    verdict = parts[1].strip() if len(parts) > 1 else None
+    codes_raw = parts[2].strip() if len(parts) > 2 else ""
+    reason = parts[4].strip() if len(parts) > 4 else None
+    codes = [one.strip() for one in codes_raw.split(",") if one.strip() and one.strip() != "-"]
+    needs_admin = bool(verdict and verdict != review_reply_v3.AI_REVIEW_PASS)
+    return {
+        "ai_review_verdict": verdict or None,
+        "ai_review_reason": reason or None,
+        "ai_review_codes": codes,
+        "ai_review_needs_admin_review": needs_admin,
+    }
+
+
+def _review_reply_workbench_hold_reasons(review_row, draft_row) -> list[str]:
+    """Why a generated draft is not on the automatic approve path (rating / sensitive / quality rules)."""
+    verdict = review_reply_v3.evaluate_auto_approve(
+        rating=getattr(review_row, "rating", None),
+        review_text=getattr(review_row, "review_text", None),
+        draft_text=getattr(draft_row, "draft_text", None),
+        draft_status="generated",
+        prompt_version=getattr(draft_row, "prompt_version", None),
+    )
+    reasons: list[str] = []
+    for reason in verdict["reasons"]:
+        if reason == "sensitive_review":
+            reasons.extend(f"sensitive:{code}" for code in verdict.get("sensitive") or [])
+        elif reason == "quality_check_failed":
+            reasons.extend(f"quality:{code}" for code in (verdict.get("quality") or {}).get("blocking") or [])
+        else:
+            reasons.append(reason)
+    return reasons
+
+
+def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str], progress=None) -> dict:
     approved = 0
     held = 0
     held_reasons: Counter[str] = Counter()
     ai_review: Counter[str] = Counter()
     review_items: list[dict] = []
+
+    def _report() -> None:
+        if progress is not None:
+            progress("approve", approved + held, len(draft_ids), {"approved": approved, "held": held})
+
+    _report()
     for draft_id in draft_ids:
         try:
             row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
@@ -17839,6 +18609,7 @@ def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str]) -> dict:
             db.rollback()
             held += 1
             held_reasons[f"error:{type(exc).__name__}"] += 1
+    _report()
     for idx in range(0, len(review_items), REVIEW_REPLY_AI_REVIEW_BATCH_SIZE):
         batch = review_items[idx : idx + REVIEW_REPLY_AI_REVIEW_BATCH_SIZE]
         try:
@@ -17849,6 +18620,7 @@ def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str]) -> dict:
             held_reasons[f"ai_review_error:{type(exc).__name__}"] += len(batch)
             continue
         for item in batch:
+            _report()
             row = item["row"]
             review_result = results.get(str(item["draft_id"])) or {
                 "verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE,
@@ -17878,6 +18650,7 @@ def _review_reply_daily_auto_approve(db: Session, draft_ids: list[str]) -> dict:
                 db.rollback()
                 held += 1
                 held_reasons[f"error:{type(exc).__name__}"] += 1
+    _report()
     return {
         "enabled": True,
         "candidates": len(draft_ids),
@@ -17918,7 +18691,7 @@ def _run_in_pw_worker(fn, *, timeout: float):
     return _pw_call(fn, timeout=timeout)
 
 
-def _review_reply_seller_center_ready() -> dict:
+def _review_reply_seller_center_ready(cdp_url_override: str | None = None) -> dict:
     """Host Chrome + seller-center review page readiness, checked once before any auto post is attempted."""
 
     def _check() -> dict:
@@ -17937,6 +18710,8 @@ def _review_reply_seller_center_ready() -> dict:
         return {"ready": True, "reason": "ok"}
 
     try:
+        if str(cdp_url_override or "").strip():
+            return _with_pw_cdp_url_override(cdp_url_override, _check)
         return _run_in_pw_worker(_check, timeout=90.0)
     except HTTPException as exc:
         return {"ready": False, "reason": str(exc.detail or exc.status_code)[:120]}
@@ -18002,7 +18777,7 @@ def _record_review_reply_auto_post_outcome(db: Session, draft_id: str, outcome: 
     db.commit()
 
 
-def _review_reply_daily_auto_post(db: Session) -> dict:
+def _review_reply_daily_auto_post(db: Session, *, cdp_url_override: str | None = None, progress=None) -> dict:
     draft_ids = _list_review_reply_auto_post_draft_ids(db)
     posted = 0
     post_body_verified = 0
@@ -18014,8 +18789,36 @@ def _review_reply_daily_auto_post(db: Session) -> dict:
     blocked_reasons: Counter[str] = Counter()
     errors: Counter[str] = Counter()
     attempted_reviews: set[str] = set()
+    done = 0
+
+    def _report() -> None:
+        if progress is not None and draft_ids:
+            progress(
+                "post",
+                done,
+                len(draft_ids),
+                {"posted": posted, "existing_reply_synced": existing_reply_synced, "blocked": blocked, "failed": failed},
+            )
+
     if draft_ids:
-        readiness = _review_reply_seller_center_ready()
+        _review_reply_knowledge_gate_sync()
+        knowledge_blocker = review_reply_v3.knowledge_gate_auto_post_blocker()
+        if knowledge_blocker:
+            return {
+                "enabled": True,
+                "candidates": len(draft_ids),
+                "posted": 0,
+                "post_body_verified": 0,
+                "existing_reply_synced": 0,
+                "blocked": len(draft_ids),
+                "failed": 0,
+                "stopped_reason": review_reply_v3.KNOWLEDGE_GATE_FAIL_CLOSED_CODE,
+                "knowledge_gate": review_reply_v3.knowledge_gate_status(),
+                "blocked_reasons": {knowledge_blocker: len(draft_ids)},
+                "errors": {},
+            }
+        _report()
+        readiness = _review_reply_seller_center_ready(cdp_url_override)
         if not readiness.get("ready"):
             return {
                 "enabled": True,
@@ -18031,9 +18834,11 @@ def _review_reply_daily_auto_post(db: Session) -> dict:
                 "errors": {},
             }
     for index, draft_id in enumerate(draft_ids):
+        _report()
         if consecutive_failures >= REVIEW_REPLY_AUTO_POST_MAX_CONSECUTIVE_FAILURES:
             stopped_reason = "consecutive_failures"
             break
+        done = index + 1
         try:
             ctx = _build_review_reply_submit_context(db, draft_id=draft_id)
         except HTTPException as exc:
@@ -18061,9 +18866,10 @@ def _review_reply_daily_auto_post(db: Session) -> dict:
             review_written_at=getattr(review_row, "review_written_at", None),
             reply_exists="review_already_replied" in list(ctx.get("blockers") or []),
         )
-        if not _review_reply_ai_review_passed(db, draft_row):
+        review_blocker = _review_reply_auto_post_review_blocker(db, draft_row)
+        if review_blocker:
             approve_verdict["eligible"] = False
-            approve_verdict["reasons"].append("ai_review_not_passed")
+            approve_verdict["reasons"].append(review_blocker)
         if not approve_verdict["eligible"] or not bool(gate.get("eligible")) or not bool(ctx.get("can_submit")):
             blocked += 1
             blocked_reasons.update(set(approve_verdict["reasons"]) | set(gate.get("reasons") or []))
@@ -18080,7 +18886,12 @@ def _review_reply_daily_auto_post(db: Session) -> dict:
         db.commit()
         expected_text = str(getattr(draft_row, "draft_text", "") or "")
         try:
-            response = _submit_review_reply_and_sync(db, draft_row=draft_row, review_row=review_row)
+            if cdp_url_override:
+                response = _with_pw_cdp_url_override(
+                    cdp_url_override, _submit_review_reply_and_sync, db, draft_row=draft_row, review_row=review_row
+                )
+            else:
+                response = _submit_review_reply_and_sync(db, draft_row=draft_row, review_row=review_row)
         except HTTPException as exc:
             db.rollback()
             failed += 1
@@ -18110,7 +18921,11 @@ def _review_reply_daily_auto_post(db: Session) -> dict:
                 _record_review_reply_auto_post_outcome(db, draft_id, "post_verify_unconfirmed")
                 stopped_reason = "post_verify_unconfirmed"
                 break
-            body_check = _verify_review_reply_post_body(review_row, expected_text)
+            body_check = (
+                _with_pw_cdp_url_override(cdp_url_override, _verify_review_reply_post_body, review_row, expected_text)
+                if cdp_url_override
+                else _verify_review_reply_post_body(review_row, expected_text)
+            )
             body_state = str(body_check.get("state") or review_reply_v3.POST_BODY_UNVERIFIABLE)
             _record_review_reply_auto_post_outcome(
                 db, draft_id, f"post_body:{body_state}:{body_check.get('reason') or ''}", body_check.get("body")
@@ -18128,6 +18943,7 @@ def _review_reply_daily_auto_post(db: Session) -> dict:
             time.sleep(REVIEW_REPLY_AUTO_POST_INTERVAL_SEC)
     if stopped_reason is None and consecutive_failures >= REVIEW_REPLY_AUTO_POST_MAX_CONSECUTIVE_FAILURES:
         stopped_reason = "consecutive_failures"
+    _report()
     return {
         "enabled": True,
         "candidates": len(draft_ids),
@@ -18142,26 +18958,59 @@ def _review_reply_daily_auto_post(db: Session) -> dict:
     }
 
 
-def _run_review_reply_daily_draft(*, run_mode: str) -> dict:
+REVIEW_REPLY_DAILY_PROGRESS_STAGES = ("generate", "approve", "post")
+
+
+def _review_reply_daily_write_progress(stage: str, current: int, total: int, counts: dict | None = None) -> None:
+    """Live stage progress on the running review_reply_daily_draft job; the final result detail replaces it."""
+    try:
+        with SessionLocal() as pdb:
+            job = _collection_find_active_job(pdb, "review_reply_daily_draft")
+            if job is None:
+                return
+            detail = _collection_json_loads(job.detail_json)
+            detail = detail if isinstance(detail, dict) else {}
+            total0 = max(0, int(total))
+            detail["daily_progress"] = {
+                "stage": stage,
+                "stage_index": REVIEW_REPLY_DAILY_PROGRESS_STAGES.index(stage) + 1,
+                "stage_count": len(REVIEW_REPLY_DAILY_PROGRESS_STAGES),
+                "current": max(0, min(int(current), total0)),
+                "total": total0,
+                "counts": {str(k): int(v) for k, v in (counts or {}).items()},
+            }
+            job.detail_json = _collection_json_dumps(detail)
+            pdb.add(job)
+            pdb.commit()
+    except Exception:
+        pass
+
+
+def _run_review_reply_daily_draft(*, run_mode: str, cdp_url_override: str | None = None) -> dict:
     date_from, date_to = review_reply_v3.daily_draft_window(_today_kst())
     base = {
         "date_from": date_from.isoformat(),
         "date_to": date_to.isoformat(),
         "auto_post": "OFF",
         "prompt_version": REVIEW_REPLY_PROMPT_VERSION,
-        "model": OPENAI_DEFAULT_MODEL,
+        "model": REVIEW_REPLY_DEFAULT_MODEL,
+        "seller_center_cdp": "client_pc" if cdp_url_override else "server_default",
     }
     if str(run_mode or "").startswith("run_all"):
         return {**base, "ok": True, "status": "SKIPPED", "reason": "daily_draft_excluded_from_run_all", "rows_written": 0}
     if not REVIEW_REPLY_DAILY_AUTOMATION_LOCK.acquire(blocking=False):
         return {**base, "ok": True, "status": "SKIPPED", "reason": "daily_automation_already_running", "rows_written": 0}
     try:
-        return _run_review_reply_daily_draft_locked(run_mode=run_mode, base=base, date_from=date_from, date_to=date_to)
+        return _run_review_reply_daily_draft_locked(
+            run_mode=run_mode, base=base, date_from=date_from, date_to=date_to, cdp_url_override=cdp_url_override
+        )
     finally:
         REVIEW_REPLY_DAILY_AUTOMATION_LOCK.release()
 
 
-def _run_review_reply_daily_draft_locked(*, run_mode: str, base: dict, date_from: date, date_to: date) -> dict:
+def _run_review_reply_daily_draft_locked(
+    *, run_mode: str, base: dict, date_from: date, date_to: date, cdp_url_override: str | None = None
+) -> dict:
     generated = 0
     failed = 0
     reused = 0
@@ -18173,7 +19022,7 @@ def _run_review_reply_daily_draft_locked(*, run_mode: str, base: dict, date_from
             **base,
             "style_level": config["style_level"],
             "target_ratings": config["target_ratings"],
-            "model": config["model"] or OPENAI_DEFAULT_MODEL,
+            "model": config["model"] or REVIEW_REPLY_DEFAULT_MODEL,
             "auto_approve": "ON" if config["auto_approve"] else "OFF",
             "auto_post": "ON" if config["auto_post"] else "OFF",
         }
@@ -18190,7 +19039,10 @@ def _run_review_reply_daily_draft_locked(*, run_mode: str, base: dict, date_from
             style_corpus_rows = _build_review_reply_style_corpus(db, limit=1500)
             style_profiles = build_style_profiles(style_corpus_rows)
             knowledge_items = _load_review_reply_knowledge_items_once(db)
-        for review_row in selected:
+        for index, review_row in enumerate(selected):
+            _review_reply_daily_write_progress(
+                "generate", index, len(selected), {"generated": generated, "reused": reused, "failed": failed}
+            )
             try:
                 response = _generate_review_reply_draft_for_row(
                     db,
@@ -18217,8 +19069,20 @@ def _run_review_reply_daily_draft_locked(*, run_mode: str, base: dict, date_from
                 db.rollback()
                 failed += 1
                 errors[type(exc).__name__] += 1
-        approval = _review_reply_daily_auto_approve(db, generated_draft_ids) if config["auto_approve"] else {"enabled": False}
-        posting = _review_reply_daily_auto_post(db) if config["auto_post"] else {"enabled": False}
+        if selected:
+            _review_reply_daily_write_progress(
+                "generate", len(selected), len(selected), {"generated": generated, "reused": reused, "failed": failed}
+            )
+        approval = (
+            _review_reply_daily_auto_approve(db, generated_draft_ids, progress=_review_reply_daily_write_progress)
+            if config["auto_approve"]
+            else {"enabled": False}
+        )
+        posting = (
+            _review_reply_daily_auto_post(db, cdp_url_override=cdp_url_override, progress=_review_reply_daily_write_progress)
+            if config["auto_post"]
+            else {"enabled": False}
+        )
     posting_attempted = int(posting.get("posted") or 0) + int(posting.get("failed") or 0) + int(posting.get("existing_reply_synced") or 0)
     if not selected and not posting_attempted and not posting.get("stopped_reason"):
         status = "SKIPPED"
@@ -18444,6 +19308,72 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
             "date_to": date_to.isoformat(),
             "runtime": "collector_pc",
             "message": "Host Agent background worker will collect SmartStore purchase keywords.",
+        }
+    if task_id == "store_visit_path":
+        capability = _collector_device_capability_state(collector_device_id, "store_visit_path_cdp")
+        if not capability["supported"]:
+            return {
+                "ok": True,
+                "status": "SKIPPED",
+                "skipped": True,
+                "reason": UNSUPPORTED_AGENT_CAPABILITY,
+                "agent_capability": {**capability, "stage": "create"},
+                "message": "현재 Host Agent에서는 스토어 방문 경로 수집을 지원하지 않습니다. 지원되는 Agent로 업데이트한 후 실행할 수 있습니다.",
+            }
+        gap_fill = not _collection_has_explicit_dates(payload) and (
+            run_mode == "schedule" or _collection_wants_ad_rank_retry_incomplete(payload)
+        )
+        missing_dates: list[date] = []
+        scan_window: dict | None = None
+        if gap_fill:
+            lookback = STORE_VISIT_SCHEDULE_LOOKBACK_DAYS if run_mode == "schedule" else STORE_VISIT_RETRY_LOOKBACK_DAYS
+            date_to = _today_kst() - timedelta(days=1)
+            date_from = date_to - timedelta(days=lookback - 1)
+            scan_window = {"lookback_days": lookback, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "basis": "KST, 어제까지 확정"}
+            with SessionLocal() as db:
+                present = _store_visit_present_dates(db, date_from, date_to)
+            missing_dates = missing_visit_dates(present, date_from, date_to)
+            if not missing_dates:
+                return {
+                    "ok": True,
+                    "status": "SKIPPED",
+                    "reason": "store_visit_no_missing_dates",
+                    "date_from": date_from.isoformat(),
+                    "date_to": date_to.isoformat(),
+                    "scan_window": scan_window,
+                    "skipped": True,
+                }
+            ranges = visit_gap_ranges(missing_dates)
+            date_from, date_to = missing_dates[0], missing_dates[-1]
+        else:
+            ranges = chunk_visit_ranges(date_from, date_to)
+        urls = [store_visit_cdp_url(start, end) for start, end in ranges]
+        if not urls:
+            return {"queued": False, "reason": "store_visit_range_empty", "date_from": date_from.isoformat(), "date_to": date_to.isoformat()}
+        if len(urls) > STORE_VISIT_MAX_URLS_PER_JOB:
+            raise HTTPException(status_code=400, detail=f"store_visit_too_many_chunks: {len(urls)} > {STORE_VISIT_MAX_URLS_PER_JOB}")
+        job = create_page_metrics_collector_job(
+            PageMetricsCollectorJobCreate(
+                urls=urls,
+                mode="store_visit_path_cdp",
+                target_date=target.isoformat(),
+                date_from=date_from.isoformat(),
+                date_to=date_to.isoformat(),
+                created_by_device_id=collector_device_id,
+            )
+        )
+        return {
+            "queued": True,
+            "collector_job": job,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "chunk_count": len(urls),
+            "chunk_ranges": [[a.isoformat(), b.isoformat()] for a, b in ranges],
+            "gap_fill": gap_fill,
+            "scan_window": scan_window,
+            "missing_dates": [d.isoformat() for d in missing_dates],
+            "runtime": "collector_pc",
+            "message": "Host Agent background worker will download and upload SmartStore visit-path Excel.",
         }
     if task_id == "ads_searchword_daily":
         missing_dates: list[date] = []
@@ -18835,14 +19765,22 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
             "message": "Host Agent background worker will open SmartStore review management and enrich reply bodies.",
         }
     if task_id == "review_reply_daily_draft":
-        return _run_review_reply_daily_draft(run_mode=run_mode)
+        cdp_url_override = None
+        if request is not None:
+            with SessionLocal() as db:
+                auto_post_on = bool(_review_reply_daily_automation_config(db).get("auto_post"))
+            if auto_post_on:
+                cdp_url_override = _host_cdp_override_url_from_request(
+                    request, explicit_ip=request.headers.get("x-erp2-client-ip")
+                )
+        return _run_review_reply_daily_draft(run_mode=run_mode, cdp_url_override=cdp_url_override)
     if task_id == "review_daily_backfill":
         with SessionLocal() as db:
             days = max(1, min(365, (date_to - date_from).days + 1))
             return _collection_plain_result(backfill_reviews_from_page_metrics(ReviewDailyBackfillRequest(days=days, date_to=date_to), db=db))
     if task_id == "product_index_daily":
         with SessionLocal() as db:
-            return _collection_plain_result(analyze_product_index_today_batch(db=db))
+            return _run_product_index_daily_collection(db)
     if task_id == "qna_collect":
         with SessionLocal() as db:
             days = max(1, min(90, (date_to - date_from).days + 1))
@@ -18990,6 +19928,9 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
             if persisted is not None:
                 detail["db_persistence"] = persisted
             error = persistence_error
+            if isinstance(result, dict) and result.get("reason") == UNSUPPORTED_AGENT_CAPABILITY:
+                finished_status = "SKIPPED"
+                error = UNSUPPORTED_AGENT_CAPABILITY
             job = _collection_finish_job(db, job, status=finished_status, rows_written=rows, detail=detail, error=error)
             event_message = "collector job queued" if finished_status == "QUEUED" else "collection job finished"
             _collection_event(db, job=job, level=("ERROR" if finished_status == "FAILED" else "INFO"), status=finished_status, message=event_message, detail=detail)
@@ -19074,6 +20015,13 @@ def collection_job_events(job_id: str, db: Session = Depends(get_db)):
 def collection_collector_token():
     token = _ANALYTICS_COLLECTOR_TOKEN
     return {"ok": True, "configured": bool(token), "collectorToken": token or None}
+
+
+@app.get("/collection/tasks/{task_id}", response_model=dict)
+def collection_task_detail(task_id: str, db: Session = Depends(get_db)):
+    if task_id not in COLLECTION_TASK_REGISTRY:
+        raise HTTPException(status_code=404, detail="collection task not found")
+    return {"ok": True, "task": _collection_serialize_task(db, task_id, include_pending=False)}
 
 
 @app.put("/collection/tasks/{task_id}/schedule", response_model=dict)
@@ -19219,8 +20167,16 @@ def collection_run_all(payload: CollectionRunPayload | None = Body(default=None)
         retry_payload = payload.model_copy(update={"force": True, "mode": "run_all_retry"})
         retry_results = _collection_run_all_once(retry_payload, task_ids=failed_task_ids, run_mode="run_all_retry")
     final_failed_task_ids = _collection_run_all_failed_task_ids(retry_results) if retry_results else failed_task_ids
+    capability_skipped = sorted(
+        str(row.get("task_id") or "")
+        for row in results
+        if isinstance(row.get("result"), dict) and row["result"].get("reason") == UNSUPPORTED_AGENT_CAPABILITY
+    )
     return {
         "ok": len(final_failed_task_ids) == 0,
+        "partial": bool(capability_skipped),
+        "capability_skipped_task_ids": capability_skipped,
+        "capability_skipped_reason": UNSUPPORTED_AGENT_CAPABILITY if capability_skipped else None,
         "results": results,
         "retry": {
             "attempted": bool(failed_task_ids),
@@ -19257,7 +20213,10 @@ def _collection_scheduler_tick() -> None:
                 continue
             COLLECTION_SCHEDULER_LAST_RUN[task_id] = key
             try:
-                _collection_run_task(task_id, CollectionRunPayload(mode="schedule"), run_mode="schedule")
+                outcome = _collection_run_task(task_id, CollectionRunPayload(mode="schedule"), run_mode="schedule")
+                outcome_result = outcome.get("result") if isinstance(outcome, dict) else None
+                if isinstance(outcome_result, dict) and outcome_result.get("reason") == UNSUPPORTED_AGENT_CAPABILITY:
+                    print(f"[collection-scheduler] {task_id} skipped: {UNSUPPORTED_AGENT_CAPABILITY}")
             except Exception as exc:
                 print(f"[collection-scheduler] {task_id} failed: {exc}")
 
@@ -25411,6 +26370,47 @@ def _save_review_reply_backfill_job_state(
         db.commit()
 
 
+def _probe_seller_center_reply_states(
+    review_rows: list[NaverReviewRaw],
+    *,
+    cdp_url_override: str | None = None,
+) -> dict[str, dict]:
+    """Exact review-id hasComment probe shared with the pre-post check; anything else stays UNKNOWN."""
+    review_ids = [
+        str(getattr(row, "review_id_original", "") or "").strip()
+        for row in review_rows
+        if str(getattr(row, "review_id_original", "") or "").strip()
+    ]
+
+    def _run() -> dict[str, dict]:
+        if not _playwright_enabled() or not _use_host_chrome():
+            return {}
+        ctx = _ensure_pw_context()
+        if _pw_runtime_mode() != "host_cdp":
+            _close_pw_connection_keep_runtime()
+            ctx = _ensure_pw_context()
+        if _pw_runtime_mode() != "host_cdp":
+            return {}
+        page = _require_existing_seller_review_page(ctx)
+        _ensure_smartstore_review_management_page(page)
+        probes: dict[str, dict] = {}
+        for row in review_rows:
+            review_id = str(getattr(row, "review_id_original", "") or "").strip()
+            if not review_id:
+                continue
+            probe = _seller_center_review_comment_state(page, row)
+            if probe.get("reason") == "review_not_found_in_search":
+                probe = _seller_center_review_lookup_by_id(page, row)
+            probes[review_id] = probe
+        return probes
+
+    try:
+        return dict(_with_pw_cdp_url_override(cdp_url_override, _run) or {})
+    except Exception as exc:
+        reason = f"probe_unavailable:{type(exc).__name__}"
+        return {review_id: {"state": review_reply_v3.SELLER_CENTER_UNKNOWN, "reason": reason} for review_id in review_ids}
+
+
 def _process_review_reply_backfill_target_rows(
     db: Session,
     *,
@@ -25433,6 +26433,19 @@ def _process_review_reply_backfill_target_rows(
         for item in candidates
         if str(item.get("review_id_original") or "").strip()
     }
+    absence_probe_rows = [
+        row
+        for row in target_rows
+        if not bool(getattr(row, "reply_exists_flag", False))
+        and str(getattr(row, "review_id_original", "") or "").strip()
+        and str(getattr(row, "review_id_original", "") or "").strip() not in candidate_map
+        and str(getattr(row, "review_id_original", "") or "").strip() not in timed_out_review_ids
+    ]
+    absence_probes = (
+        _probe_seller_center_reply_states(absence_probe_rows, cdp_url_override=cdp_url_override)
+        if absence_probe_rows
+        else {}
+    )
 
     items: list[ReviewReplyBackfillItem] = []
     collected = 0
@@ -25458,20 +26471,53 @@ def _process_review_reply_backfill_target_rows(
             )
             continue
         matched = candidate_map.get(review_id_original or "")
-        if not matched:
-            skipped += 1
-            review_row.reply_collect_status = "verified_absent" if recheck_only else "not_found"
+        if not matched and recheck_only:
+            # Not appearing in the reply scan only means "not seen"; verified_absent needs hasComment=false.
+            probe = absence_probes.get(review_id_original or "") or {
+                "state": review_reply_v3.SELLER_CENTER_UNKNOWN,
+                "reason": "review_id_missing" if not review_id_original else "probe_unavailable",
+            }
+            probe_state = probe.get("state")
+            if probe_state == review_reply_v3.SELLER_CENTER_NOT_REPLIED:
+                skipped += 1
+                review_row.reply_collect_status = "verified_absent"
+                probe_status = "verified_absent"
+                probe_detail = "판매자센터 리뷰번호 조회에서 해당 리뷰의 답글 없음(hasComment=false)을 확인했습니다."
+            elif probe_state == review_reply_v3.SELLER_CENTER_REPLIED:
+                collected += 1
+                review_row.reply_exists_flag = True
+                review_row.reply_collect_status = "pending"
+                probe_status = "reply_exists"
+                probe_detail = "판매자센터 리뷰번호 조회에서 기존 답글을 확인했습니다. 본문은 답글 본문 보강 대상으로 남깁니다."
+            else:
+                failed += 1
+                review_row.reply_collect_status = "failed"
+                probe_status = "failed"
+                probe_detail = (
+                    "판매자센터에서 답글 여부를 확인하지 못해 답글 없음으로 확정하지 않았습니다 "
+                    f"({probe.get('reason') or 'unknown'}). 재확인 대상에 남습니다."
+                )
             items.append(
                 ReviewReplyBackfillItem(
                     review_key=review_key,
                     review_id_original=review_id_original,
                     product_title=product_title,
-                    status="verified_absent" if recheck_only else "not_found",
-                    detail=(
-                        "판매자센터 재검증 결과 현재 등록된 답글이 없는 것으로 확인했습니다."
-                        if recheck_only
-                        else "판매자센터 크롤링 결과에서 일치하는 답글 본문을 찾지 못했습니다."
-                    ),
+                    status=probe_status,
+                    detail=probe_detail,
+                    reply_written_at=None,
+                )
+            )
+            continue
+        if not matched:
+            skipped += 1
+            review_row.reply_collect_status = "not_found"
+            items.append(
+                ReviewReplyBackfillItem(
+                    review_key=review_key,
+                    review_id_original=review_id_original,
+                    product_title=product_title,
+                    status="not_found",
+                    detail="판매자센터 크롤링 결과에서 일치하는 답글 본문을 찾지 못했습니다.",
                     reply_written_at=None,
                 )
             )
@@ -26216,6 +27262,7 @@ def rewrite_review_reply_draft_from_rejection(
         style_controls=_parse_review_reply_style_controls(getattr(draft_row, "style_controls_json", None)),
         rejection_comment=(str(getattr(draft_row, "rejection_comment", "") or "").strip() or None),
         rejection_analysis=_parse_review_reply_rejection_analysis(getattr(draft_row, "rejection_analysis_json", None)),
+        rejected_reply=(str(getattr(draft_row, "draft_text", "") or "").strip() or None),
     )
 
 
@@ -26380,6 +27427,7 @@ def get_review_reply_draft_submit_readiness(
 @app.post("/reviews/reply-drafts/submit", response_model=ReviewReplyDraftSubmitResponse)
 def submit_review_reply_draft(
     req: ReviewReplyDraftSubmitRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     ctx = _build_review_reply_submit_context(db, draft_id=str(req.draft_id or "").strip())
@@ -26398,11 +27446,20 @@ def submit_review_reply_draft(
                 detail=_describe_review_reply_submit_blocker(blocker),
             )
         raise HTTPException(status_code=409, detail=",".join(blockers) or "reply_submit_not_ready")
-    return _submit_review_reply_and_sync(
-        db,
-        draft_row=draft_row,
-        review_row=review_row,
-    )
+    try:
+        return _with_pw_cdp_url_override(
+            _host_cdp_override_url_from_request(
+                request,
+                explicit_ip=(request.headers.get("x-erp2-client-ip") or getattr(req, "client_ip", None)),
+            ),
+            _submit_review_reply_and_sync,
+            db,
+            draft_row=draft_row,
+            review_row=review_row,
+        )
+    except RuntimeError as e:
+        _raise_host_cdp_http_error_from_runtime(e)
+        raise
 
 
 @app.post("/reviews/reply-drafts/manual-complete", response_model=ReviewReplyDraftSubmitResponse)
@@ -26610,6 +27667,17 @@ def _scan_review_reply_bulk_submit_targets(
 ) -> dict[str, object]:
     candidate_rows = _list_review_reply_bulk_submit_candidate_rows(db, exclude_draft_ids=exclude_draft_ids)
     policy_excluded = _count_review_reply_bulk_submit_policy_excluded(db)
+    _review_reply_knowledge_gate_sync()
+    knowledge_blocker = review_reply_v3.knowledge_gate_auto_post_blocker()
+    if knowledge_blocker:
+        return {
+            "candidate_count": len(candidate_rows),
+            "eligible_count": 0,
+            "eligible_draft_rows": [],
+            "blocker_counts": Counter({knowledge_blocker: len(candidate_rows)}),
+            "policy_excluded_count": policy_excluded,
+            "detail": f"지식 게이트 차단({knowledge_blocker}): 자동 게시를 시작하지 않았습니다. 관리자 확인이 필요합니다.",
+        }
     commerce_status = _check_review_reply_commerce_api_ready()
     browser_status_cache: dict[str, dict] = {}
     blocker_counts: Counter[str] = Counter()
@@ -26634,6 +27702,10 @@ def _scan_review_reply_bulk_submit_targets(
         if not bool(gate.get("eligible")):
             for reason in list(gate.get("reasons") or []):
                 blocker_counts[str(reason)] += 1
+            continue
+        review_blocker = _review_reply_auto_post_review_blocker(db, draft_row, require_ai_pass=False)
+        if review_blocker:
+            blocker_counts[review_blocker] += 1
             continue
         eligibility = _evaluate_review_reply_bulk_submit_candidate(
             review_id_original=review_id_original,
@@ -26756,10 +27828,12 @@ def _serialize_review_reply_bulk_submit_job_response(
         pending_targets=int(detail_payload.get("pending_targets") or 0),
         processed=int(detail_payload.get("processed") or 0),
         succeeded=int(detail_payload.get("succeeded") or 0),
+        held=int(detail_payload.get("held") or 0),
         failed=int(detail_payload.get("failed") or 0),
         skipped=int(detail_payload.get("skipped") or 0),
         existing_reply_completed=int(detail_payload.get("existing_reply_completed") or 0),
         existing_reply_enrichment=int(detail_payload.get("existing_reply_enrichment") or 0),
+        terminal_completed=int(detail_payload.get("terminal_completed") or 0),
         cancel_requested=bool(detail_payload.get("cancel_requested")),
         detail=str(detail_payload.get("detail") or fallback_detail or "").strip() or None,
         started_at=getattr(row, "started_at", None),
@@ -26777,8 +27851,10 @@ def _save_review_reply_bulk_submit_job_state(
     succeeded: int,
     failed: int,
     skipped: int,
+    held: int = 0,
     existing_reply_completed: int = 0,
     existing_reply_enrichment: int = 0,
+    terminal_completed: int = 0,
     detail: str,
     cancel_requested: bool = False,
     finished: bool = False,
@@ -26790,10 +27866,12 @@ def _save_review_reply_bulk_submit_job_state(
         "pending_targets": int(pending_targets or 0),
         "processed": int(processed or 0),
         "succeeded": int(succeeded or 0),
+        "held": int(held or 0),
         "failed": int(failed or 0),
         "skipped": int(skipped or 0),
         "existing_reply_completed": int(existing_reply_completed or 0),
         "existing_reply_enrichment": int(existing_reply_enrichment or 0),
+        "terminal_completed": int(terminal_completed or 0),
         "cancel_requested": bool(cancel_requested),
         "detail": str(detail or "").strip(),
     }
@@ -26823,22 +27901,33 @@ def _format_review_reply_existing_sync_summary(
     *,
     existing_reply_completed: int,
     existing_reply_enrichment: int,
+    terminal_completed: int = 0,
 ) -> str:
     parts: list[str] = []
     if int(existing_reply_completed or 0) > 0:
         parts.append(f"기존 답글 자동 완료 {int(existing_reply_completed)}건")
     if int(existing_reply_enrichment or 0) > 0:
         parts.append(f"기존 답글 보강 전이 {int(existing_reply_enrichment)}건")
+    if int(terminal_completed or 0) > 0:
+        parts.append(f"삭제·블라인드 리뷰 완료 {int(terminal_completed)}건")
     return ", ".join(parts)
 
 
-def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limit: int | None) -> None:
+def _run_review_reply_bulk_submit_job(
+    *,
+    job_id: str,
+    run_date: date,
+    total_limit: int | None,
+    cdp_url_override: str | None = None,
+) -> None:
     processed = 0
     succeeded = 0
+    held = 0
     failed = 0
     skipped = 0
     existing_reply_completed = 0
     existing_reply_enrichment = 0
+    terminal_completed = 0
     attempted_draft_ids: set[str] = set()
     try:
         while True:
@@ -26854,7 +27943,7 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                         failed=failed,
                         skipped=skipped,
                         existing_reply_completed=existing_reply_completed,
-                        existing_reply_enrichment=existing_reply_enrichment,
+                        existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                         detail="승인 답글 자동 게시 작업을 사용자 요청으로 중단했습니다.",
                         cancel_requested=True,
                         finished=True,
@@ -26889,7 +27978,9 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                             skipped += 1
                             continue
                         review_row = ctx["review_row"]
-                        submit_response = _submit_review_reply_and_sync(
+                        submit_response = _with_pw_cdp_url_override(
+                            cdp_url_override,
+                            _submit_review_reply_and_sync,
                             db,
                             draft_row=draft_row,
                             review_row=review_row,
@@ -26899,6 +27990,8 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                             existing_reply_completed += 1
                         elif result_type == "existing_reply_enrichment":
                             existing_reply_enrichment += 1
+                        elif result_type in REVIEW_REPLY_TERMINAL_BLOCKER_DETAILS:
+                            terminal_completed += 1
                         succeeded += 1
                     except Exception:
                         db.rollback()
@@ -26914,7 +28007,7 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                             failed=failed,
                             skipped=skipped,
                             existing_reply_completed=existing_reply_completed,
-                            existing_reply_enrichment=existing_reply_enrichment,
+                            existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                             detail="승인 답글 자동 게시 작업을 사용자 요청으로 중단했습니다.",
                             cancel_requested=True,
                             finished=True,
@@ -26923,7 +28016,7 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                 progress_detail = "승인 답글 자동 게시 작업을 진행 중입니다."
                 existing_sync_summary = _format_review_reply_existing_sync_summary(
                     existing_reply_completed=existing_reply_completed,
-                    existing_reply_enrichment=existing_reply_enrichment,
+                    existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                 )
                 if existing_sync_summary:
                     progress_detail = f"{progress_detail} ({existing_sync_summary})"
@@ -26937,14 +28030,14 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                     failed=failed,
                     skipped=skipped,
                     existing_reply_completed=existing_reply_completed,
-                    existing_reply_enrichment=existing_reply_enrichment,
+                    existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                     detail=progress_detail,
                 )
         final_status = "SUCCESS" if failed == 0 else ("PARTIAL" if succeeded > 0 else "FAILED")
         final_detail = "승인 답글 자동 게시 작업이 완료되었습니다."
         existing_sync_summary = _format_review_reply_existing_sync_summary(
             existing_reply_completed=existing_reply_completed,
-            existing_reply_enrichment=existing_reply_enrichment,
+            existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
         )
         if existing_sync_summary:
             final_detail = f"{final_detail} ({existing_sync_summary})"
@@ -26959,7 +28052,7 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                 failed=failed,
                 skipped=skipped,
                 existing_reply_completed=existing_reply_completed,
-                existing_reply_enrichment=existing_reply_enrichment,
+                existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                 detail=final_detail,
                 finished=True,
             )
@@ -26975,7 +28068,7 @@ def _run_review_reply_bulk_submit_job(*, job_id: str, run_date: date, total_limi
                 failed=failed + 1,
                 skipped=skipped,
                 existing_reply_completed=existing_reply_completed,
-                existing_reply_enrichment=existing_reply_enrichment,
+                existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                 detail=str(exc or "reply_bulk_submit_failed"),
                 finished=True,
             )
@@ -27040,6 +28133,10 @@ def start_review_reply_draft_bulk_submit(
         job_id=job_id,
         run_date=run_date,
         total_limit=(total_limit if total_limit > 0 else None),
+        cdp_url_override=_host_cdp_override_url_from_request(
+            request,
+            explicit_ip=(request.headers.get("x-erp2-client-ip") or getattr(req, "client_ip", None)),
+        ),
     )
     row = _get_review_reply_bulk_submit_job_row(db, job_id=job_id)
     return _serialize_review_reply_bulk_submit_job_response(
@@ -27184,8 +28281,10 @@ def _serialize_review_reply_bulk_stage_job_response(
         succeeded=int(detail_payload.get("succeeded") or 0),
         failed=int(detail_payload.get("failed") or 0),
         skipped=int(detail_payload.get("skipped") or 0),
+        held=int(detail_payload.get("held") or 0),
         existing_reply_completed=int(detail_payload.get("existing_reply_completed") or 0),
         existing_reply_enrichment=int(detail_payload.get("existing_reply_enrichment") or 0),
+        terminal_completed=int(detail_payload.get("terminal_completed") or 0),
         cancel_requested=bool(detail_payload.get("cancel_requested")),
         detail=str(detail_payload.get("detail") or fallback_detail or "").strip() or None,
         started_at=getattr(row, "started_at", None),
@@ -27204,8 +28303,10 @@ def _save_review_reply_bulk_stage_job_state(
     succeeded: int,
     failed: int,
     skipped: int,
+    held: int = 0,
     existing_reply_completed: int = 0,
     existing_reply_enrichment: int = 0,
+    terminal_completed: int = 0,
     detail: str,
     status: str = "STARTED",
     cancel_requested: bool = False,
@@ -27221,10 +28322,12 @@ def _save_review_reply_bulk_stage_job_state(
         "pending_targets": int(pending_targets or 0),
         "processed": int(processed or 0),
         "succeeded": int(succeeded or 0),
+        "held": int(held or 0),
         "failed": int(failed or 0),
         "skipped": int(skipped or 0),
         "existing_reply_completed": int(existing_reply_completed or 0),
         "existing_reply_enrichment": int(existing_reply_enrichment or 0),
+        "terminal_completed": int(terminal_completed or 0),
         "cancel_requested": bool(cancel_requested),
         "detail": str(detail or "").strip(),
     }
@@ -27328,7 +28431,14 @@ def _apply_review_reply_draft_status_change(
     if row is None:
         raise HTTPException(status_code=404, detail="draft not found")
     current_status = str(getattr(row, "status", "") or "").strip()
-    if target_status0 in ("approved", "rejected") and current_status not in ("generated", target_status0):
+    reopen_unpublished_approved = (
+        target_status0 == "rejected" and current_status == "approved" and getattr(row, "published_at", None) is None
+    )
+    if (
+        target_status0 in ("approved", "rejected")
+        and current_status not in ("generated", target_status0)
+        and not reopen_unpublished_approved
+    ):
         raise HTTPException(status_code=409, detail="draft_status_transition_not_allowed")
     if target_status0 == "rejected":
         rejection_comment0 = _collapse_ws_text(rejection_comment)
@@ -27348,6 +28458,52 @@ def _apply_review_reply_draft_status_change(
     return row
 
 
+def _review_reply_bulk_stage_cdp_preflight(cdp_url_override: str | None) -> dict[str, object]:
+    selected_url = (
+        str(cdp_url_override or "").strip()
+        or (os.getenv("PW_CDP_URL", "") or "").strip()
+        or "http://127.0.0.1:9223"
+    )
+    if not selected_url:
+        return {"ok": False, "reason": "host_cdp_url_missing", "url": None}
+
+    try:
+        version_url = selected_url.rstrip("/") + "/json/version"
+        req = urllib.request.Request(version_url, headers={"User-Agent": "ERP2-Analytics-CDP-Preflight/1.0"})
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            if int(getattr(resp, "status", 200) or 200) >= 400:
+                return {"ok": False, "reason": f"cdp_http_status_{int(resp.status)}", "url": selected_url}
+            resp.read(1024)
+    except Exception as exc:
+        return {"ok": False, "reason": f"cdp_http_unreachable:{type(exc).__name__}", "url": selected_url}
+
+    started = time.perf_counter()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.connect_over_cdp(selected_url, timeout=8000)
+            try:
+                page_count = sum(len(ctx.pages) for ctx in browser.contexts)
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+        return {
+            "ok": True,
+            "reason": None,
+            "url": selected_url,
+            "page_count": int(page_count or 0),
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "reason": f"cdp_playwright_connect_failed:{type(exc).__name__}",
+            "url": selected_url,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+
 def _run_review_reply_bulk_stage_job(
     *,
     job_id: str,
@@ -27364,89 +28520,113 @@ def _run_review_reply_bulk_stage_job(
 ) -> None:
     processed = 0
     succeeded = 0
+    held = 0
     failed = 0
     skipped = 0
     existing_reply_completed = 0
     existing_reply_enrichment = 0
+    terminal_completed = 0
+    failure_reasons: Counter[str] = Counter()
     target_ids0 = [str(one or "").strip() for one in target_ids if str(one or "").strip()]
     try:
         if stage in ("approve", "reject"):
+            target_status = "approved" if stage == "approve" else "rejected"
+            stage_label = REVIEW_REPLY_BULK_STAGE_LABELS.get(stage, stage)
+            skip_reasons: Counter[str] = Counter()
+
+            def _save_status_stage_state(**state: object) -> None:
+                _save_review_reply_bulk_stage_job_state(
+                    job_id=job_id,
+                    run_date=run_date,
+                    stage=stage,
+                    filtered_total=filtered_total,
+                    pending_targets=max(len(target_ids0) - processed, 0),
+                    processed=processed,
+                    succeeded=succeeded,
+                    held=held,
+                    failed=failed,
+                    skipped=skipped,
+                    **state,
+                )
+
             with SessionLocal() as db:
                 for draft_id in target_ids0:
                     if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
-                        _save_review_reply_bulk_stage_job_state(
-                            job_id=job_id,
-                            run_date=run_date,
-                            stage=stage,
-                            filtered_total=filtered_total,
-                            pending_targets=max(len(target_ids0) - processed, 0),
-                            processed=processed,
-                            succeeded=succeeded,
-                            failed=failed,
-                            skipped=skipped,
+                        _save_status_stage_state(
                             detail="슈퍼관리자 일괄 단계 작업을 사용자 요청으로 중단했습니다.",
                             status="CANCELLED",
                             cancel_requested=True,
                             finished=True,
                         )
                         return
+                    # Each draft is its own transaction: succeeded only counts committed rows,
+                    # and a failed draft rolls back alone without undoing earlier commits.
                     try:
-                        _apply_review_reply_draft_status_change(
-                            db,
-                            draft_id=draft_id,
-                            target_status=("approved" if stage == "approve" else "rejected"),
-                            rejection_comment=("슈퍼관리자 일괄 반려" if stage == "reject" else None),
-                            rejection_analysis=(
-                                {
-                                    "problem_types": ["bulk_rejected"],
-                                    "root_cause": "슈퍼관리자 일괄 반려",
-                                    "must_avoid": [],
-                                    "rewrite_guidance": [],
-                                    "global_rule_candidate": {},
-                                }
-                                if stage == "reject"
-                                else None
-                            ),
-                        )
-                        succeeded += 1
-                    except HTTPException:
+                        current = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
+                        current_status = str(getattr(current, "status", "") or "").strip()
+                        if current is None or current_status != "generated":
+                            db.rollback()
+                            skipped += 1
+                            skip_reasons["draft_not_found" if current is None else f"already_{current_status or 'unknown'}"] += 1
+                        else:
+                            _apply_review_reply_draft_status_change(
+                                db,
+                                draft_id=draft_id,
+                                target_status=target_status,
+                                rejection_comment=("슈퍼관리자 일괄 반려" if stage == "reject" else None),
+                                rejection_analysis=(
+                                    {
+                                        "problem_types": ["bulk_rejected"],
+                                        "root_cause": "슈퍼관리자 일괄 반려",
+                                        "must_avoid": [],
+                                        "rewrite_guidance": [],
+                                        "global_rule_candidate": {},
+                                    }
+                                    if stage == "reject"
+                                    else None
+                                ),
+                            )
+                            db.commit()
+                            succeeded += 1
+                    except HTTPException as exc:
+                        db.rollback()
                         skipped += 1
+                        skip_reasons[str(exc.detail or exc.status_code)] += 1
+                    except Exception as exc:
                         db.rollback()
-                    except Exception:
                         failed += 1
-                        db.rollback()
+                        failure_reasons[f"{type(exc).__name__}:{str(exc or '').strip()[:120]}"] += 1
                     processed += 1
                     if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
-                        _save_review_reply_bulk_stage_job_state(
-                            job_id=job_id,
-                            run_date=run_date,
-                            stage=stage,
-                            filtered_total=filtered_total,
-                            pending_targets=max(len(target_ids0) - processed, 0),
-                            processed=processed,
-                            succeeded=succeeded,
-                            failed=failed,
-                            skipped=skipped,
+                        _save_status_stage_state(
                             detail="슈퍼관리자 일괄 단계 작업을 사용자 요청으로 중단했습니다.",
                             status="CANCELLED",
                             cancel_requested=True,
                             finished=True,
                         )
                         return
-                    pending_targets = max(len(target_ids0) - processed, 0)
-                    _save_review_reply_bulk_stage_job_state(
-                        job_id=job_id,
-                        run_date=run_date,
-                        stage=stage,
-                        filtered_total=filtered_total,
-                        pending_targets=pending_targets,
-                        processed=processed,
-                        succeeded=succeeded,
-                        failed=failed,
-                        skipped=skipped,
-                        detail=f"{REVIEW_REPLY_BULK_STAGE_LABELS.get(stage, stage)} 작업을 진행 중입니다.",
-                    )
-                db.commit()
+                    if processed < len(target_ids0):
+                        _save_status_stage_state(detail=f"{stage_label} 작업을 진행 중입니다.")
+            if succeeded == 0:
+                final_status = "FAILED"
+            elif failed or skipped:
+                final_status = "PARTIAL"
+            else:
+                final_status = "SUCCESS"
+            counts = [f"DB 저장 {succeeded}건"]
+            if failed:
+                counts.append(f"실패 {failed}건")
+            if skipped:
+                counts.append(f"건너뜀 {skipped}건")
+            final_detail = (
+                f"{stage_label} 작업이 완료되었습니다." if succeeded else f"{stage_label}: DB에 저장된 건이 없습니다."
+            ) + f" ({', '.join(counts)})"
+            if failure_reasons:
+                final_detail += " 실패 사유: " + ", ".join(f"{key} x{count}" for key, count in failure_reasons.most_common(3))
+            if skip_reasons:
+                final_detail += " 건너뜀 사유: " + ", ".join(f"{key} x{count}" for key, count in skip_reasons.most_common(3))
+            _save_status_stage_state(detail=final_detail, status=final_status, finished=True)
+            return
         elif stage == "generate":
             with SessionLocal() as db:
                 style_corpus_rows = _build_review_reply_style_corpus(db, product_url=(str(product_url or "").strip() or None), limit=1500)
@@ -27491,6 +28671,7 @@ def _run_review_reply_bulk_stage_job(
                             pending_targets=max(len(target_ids0) - processed, 0),
                             processed=processed,
                             succeeded=succeeded,
+                            held=held,
                             failed=failed,
                             skipped=skipped,
                             detail="슈퍼관리자 일괄 단계 작업을 사용자 요청으로 중단했습니다.",
@@ -27508,9 +28689,110 @@ def _run_review_reply_bulk_stage_job(
                         pending_targets=pending_targets,
                         processed=processed,
                         succeeded=succeeded,
+                        held=held,
                         failed=failed,
                         skipped=skipped,
                         detail=f"미작성 초안 생성 작업을 병렬 {workers}개로 진행 중입니다.",
+                    )
+        elif stage in ("ai_review", "ai_recheck"):
+            with SessionLocal() as db:
+                for start in range(0, len(target_ids0), REVIEW_REPLY_AI_REVIEW_BATCH_SIZE):
+                    if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
+                        _save_review_reply_bulk_stage_job_state(
+                            job_id=job_id,
+                            run_date=run_date,
+                            stage=stage,
+                            filtered_total=filtered_total,
+                            pending_targets=max(len(target_ids0) - processed, 0),
+                            processed=processed,
+                            succeeded=succeeded,
+                            failed=failed,
+                            skipped=skipped,
+                            detail="슈퍼관리자 일괄 단계 작업을 사용자 요청으로 중단했습니다.",
+                            status="CANCELLED",
+                            cancel_requested=True,
+                            finished=True,
+                        )
+                        return
+                    batch_ids = target_ids0[start : start + REVIEW_REPLY_AI_REVIEW_BATCH_SIZE]
+                    review_items: list[dict] = []
+                    for draft_id in batch_ids:
+                        try:
+                            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
+                            review_row = (
+                                db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == str(getattr(row, "review_key", "") or "")).one_or_none()
+                                if row is not None
+                                else None
+                            )
+                            if (
+                                row is None
+                                or review_row is None
+                                or str(getattr(row, "status", "") or "").strip() != "generated"
+                                or (stage == "ai_review" and _review_reply_has_current_ai_review(db, row))
+                                or (stage == "ai_recheck" and not _review_reply_needs_ai_recheck(db, row, review_row))
+                            ):
+                                skipped += 1
+                                processed += 1
+                                continue
+                            review_items.append(
+                                {
+                                    "draft_id": str(row.draft_id or ""),
+                                    "row": row,
+                                    "review_row": review_row,
+                                    "draft_text": str(row.draft_text or ""),
+                                }
+                            )
+                        except Exception:
+                            failed += 1
+                            processed += 1
+                            db.rollback()
+                    if review_items:
+                        try:
+                            results = _review_reply_ai_review_many(db, review_items)
+                        except Exception:
+                            failed += len(review_items)
+                            processed += len(review_items)
+                            db.rollback()
+                            review_items = []
+                            results = {}
+                        for item in review_items:
+                            row = item["row"]
+                            review_result = results.get(str(item["draft_id"])) or {
+                                "verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE,
+                                "codes": [],
+                                "reason": "batch_result_missing",
+                                "model": review_reply_v3.AI_REVIEW_MODEL,
+                            }
+                            try:
+                                _record_review_reply_ai_review(
+                                    db,
+                                    row,
+                                    stage=review_reply_v3.AI_REVIEW_STAGE,
+                                    source=review_reply_v3.ai_review_source(review_result, str(review_result.get("model") or "")),
+                                )
+                                if str(review_result.get("verdict") or "") == review_reply_v3.AI_REVIEW_PASS:
+                                    succeeded += 1
+                                else:
+                                    held += 1
+                                processed += 1
+                                db.commit()
+                            except Exception:
+                                failed += 1
+                                processed += 1
+                                db.rollback()
+                    pending_targets = max(len(target_ids0) - processed, 0)
+                    _save_review_reply_bulk_stage_job_state(
+                        job_id=job_id,
+                        run_date=run_date,
+                        stage=stage,
+                        filtered_total=filtered_total,
+                        pending_targets=pending_targets,
+                        processed=processed,
+                        succeeded=succeeded,
+                        held=held,
+                        failed=failed,
+                        skipped=skipped,
+                        detail="AI 검증 작업을 진행 중입니다.",
                     )
         elif stage == "submit":
             with SessionLocal() as db:
@@ -27534,19 +28816,14 @@ def _run_review_reply_bulk_stage_job(
                         return
                     try:
                         ctx = _build_review_reply_submit_context(db, draft_id=draft_id)
-                        gate = _review_reply_auto_post_gate(
-                            draft_row=ctx["draft_row"],
-                            rating=getattr(ctx["review_row"], "rating", None),
-                            review_text=getattr(ctx["review_row"], "review_text", None),
-                            review_written_at=getattr(ctx["review_row"], "review_written_at", None),
-                            reply_exists="review_already_replied" in list(ctx.get("blockers") or []),
-                        )
-                        if not bool(ctx["can_submit"]) or not bool(gate.get("eligible")):
+                        if not bool(ctx["can_submit"]):
                             skipped += 1
                         else:
                             draft_row = ctx["draft_row"]
                             review_row = ctx["review_row"]
-                            submit_response = _submit_review_reply_and_sync(
+                            submit_response = _with_pw_cdp_url_override(
+                                cdp_url_override,
+                                _submit_review_reply_and_sync,
                                 db,
                                 draft_row=draft_row,
                                 review_row=review_row,
@@ -27556,12 +28833,16 @@ def _run_review_reply_bulk_stage_job(
                                 existing_reply_completed += 1
                             elif result_type == "existing_reply_enrichment":
                                 existing_reply_enrichment += 1
+                            elif result_type in REVIEW_REPLY_TERMINAL_BLOCKER_DETAILS:
+                                terminal_completed += 1
                             succeeded += 1
                     except HTTPException:
                         skipped += 1
                         db.rollback()
-                    except Exception:
+                    except Exception as exc:
                         failed += 1
+                        reason_key = f"{type(exc).__name__}:{str(exc or '').strip()[:120]}"
+                        failure_reasons[reason_key] += 1
                         db.rollback()
                     processed += 1
                     if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
@@ -27582,6 +28863,44 @@ def _run_review_reply_bulk_stage_job(
                         )
                         return
                     pending_targets = max(len(target_ids0) - processed, 0)
+                    failure_summary = ""
+                    if failure_reasons:
+                        top_reasons = ", ".join(
+                            f"{key} x{count}" for key, count in failure_reasons.most_common(3)
+                        )
+                        failure_summary = f" 실패 사유: {top_reasons}"
+                    if pending_targets <= 0:
+                        final_status = "SUCCESS" if failed == 0 else ("PARTIAL" if succeeded > 0 else "FAILED")
+                        final_detail = (
+                            f"{REVIEW_REPLY_BULK_STAGE_LABELS.get(stage, stage)} 작업이 완료되었습니다."
+                            + (
+                                f" ({_format_review_reply_existing_sync_summary(existing_reply_completed=existing_reply_completed, existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed)})"
+                                if _format_review_reply_existing_sync_summary(
+                                    existing_reply_completed=existing_reply_completed,
+                                    existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
+                                )
+                                else ""
+                            )
+                            + failure_summary
+                        )
+                        _save_review_reply_bulk_stage_job_state(
+                            job_id=job_id,
+                            run_date=run_date,
+                            stage=stage,
+                            filtered_total=filtered_total,
+                            pending_targets=0,
+                            processed=processed,
+                            succeeded=succeeded,
+                            held=held,
+                            failed=failed,
+                            skipped=skipped,
+                            existing_reply_completed=existing_reply_completed,
+                            existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
+                            detail=final_detail,
+                            status=final_status,
+                            finished=True,
+                        )
+                        return
                     _save_review_reply_bulk_stage_job_state(
                         job_id=job_id,
                         run_date=run_date,
@@ -27593,20 +28912,20 @@ def _run_review_reply_bulk_stage_job(
                         failed=failed,
                         skipped=skipped,
                         existing_reply_completed=existing_reply_completed,
-                        existing_reply_enrichment=existing_reply_enrichment,
+                        existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                         detail=(
                             "승인 답글 자동 게시 작업을 진행 중입니다."
                             + (
-                                f" ({_format_review_reply_existing_sync_summary(existing_reply_completed=existing_reply_completed, existing_reply_enrichment=existing_reply_enrichment)})"
+                                f" ({_format_review_reply_existing_sync_summary(existing_reply_completed=existing_reply_completed, existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed)})"
                                 if _format_review_reply_existing_sync_summary(
                                     existing_reply_completed=existing_reply_completed,
-                                    existing_reply_enrichment=existing_reply_enrichment,
+                                    existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                                 )
                                 else ""
                             )
                         ),
                     )
-        elif stage == "backfill":
+        elif stage in ("backfill", "seller_recheck"):
             with SessionLocal() as db:
                 target_rows = (
                     db.query(NaverReviewRaw)
@@ -27672,9 +28991,11 @@ def _run_review_reply_bulk_stage_job(
                         succeeded=succeeded,
                         failed=failed,
                         skipped=skipped,
-                        detail="답글 본문 보강 작업을 진행 중입니다.",
+                        detail=f"{REVIEW_REPLY_BULK_STAGE_LABELS.get(stage, stage)} 작업을 진행 중입니다.",
                     )
-        final_status = "SUCCESS" if failed == 0 else ("PARTIAL" if succeeded > 0 else "FAILED")
+        # A seller recheck that confirmed absence (skipped) is a completed check, not a failure.
+        confirmed = succeeded + skipped if stage == "seller_recheck" else succeeded
+        final_status = "SUCCESS" if failed == 0 else ("PARTIAL" if confirmed > 0 else "FAILED")
         _save_review_reply_bulk_stage_job_state(
             job_id=job_id,
             run_date=run_date,
@@ -27683,18 +29004,30 @@ def _run_review_reply_bulk_stage_job(
             pending_targets=max(len(target_ids0) - processed, 0),
             processed=processed,
             succeeded=succeeded,
+            held=held,
             failed=failed,
             skipped=skipped,
             existing_reply_completed=existing_reply_completed,
-            existing_reply_enrichment=existing_reply_enrichment,
+            existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
             detail=(
                 f"{REVIEW_REPLY_BULK_STAGE_LABELS.get(stage, stage)} 작업이 완료되었습니다."
                 + (
-                    f" ({_format_review_reply_existing_sync_summary(existing_reply_completed=existing_reply_completed, existing_reply_enrichment=existing_reply_enrichment)})"
+                    f" ({_format_review_reply_existing_sync_summary(existing_reply_completed=existing_reply_completed, existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed)})"
                     if _format_review_reply_existing_sync_summary(
                         existing_reply_completed=existing_reply_completed,
-                        existing_reply_enrichment=existing_reply_enrichment,
+                        existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
                     )
+                    else ""
+                )
+                + (
+                    f" 검증 기준: {_review_reply_ai_knowledge_version()}, 자동 승인·게시 없음"
+                    if stage in ("ai_review", "ai_recheck")
+                    else ""
+                )
+                + (
+                    f" (기존 답글 확인 {succeeded}건, 답글 없음 확인 {skipped}건, 확인 실패 {failed}건"
+                    " — 확인 실패 건은 재확인 대상에 남고 게시는 실행하지 않았습니다)"
+                    if stage == "seller_recheck"
                     else ""
                 )
             ),
@@ -27710,10 +29043,11 @@ def _run_review_reply_bulk_stage_job(
             pending_targets=max(len(target_ids0) - processed, 0),
             processed=processed,
             succeeded=succeeded,
+            held=held,
             failed=failed + 1,
             skipped=skipped,
             existing_reply_completed=existing_reply_completed,
-            existing_reply_enrichment=existing_reply_enrichment,
+            existing_reply_enrichment=existing_reply_enrichment, terminal_completed=terminal_completed,
             detail=str(exc or "review_reply_bulk_stage_failed"),
             status="FAILED",
             finished=True,
@@ -27746,10 +29080,13 @@ def preview_review_reply_bulk_stage(
         filtered_total=int(snapshot.get("filtered_total") or 0),
         filter_summary=str(snapshot.get("filter_summary") or "").strip() or None,
         generate_count=len(list(snapshot.get("generate_review_keys") or [])),
+        ai_review_count=len(list(snapshot.get("ai_review_draft_ids") or [])),
+        ai_recheck_count=len(list(snapshot.get("ai_recheck_draft_ids") or [])),
         approve_count=len(list(snapshot.get("approve_draft_ids") or [])),
         reject_count=len(list(snapshot.get("reject_draft_ids") or [])),
         submit_count=len(list(snapshot.get("submit_draft_ids") or [])),
         backfill_count=len(list(snapshot.get("backfill_review_keys") or [])),
+        seller_recheck_count=len(list(snapshot.get("seller_recheck_review_keys") or [])),
     )
 
 
@@ -27782,10 +29119,13 @@ def start_review_reply_bulk_stage(
     stage = str(req.stage or "").strip()
     stage_targets_map = {
         "generate": list(snapshot.get("generate_review_keys") or []),
+        "ai_review": list(snapshot.get("ai_review_draft_ids") or []),
+        "ai_recheck": list(snapshot.get("ai_recheck_draft_ids") or []),
         "approve": list(snapshot.get("approve_draft_ids") or []),
         "reject": list(snapshot.get("reject_draft_ids") or []),
         "submit": list(snapshot.get("submit_draft_ids") or []),
         "backfill": list(snapshot.get("backfill_review_keys") or []),
+        "seller_recheck": list(snapshot.get("seller_recheck_review_keys") or []),
     }
     target_ids = [str(one or "").strip() for one in stage_targets_map.get(stage, []) if str(one or "").strip()]
     filtered_total = int(snapshot.get("filtered_total") or 0)
@@ -27801,6 +29141,35 @@ def start_review_reply_bulk_stage(
             pending_targets=0,
             detail=f"{stage_label} 대상이 없습니다.",
         )
+    cdp_url_override = (
+        _host_cdp_override_url_from_request(request, explicit_ip=request.headers.get("x-erp2-client-ip"))
+        if stage in ("backfill", "seller_recheck", "submit")
+        else None
+    )
+    if stage in ("backfill", "seller_recheck", "submit"):
+        cdp_preflight = _review_reply_bulk_stage_cdp_preflight(cdp_url_override)
+        if not bool(cdp_preflight.get("ok")):
+            selected_url = str(cdp_preflight.get("url") or "").strip() or "unknown"
+            reason = str(cdp_preflight.get("reason") or "host_cdp_preflight_failed").strip()
+            elapsed_ms = int(cdp_preflight.get("elapsed_ms") or 0)
+            detail = (
+                f"{stage_label} 작업을 시작하지 않았습니다. "
+                f"게시용 Chrome CDP 연결 검증 실패: {reason}; url={selected_url}; elapsed_ms={elapsed_ms}"
+            )
+            return ReviewReplyBulkStageJobResponse(
+                ok=True,
+                scheduled=False,
+                stage=stage,  # type: ignore[arg-type]
+                stage_label=stage_label,
+                status="FAILED",
+                filtered_total=filtered_total,
+                pending_targets=len(target_ids),
+                processed=0,
+                succeeded=0,
+                failed=0,
+                skipped=0,
+                detail=detail,
+            )
     run_date = _today_kst()
     job_id = hashlib.sha256(f"reply-bulk-stage|{stage}|{time.time()}|{random.random()}".encode("utf-8")).hexdigest()[:16]
     _save_review_reply_bulk_stage_job_state(
@@ -27827,11 +29196,7 @@ def start_review_reply_bulk_stage(
         style_level=req.style_level,
         style_controls=dict(req.style_controls or {}),
         max_pages=int(req.max_pages or 30),
-        cdp_url_override=(
-            _host_cdp_override_url_from_request(request, explicit_ip=request.headers.get("x-erp2-client-ip"))
-            if stage == "backfill"
-            else None
-        ),
+        cdp_url_override=cdp_url_override,
     )
     row = _get_review_reply_bulk_stage_job_row(db, job_id=job_id)
     return _serialize_review_reply_bulk_stage_job_response(
@@ -53497,6 +54862,344 @@ def upload_creatives_report(
     }
 
 
+@app.post("/store-visit/path/upload", response_model=dict)
+def upload_store_visit_path_report(
+    file: UploadFile = File(...),
+    source: str = Query("visit_upload", description="저장 소스: visit_upload | smartstore_cdp"),
+    query_basis: str = Query("count", description="조회기준: count(건수) | customer(고객수)"),
+    analysis_basis: str = Query("path", description="분석기준: path(경로)"),
+    expected_date_from: Optional[date] = Query(None, description="요청 조회 시작일(CDP 수집 시 파일 기간 확인)"),
+    expected_date_to: Optional[date] = Query(None, description="요청 조회 종료일(CDP 수집 시 파일 기간 확인)"),
+):
+    """
+    스마트스토어 방문 리포트 엑셀을 날짜별 경로 행으로 저장한다.
+
+    CDP 수집과 수동 업로드가 같은 엔드포인트를 쓴다.
+    같은 날짜/조회기준/분석기준은 파일 내용으로 갈아 끼운다.
+    """
+    try:
+        raw = file.file.read()  # type: ignore[union-attr]
+    except Exception:
+        raw = b""
+    try:
+        basis = normalize_visit_query_basis(query_basis)
+        analysis = normalize_visit_analysis_basis(analysis_basis)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    source_value = normalize_visit_source(source)
+    filename = str(getattr(file, "filename", "") or "")
+    file_sha256 = hashlib.sha256(raw or b"").hexdigest()
+    try:
+        parsed = parse_store_visit_xlsx(raw or b"", query_basis=basis)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"방문 리포트 엑셀을 읽지 못했습니다: {type(exc).__name__}") from exc
+    if parsed["errors"]:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "store_visit_integrity_failed",
+                "messages": parsed["errors"][:50],
+                "counts": parsed["counts"],
+                "filename": filename,
+                "file_sha256": file_sha256,
+            },
+        )
+    range_check: dict = {"errors": [], "missing_dates": []}
+    if expected_date_from or expected_date_to:
+        if not (expected_date_from and expected_date_to) or expected_date_from > expected_date_to:
+            raise HTTPException(status_code=400, detail="expected_date_from/expected_date_to는 함께, 시작일<=종료일로 보내야 합니다.")
+        range_check = check_visit_expected_range(parsed, expected_date_from, expected_date_to)
+        if range_check["errors"]:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "store_visit_range_mismatch",
+                    "messages": range_check["errors"],
+                    "period_total": parsed["period_total"],
+                    "filename": filename,
+                    "file_sha256": file_sha256,
+                },
+            )
+    inserted_by_date = replace_store_visit_path_daily_rows(
+        parsed["rows"],
+        source=source_value,
+        query_basis=basis,
+        analysis_basis=analysis,
+        source_file=filename or None,
+        source_file_sha256=file_sha256,
+    )
+    dates = sorted(inserted_by_date.keys())
+    return {
+        "ok": True,
+        "filename": filename,
+        "file_sha256": file_sha256,
+        "dates": dates,
+        "processed_dates": dates,
+        "inserted_total": int(sum(inserted_by_date.values())),
+        "inserted_by_date": inserted_by_date,
+        "counts": parsed["counts"],
+        "totals": parsed["totals"],
+        "period_total": parsed["period_total"],
+        "query_basis": basis,
+        "analysis_basis": analysis,
+        "source": source_value,
+    }
+
+
+@app.get("/store-visit/path/daily", response_model=dict)
+def list_store_visit_path_daily(
+    date_from: date,
+    date_to: Optional[date] = None,
+    path_level1: Optional[str] = None,
+    row_type: str = Query("PATH_DETAIL", description="PATH_DETAIL(경로별, 기본) | DAILY_TOTAL(일별 전체). 두 유형을 같이 합산하면 2배가 된다."),
+    query_basis: str = Query("count"),
+    analysis_basis: str = Query("path"),
+    limit: int = Query(5000, ge=1, le=20000),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+):
+    if date_to is None:
+        date_to = date_from
+    try:
+        basis = normalize_visit_query_basis(query_basis)
+        analysis = normalize_visit_analysis_basis(analysis_basis)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    row_type_value = str(row_type or "").strip().upper()
+    if row_type_value not in {"PATH_DETAIL", "DAILY_TOTAL"}:
+        raise HTTPException(status_code=400, detail="row_type은 PATH_DETAIL 또는 DAILY_TOTAL이어야 합니다.")
+    from db import NaverSmartstoreVisitPathDaily
+
+    q = (
+        db.query(NaverSmartstoreVisitPathDaily)
+        .filter(NaverSmartstoreVisitPathDaily.date >= date_from)
+        .filter(NaverSmartstoreVisitPathDaily.date <= date_to)
+        .filter(NaverSmartstoreVisitPathDaily.row_type == row_type_value)
+        .filter(NaverSmartstoreVisitPathDaily.query_basis == basis)
+        .filter(NaverSmartstoreVisitPathDaily.analysis_basis == analysis)
+    )
+    if str(path_level1 or "").strip():
+        q = q.filter(NaverSmartstoreVisitPathDaily.path_level1 == str(path_level1).strip())
+    total = q.count()
+    items = (
+        q.order_by(
+            NaverSmartstoreVisitPathDaily.date.asc(),
+            NaverSmartstoreVisitPathDaily.path_level1.asc(),
+            NaverSmartstoreVisitPathDaily.path_level2.asc(),
+            NaverSmartstoreVisitPathDaily.path_level3.asc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+    def _num(value: object) -> float | None:
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except Exception:
+            return None
+
+    return {
+        "ok": True,
+        "date_from": date_from.isoformat(),
+        "date_to": date_to.isoformat(),
+        "row_type": row_type_value,
+        "query_basis": basis,
+        "analysis_basis": analysis,
+        "total": total,
+        "rows": [
+            {
+                "date": row.date.isoformat(),
+                "row_type": row.row_type,
+                "path_level1": row.path_level1,
+                "path_level2": row.path_level2,
+                "path_level3": row.path_level3,
+                "visit_count": _num(row.visit_count),
+                "payment_count": _num(row.payment_count),
+                "conversion_rate": _num(row.conversion_rate),
+                "sales_amount": _num(row.sales_amount),
+                "payment_unit_price": _num(row.payment_unit_price),
+                "source": row.source,
+                "source_file": row.source_file,
+                "source_file_sha256": row.source_file_sha256,
+            }
+            for row in items
+        ],
+    }
+
+
+STORE_VISIT_SCHEDULE_LOOKBACK_DAYS = 7
+STORE_VISIT_RETRY_LOOKBACK_DAYS = 60
+STORE_VISIT_MAX_URLS_PER_JOB = 24
+STORE_VISIT_ANALYSIS_MAX_DAYS = 366
+
+
+def _store_visit_present_dates(db: Session, date_from: date, date_to: date, *, query_basis: str = "count", analysis_basis: str = "path") -> set[date]:
+    """DAILY_TOTAL 행이 있는 날짜 = 수집된 날짜. 방문 0건인 날도 행이 있어 미수집과 구분된다."""
+    from db import NaverSmartstoreVisitPathDaily
+
+    rows = (
+        db.query(NaverSmartstoreVisitPathDaily.date)
+        .filter(NaverSmartstoreVisitPathDaily.date >= date_from)
+        .filter(NaverSmartstoreVisitPathDaily.date <= date_to)
+        .filter(NaverSmartstoreVisitPathDaily.row_type == "DAILY_TOTAL")
+        .filter(NaverSmartstoreVisitPathDaily.query_basis == query_basis)
+        .filter(NaverSmartstoreVisitPathDaily.analysis_basis == analysis_basis)
+        .distinct()
+        .all()
+    )
+    return {r[0] for r in rows}
+
+
+def _store_visit_next_schedule(cfg) -> str | None:
+    if not (bool(getattr(cfg, "enabled", False)) and bool(getattr(cfg, "schedule_enabled", False))):
+        return None
+    raw = str(getattr(cfg, "schedule_time", "") or "").strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})$", raw)
+    if not m:
+        return None
+    now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
+    nxt = now_kst.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    if nxt <= now_kst:
+        nxt += timedelta(days=1)
+    return nxt.isoformat()
+
+
+@app.get("/store-visit/path/analysis", response_model=dict)
+def store_visit_path_analysis(
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    compare_from: Optional[date] = None,
+    compare_to: Optional[date] = None,
+    query_basis: str = Query("count"),
+    analysis_basis: str = Query("path"),
+    db: Session = Depends(get_db),
+):
+    """
+    방문 분석 화면용 조회. 판매자센터 수집은 실행하지 않는다.
+
+    - 기간 미지정: 최근 수집일(없으면 어제)로 끝나는 30일.
+    - 비교기간 미지정: 직전 동일기간(S-N ~ S-1).
+    - rows는 PATH_DETAIL만, daily_totals는 DAILY_TOTAL만 담는다. 두 유형을 합산하지 않는다.
+    """
+    try:
+        basis = normalize_visit_query_basis(query_basis)
+        analysis = normalize_visit_analysis_basis(analysis_basis)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from db import NaverSmartstoreVisitPathDaily as T
+
+    base = db.query(T).filter(T.query_basis == basis).filter(T.analysis_basis == analysis)
+    bounds = (
+        db.query(func.min(T.date), func.max(T.date), func.count(func.distinct(T.date)), func.max(T.created_at))
+        .filter(T.query_basis == basis)
+        .filter(T.analysis_basis == analysis)
+        .filter(T.row_type == "DAILY_TOTAL")
+        .one()
+    )
+    min_date, max_date, day_count, last_saved_at = bounds
+    if date_from is None and date_to is None:
+        date_to = max_date or (_today_kst() - timedelta(days=1))
+        date_from = date_to - timedelta(days=29)
+    elif date_from is None or date_to is None:
+        date_from = date_from or date_to
+        date_to = date_to or date_from
+    if date_to < date_from:
+        raise HTTPException(status_code=400, detail="date_to must be >= date_from")
+    if (date_to - date_from).days + 1 > STORE_VISIT_ANALYSIS_MAX_DAYS:
+        raise HTTPException(status_code=400, detail=f"조회 기간은 최대 {STORE_VISIT_ANALYSIS_MAX_DAYS}일입니다.")
+    if compare_from is None or compare_to is None:
+        compare_from, compare_to = previous_visit_period(date_from, date_to)
+    if compare_to < compare_from:
+        raise HTTPException(status_code=400, detail="compare_to must be >= compare_from")
+    if (compare_to - compare_from).days + 1 > STORE_VISIT_ANALYSIS_MAX_DAYS:
+        raise HTTPException(status_code=400, detail=f"비교 기간은 최대 {STORE_VISIT_ANALYSIS_MAX_DAYS}일입니다.")
+
+    def _f(value: object) -> float:
+        try:
+            return float(value or 0)
+        except Exception:
+            return 0.0
+
+    def _period(d0: date, d1: date) -> dict:
+        items = base.filter(T.date >= d0).filter(T.date <= d1).order_by(T.date.asc(), T.path_level1.asc(), T.path_level2.asc(), T.path_level3.asc()).all()
+        totals = [r for r in items if r.row_type == "DAILY_TOTAL"]
+        details = [r for r in items if r.row_type == "PATH_DETAIL"]
+        present = {r.date for r in totals}
+        missing = missing_visit_dates(present, d0, d1)
+        days = (d1 - d0).days + 1
+        return {
+            "date_from": d0.isoformat(),
+            "date_to": d1.isoformat(),
+            "days": days,
+            "collected_days": len(present),
+            "missing_dates": [d.isoformat() for d in missing],
+            "status": "empty" if not present else "partial" if missing else "ok",
+            "daily_totals": [
+                {
+                    "date": r.date.isoformat(),
+                    "visit_count": _f(r.visit_count),
+                    "payment_count": _f(r.payment_count),
+                    "sales_amount": _f(r.sales_amount),
+                }
+                for r in totals
+            ],
+            "rows": [
+                {
+                    "date": r.date.isoformat(),
+                    "path_level1": r.path_level1,
+                    "path_level2": r.path_level2,
+                    "path_level3": r.path_level3,
+                    "visit_count": _f(r.visit_count),
+                    "payment_count": _f(r.payment_count),
+                    "sales_amount": _f(r.sales_amount),
+                }
+                for r in details
+            ],
+        }
+
+    current = _period(date_from, date_to)
+    compare = _period(compare_from, compare_to)
+
+    cfg = _collection_task_config(db, "store_visit_path")
+    latest = (
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.task_id == "store_visit_path")
+        .order_by(CollectionJobRun.started_at.desc())
+        .first()
+    )
+    latest_success = (
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.task_id == "store_visit_path")
+        .filter(CollectionJobRun.status == "SUCCESS")
+        .order_by(CollectionJobRun.finished_at.desc().nullslast(), CollectionJobRun.started_at.desc())
+        .first()
+    )
+    return {
+        "ok": True,
+        "query_basis": basis,
+        "analysis_basis": analysis,
+        "data_bounds": {
+            "min_date": min_date.isoformat() if min_date else None,
+            "max_date": max_date.isoformat() if max_date else None,
+            "collected_days": int(day_count or 0),
+            "last_saved_at": last_saved_at.isoformat() if last_saved_at else None,
+        },
+        "current": current,
+        "compare": compare,
+        "collection": {
+            "enabled": bool(cfg.enabled),
+            "schedule_enabled": bool(cfg.schedule_enabled),
+            "schedule_time": cfg.schedule_time,
+            "next_run_at": _store_visit_next_schedule(cfg),
+            "latest_job": _collection_serialize_job(latest) if latest else None,
+            "latest_success_job": _collection_serialize_job(latest_success) if latest_success else None,
+        },
+    }
+
+
 @app.post("/purchase/keywords/upload", response_model=dict)
 def upload_purchase_keywords_report(
     file: UploadFile = File(...),
@@ -56239,17 +57942,28 @@ def list_purchase_keywords_daily(
         try:
             src = "purchase_commerce_api"
             for candidate in ("smartstore_cdp", "purchase_upload", "purchase_commerce_api"):
-                exists = (
-                    db.query(func.count())
-                    .select_from(NaverSmartstorePurchaseKeywordDaily)
-                    .filter(
-                        NaverSmartstorePurchaseKeywordDaily.date >= date_from,
-                        NaverSmartstorePurchaseKeywordDaily.date <= date_to,
-                        NaverSmartstorePurchaseKeywordDaily.source == candidate,
-                    )
-                    .scalar()
-                    or 0
+                exists_q = db.query(func.count()).select_from(NaverSmartstorePurchaseKeywordDaily).filter(
+                    NaverSmartstorePurchaseKeywordDaily.date >= date_from,
+                    NaverSmartstorePurchaseKeywordDaily.date <= date_to,
+                    NaverSmartstorePurchaseKeywordDaily.source == candidate,
                 )
+                if category1:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.category1 == category1)
+                if category2:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.category2 == category2)
+                if category3:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.category3 == category3)
+                if category4:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.category4 == category4)
+                if product_id:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.product_id == int(product_id))
+                if channel_group:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.channel_group == channel_group)
+                if channel_name:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.channel_name == channel_name)
+                if keyword:
+                    exists_q = exists_q.filter(NaverSmartstorePurchaseKeywordDaily.keyword.contains(keyword))
+                exists = exists_q.scalar() or 0
                 if int(exists) > 0:
                     src = candidate
                     break
@@ -58648,6 +60362,7 @@ def _parse_recent_purchase_badges(text_: str) -> dict:
     t = str(text_ or "").strip()
     if not t:
         return {
+            "today_purchase_count": None,
             "purchase_count": None,
             "purchase_window": None,
             "purchase_label": None,
@@ -58767,10 +60482,21 @@ def _parse_recent_purchase_badges(text_: str) -> dict:
         win = f"{max(0, n)}d" if n > 0 else "7d"
         purchase_candidates.append({"count": cnt, "window": win, "label": raw})
 
+    # "오늘 11명 구매"는 하루치라 기간 우선순위(짧은 기간 우선)에 섞지 않고 별도로 둔다.
+    today_purchase_count: Optional[int] = None
+    for m in re.finditer(r"오늘\s*(?P<count>[0-9][0-9,]*)\s*(?:명|건)\s*구매", t2):
+        matched_texts.append(m.group(0).strip())
+        try:
+            today_purchase_count = int(str(m.group("count")).replace(",", ""))
+        except Exception:
+            continue
+        break
+
     purchase_count, purchase_window, purchase_label = pick_best(purchase_candidates)
     repurchase_count, repurchase_window, repurchase_label = pick_best(repurchase_candidates)
 
     return {
+        "today_purchase_count": today_purchase_count,
         "purchase_count": purchase_count,
         "purchase_window": purchase_window,
         "purchase_label": purchase_label,
@@ -58782,6 +60508,42 @@ def _parse_recent_purchase_badges(text_: str) -> dict:
         "purchase_candidates": purchase_candidates,
         "repurchase_candidates": repurchase_candidates,
     }
+
+
+def _page_metrics_fill_recent_badges(metrics: dict) -> dict:
+    """
+    Host Agent(CDP)가 넘긴 배지 원문(recent_badge_texts)을 서버 파서로 해석해 최근 구매/재구매 필드를 채운다.
+    원문이 없으면(구버전 Agent) 받은 값을 그대로 둔다.
+    """
+    raw = metrics.get("recent_badge_texts")
+    texts = [str(x).strip() for x in raw if str(x or "").strip()] if isinstance(raw, list) else []
+    if not texts:
+        return metrics
+    out = dict(metrics)
+    parsed = _parse_recent_purchase_badges("\n".join(texts))
+    out["recent_purchase_count"] = parsed.get("purchase_count")
+    out["recent_purchase_window"] = parsed.get("purchase_window")
+    out["recent_repurchase_count"] = parsed.get("repurchase_count")
+    out["recent_repurchase_window"] = parsed.get("repurchase_window")
+    out["recent_purchase_7d_count"] = next(
+        (int(c["count"]) for c in (parsed.get("purchase_candidates") or []) if str(c.get("window") or "").lower() == "7d"),
+        None,
+    )
+    out["recent_repurchase_3m_count"] = next(
+        (int(c["count"]) for c in (parsed.get("repurchase_candidates") or []) if str(c.get("window") or "").lower() == "3m"),
+        None,
+    )
+    if parsed.get("purchase_count") is not None:
+        out["recent_purchase_status"] = "collected"
+    elif parsed.get("repurchase_count") is not None:
+        out["recent_purchase_status"] = "repurchase_only"
+    elif parsed.get("today_purchase_count") is not None:
+        out["recent_purchase_status"] = "today_only"
+    else:
+        out["recent_purchase_status"] = "not_visible"
+    matched = list(dict.fromkeys(parsed.get("matched_texts") or []))
+    out["recent_badge_text"] = (" / ".join(matched) or " / ".join(texts))[:500] or None
+    return out
 
 
 def _find_product_jsonld(obj: object) -> Optional[dict]:
@@ -62694,7 +64456,7 @@ def _upsert_gfa_creative_detail_from_metrics(db: Session, *, url: str, metrics: 
 @app.post("/search-rank/page-metrics/local-collector/jobs", response_model=dict)
 def create_page_metrics_collector_job(payload: PageMetricsCollectorJobCreate):
     mode = (payload.mode or "page_metrics").strip() or "page_metrics"
-    max_urls = 120 if mode == "purchase_keywords_cdp" else 200 if mode == "gfa_creative_detail_cdp" else 80 if mode == "gfa_performance_report_cdp" else 20 if mode in {"review_reply_backfill_cdp", "ads_searchword_report_cdp", "ads_creative_report_cdp"} else 1 if mode in {"reviews_excel_cdp", "gfa_campaign_inventory_cdp", "gfa_adgroup_inventory_cdp", "ad_rank_diagnosis_cdp"} else 50
+    max_urls = 120 if mode == "purchase_keywords_cdp" else 24 if mode == "store_visit_path_cdp" else 200 if mode == "gfa_creative_detail_cdp" else 80 if mode == "gfa_performance_report_cdp" else 20 if mode in {"review_reply_backfill_cdp", "ads_searchword_report_cdp", "ads_creative_report_cdp"} else 1 if mode in {"reviews_excel_cdp", "gfa_campaign_inventory_cdp", "gfa_adgroup_inventory_cdp", "ad_rank_diagnosis_cdp"} else 50
     urls = list(dict.fromkeys([(u or "").strip() for u in (payload.urls or []) if (u or "").strip()]))[:max_urls]
     if not urls:
         raise HTTPException(status_code=400, detail="urls_required")
@@ -62726,6 +64488,8 @@ def _page_metrics_task_id_for_mode(mode: str) -> str:
     return (
         "purchase_keywords"
         if mode0 == "purchase_keywords_cdp"
+        else "store_visit_path"
+        if mode0 == "store_visit_path_cdp"
         else "ads_searchword_daily"
         if mode0 == "ads_searchword_report_cdp"
         else "ads_creative_report_daily"
@@ -63064,6 +64828,148 @@ def _collector_public_from_orchestration(row: CollectionJobRun | None, job_id: s
     return public
 
 
+# Collector modes that a Host Agent release must explicitly support before it may be handed the job.
+# The release headers are self-reported compatibility data, not authentication: the existing collector token /
+# Firebase check still runs first, and this server-owned table is the only source of what a release supports.
+# Releases are matched exactly (no numeric ordering of manage numbers).
+UNSUPPORTED_AGENT_CAPABILITY = "UNSUPPORTED_AGENT_CAPABILITY"
+COLLECTOR_MODE_REQUIRED_CAPABILITY: dict[str, str] = {
+    "store_visit_path_cdp": "store_visit_path_cdp",
+}
+COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
+    ("2026.10.24-visit-release-guard", "20261024-1930"): frozenset({"store_visit_path_cdp"}),
+}
+COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
+COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}
+COLLECTOR_AGENT_RELEASES_LOCK = threading.Lock()
+_COLLECTOR_RELEASE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _collector_agent_release(request: Request | None) -> tuple[str, str] | None:
+    if request is None:
+        return None
+    try:
+        version = str(request.headers.get("x-analytics-agent-version") or "").strip()
+        manage_no = str(request.headers.get("x-analytics-agent-manage-no") or "").strip()
+    except Exception:
+        return None
+    if not _COLLECTOR_RELEASE_TOKEN_RE.match(version) or not _COLLECTOR_RELEASE_TOKEN_RE.match(manage_no):
+        return None
+    return (version, manage_no)
+
+
+def _collector_mode_required_capability(mode: object) -> str | None:
+    return COLLECTOR_MODE_REQUIRED_CAPABILITY.get(str(mode or "").strip().lower())
+
+
+def _collector_release_supports(release: tuple[str, str] | None, capability: str) -> bool:
+    if release is None:
+        return False
+    return capability in COLLECTOR_AGENT_RELEASE_CAPABILITIES.get(release, frozenset())
+
+
+def _collector_note_agent_release(device_id: str, request: Request | None) -> tuple[str, str] | None:
+    release = _collector_agent_release(request)
+    device = str(device_id or "").strip()
+    if device:
+        with COLLECTOR_AGENT_RELEASES_LOCK:
+            COLLECTOR_AGENT_RELEASES_SEEN[device] = {"release": release, "seen_at": time.time()}
+    return release
+
+
+def _collector_device_capability_state(device_id: str | None, capability: str) -> dict:
+    """Pre-dispatch view from the release each worker last presented; the claim in jobs/next re-checks per request."""
+    now = time.time()
+    with COLLECTOR_AGENT_RELEASES_LOCK:
+        seen = [(device, dict(info)) for device, info in COLLECTOR_AGENT_RELEASES_SEEN.items()]
+    recent = [(device, info) for device, info in seen if now - float(info.get("seen_at") or 0) <= COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS]
+    target = str(device_id or "").strip()
+    if target:
+        recent = [(device, info) for device, info in recent if _collector_device_matches(target, device)]
+    if not recent:
+        return {"supported": False, "capability": capability, "device_id": target or None, "reason": "agent_release_unknown", "release": None}
+    if target:
+        device, info = max(recent, key=lambda item: float(item[1].get("seen_at") or 0))
+        candidates = [(device, info)]
+    else:
+        candidates = recent
+    for device, info in candidates:
+        release = info.get("release")
+        if _collector_release_supports(release, capability):
+            return {"supported": True, "capability": capability, "device_id": device, "reason": None, "release": list(release)}
+    device, info = candidates[0]
+    release = info.get("release")
+    return {
+        "supported": False,
+        "capability": capability,
+        "device_id": device,
+        "reason": "agent_release_missing" if release is None else "agent_release_not_approved",
+        "release": list(release) if release else None,
+    }
+
+
+def _block_collector_job_for_capability(db: Session, job: dict, *, now_kst: datetime, device_id: str, release: tuple[str, str] | None) -> None:
+    job_id = str(job.get("job_id") or "").strip()
+    if not job_id:
+        return
+    with PAGE_METRICS_COLLECTOR_JOB_LOCK:
+        job["status"] = "SKIPPED"
+        job["error"] = UNSUPPORTED_AGENT_CAPABILITY
+        job["updated_at"] = now_kst.isoformat()
+        public = _collector_job_public(job)
+    capability = {
+        "required": _collector_mode_required_capability(job.get("mode")),
+        "device_id": device_id,
+        "release": list(release) if release else None,
+        "stage": "dispatch",
+    }
+    orchestration_job = _find_orchestration_job_for_collector(db, job_id, active_only=True)
+    if orchestration_job:
+        detail = _collection_json_loads(orchestration_job.detail_json) or {}
+        if not isinstance(detail, dict):
+            detail = {}
+        detail["collector_job"] = public
+        detail["reason"] = UNSUPPORTED_AGENT_CAPABILITY
+        detail["agent_capability"] = capability
+        detail["message"] = "현재 Host Agent에서는 이 수집 작업을 지원하지 않아 작업을 전달하지 않았습니다."
+        orchestration_job = _collection_finish_job(
+            db,
+            orchestration_job,
+            status="SKIPPED",
+            rows_written=0,
+            detail=detail,
+            error=UNSUPPORTED_AGENT_CAPABILITY,
+        )
+        _collection_event(
+            db,
+            job=orchestration_job,
+            level="WARN",
+            status="SKIPPED",
+            message="collector job not dispatched: unsupported agent capability",
+            detail=detail,
+        )
+    PAGE_METRICS_COLLECTOR_EVENTS.append(
+        {
+            "job_id": job_id,
+            "device_id": device_id,
+            "url": None,
+            "status": "SKIPPED",
+            "note": UNSUPPORTED_AGENT_CAPABILITY,
+            "time": now_kst.isoformat(),
+        }
+    )
+    if len(PAGE_METRICS_COLLECTOR_EVENTS) > 200:
+        del PAGE_METRICS_COLLECTOR_EVENTS[:-200]
+
+
+def _require_collector_capability_for_job(job: dict | None, request: Request | None) -> None:
+    if not job:
+        return
+    required = _collector_mode_required_capability(job.get("mode"))
+    if required and not _collector_release_supports(_collector_agent_release(request), required):
+        raise HTTPException(status_code=409, detail=UNSUPPORTED_AGENT_CAPABILITY)
+
+
 def _collector_device_matches(created_by_device_id: str, requested_device_id: str) -> bool:
     created = str(created_by_device_id or "").strip()
     requested = str(requested_device_id or "").strip()
@@ -63086,11 +64992,13 @@ def _collector_device_matches(created_by_device_id: str, requested_device_id: st
 
 
 @app.get("/search-rank/page-metrics/local-collector/jobs/next", response_model=dict)
-def get_next_page_metrics_collector_job(device_id: str = Query("unknown"), db: Session = Depends(get_db)):
+def get_next_page_metrics_collector_job(request: Request, device_id: str = Query("unknown"), db: Session = Depends(get_db)):
     now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
     now = now_kst.isoformat()
     _rehydrate_queued_page_metrics_collector_jobs(db)
     requested_device_id = str(device_id or "unknown").strip() or "unknown"
+    agent_release = _collector_note_agent_release(requested_device_id, request)
+    capability_blocked: list[dict] = []
     with PAGE_METRICS_COLLECTOR_JOB_LOCK:
         for job in PAGE_METRICS_COLLECTOR_JOBS.values():
             created_by_device_id = str(job.get("created_by_device_id") or "").strip()
@@ -63112,13 +65020,24 @@ def get_next_page_metrics_collector_job(device_id: str = Query("unknown"), db: S
             created_by_device_id = str(job.get("created_by_device_id") or "").strip()
             if created_by_device_id and not _collector_device_matches(created_by_device_id, requested_device_id):
                 continue
+            required_capability = _collector_mode_required_capability(job.get("mode"))
+            if required_capability and not _collector_release_supports(agent_release, required_capability):
+                # Never hand the job to a release that would run it as a different collector.
+                # A job aimed at this device is closed now; an untargeted one stays queued for a capable worker.
+                if created_by_device_id:
+                    capability_blocked.append(job)
+                continue
             job["status"] = "CLAIMED"
             job["claimed_by"] = requested_device_id
             job["updated_at"] = now
             public = _collector_job_public(job)
             break
         else:
-            return {"job_id": None, "status": "EMPTY", "urls": []}
+            public = None
+    for blocked_job in capability_blocked:
+        _block_collector_job_for_capability(db, blocked_job, now_kst=now_kst, device_id=requested_device_id, release=agent_release)
+    if public is None:
+        return {"job_id": None, "status": "EMPTY", "urls": []}
     task_id = _page_metrics_task_id_for_mode(str(public.get("mode") or ""))
     orchestration_job = (
         db.query(CollectionJobRun)
@@ -63694,6 +65613,7 @@ def _persist_review_reply_backfill_collector_results(
 @app.post("/search-rank/page-metrics/local-collector/jobs/{job_id}/partial-results", response_model=dict)
 def submit_page_metrics_collector_partial_results(
     job_id: str,
+    request: Request,
     payload: dict = Body(default_factory=dict),
     db: Session = Depends(get_db),
 ):
@@ -63702,6 +65622,7 @@ def submit_page_metrics_collector_partial_results(
         job = PAGE_METRICS_COLLECTOR_JOBS.get(job_id)
     if not job:
         job = _restore_collector_job_into_memory(db, job_id)
+    _require_collector_capability_for_job(job, request)
     with PAGE_METRICS_COLLECTOR_JOB_LOCK:
         if not job:
             raise HTTPException(status_code=404, detail="collector_job_not_found")
@@ -63939,6 +65860,7 @@ def submit_page_metrics_collector_partial_results(
 @app.post("/search-rank/page-metrics/local-collector/jobs/{job_id}/results", response_model=dict)
 def submit_page_metrics_collector_results(
     job_id: str,
+    request: Request,
     payload: dict = Body(default_factory=dict),
     db: Session = Depends(get_db),
 ):
@@ -63947,6 +65869,7 @@ def submit_page_metrics_collector_results(
         job = PAGE_METRICS_COLLECTOR_JOBS.get(job_id)
     if not job:
         job = _restore_collector_job_into_memory(db, job_id)
+    _require_collector_capability_for_job(job, request)
     if job and str(job.get("status") or "").upper() == "CANCELLED":
         orchestration_job = _find_orchestration_job_for_collector(db, job_id, active_only=False)
         orch_error = str(getattr(orchestration_job, "error", "") or job.get("error") or "").strip().lower()
@@ -64384,6 +66307,61 @@ def submit_page_metrics_collector_results(
             except Exception:
                 pass
         return {**public, "saved": saved, "failed": failed, "saved_by_date": saved_by_date, "no_data_count": no_data_count}
+
+    if job_mode == "store_visit_path_cdp":
+        uploaded_by_date: dict[str, int] = {}
+        failed = 0
+        for item in results:
+            metrics = dict(item.metrics or {})
+            if (not item.ok) or metrics.get("error"):
+                failed += 1
+                continue
+            upload_response = metrics.get("upload_response")
+            if not isinstance(upload_response, dict):
+                failed += 1
+                continue
+            inserted = upload_response.get("inserted_by_date") or {}
+            if isinstance(inserted, dict):
+                for ymd0, n0 in inserted.items():
+                    try:
+                        uploaded_by_date[str(ymd0)] = uploaded_by_date.get(str(ymd0), 0) + int(n0 or 0)
+                    except Exception:
+                        uploaded_by_date[str(ymd0)] = uploaded_by_date.get(str(ymd0), 0)
+            else:
+                failed += 1
+        saved = int(sum(uploaded_by_date.values()))
+        with PAGE_METRICS_COLLECTOR_JOB_LOCK:
+            job = PAGE_METRICS_COLLECTOR_JOBS.get(job_id)
+            if job:
+                job["results"] = [r.model_dump() for r in results]
+                job["status"] = "DONE" if failed == 0 else "PARTIAL" if saved > 0 else "FAILED"
+                job["updated_at"] = datetime.now(ZoneInfo("Asia/Seoul")).isoformat()
+                job["error"] = None if failed == 0 else f"failed={failed}"
+                public = _collector_job_public(job)
+            else:
+                public = {"job_id": job_id, "status": "UNKNOWN"}
+        try:
+            date_values = [_collection_parse_date(x) for x in uploaded_by_date.keys()]
+            date_values = [x for x in date_values if x is not None]
+            d0 = min(date_values) if date_values else (_collection_parse_date(str(job.get("date_from") if job else None)) or _collection_parse_date(target_date) or _today_kst())
+            d1 = max(date_values) if date_values else (_collection_parse_date(str(job.get("date_to") if job else None)) or d0)
+            _finish_orchestration_from_collector(
+                db,
+                job_id=job_id,
+                task_id="store_visit_path",
+                target_from=d0,
+                target_to=d1,
+                public=public,
+                saved=saved,
+                failed=failed,
+                extra_detail={"saved_by_date": uploaded_by_date, "source": "smartstore_cdp"},
+            )
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        return {**public, "saved": saved, "failed": failed, "saved_by_date": uploaded_by_date}
 
     if job_mode == "gfa_creative_detail_cdp":
         failed_details: list[dict] = []
@@ -64950,6 +66928,7 @@ def submit_page_metrics_collector_results(
         if not u:
             continue
         metrics = dict(item.metrics or {})
+        metrics = _page_metrics_fill_recent_badges(metrics)
         metrics = _apply_page_metrics_seed_fallback(db, u, metrics)
         trace_row = {
             "url": u,
@@ -64996,7 +66975,7 @@ def submit_page_metrics_collector_results(
             metrics["error"] = item.error or metrics.get("error") or "collector_failed"
             trace_row["error"] = metrics.get("error")
             failed += 1
-        elif metrics.get("wish_count") is None or metrics.get("registered_date") is None:
+        elif metrics.get("registered_date") is None:
             incomplete += 1
         try:
             upsert_tracked_product_page_daily(
@@ -65113,7 +67092,10 @@ def submit_page_metrics_collector_results(
 
 
 @app.post("/search-rank/page-metrics/local-collector/prototype-events", response_model=dict)
-def accept_page_metrics_collector_prototype_event(payload: PageMetricsCollectorPrototypeEvent, db: Session = Depends(get_db)):
+def accept_page_metrics_collector_prototype_event(request: Request, payload: PageMetricsCollectorPrototypeEvent, db: Session = Depends(get_db)):
+    # Workers send events (heartbeats included) while busy; browser-originated events carry no release and must not erase one.
+    if _collector_agent_release(request) is not None:
+        _collector_note_agent_release(str(payload.device_id or ""), request)
     status = (payload.status or "READY").strip() or "READY"
     now = datetime.now(ZoneInfo("Asia/Seoul")).isoformat()
     event = {
@@ -65844,6 +67826,134 @@ def _score_penalty(*, delay_count: int, sold_out_days: int) -> int:
     return _clamp_int(raw, lo=0, hi=100)
 
 
+def _sum_creative_ads_by_derived_mapping(
+    db: Session,
+    *,
+    product_urls: list[str],
+    date_from: date,
+    date_to: date,
+) -> dict:
+    """
+    소재 일간 지표를 `creative_organic_rank_daily_derived` 매칭으로 상품 URL에 합산한다.
+
+    매칭표는 소재 보고서 업로드/소재 화면 조회 때만 생성되므로, 소재 지표는 수집됐는데
+    그날 매칭표가 통째로 없는 날짜가 생긴다. 그런 날짜는 실제 0이 아니라 매칭 누락이므로,
+    그 날짜 이전의 가장 최근 매칭(소재→상품)을 적용해 합산한다.
+    매칭표가 있는 날짜에 해당 상품 매칭이 없으면 실제 0으로 본다.
+    """
+    urls = sorted({str(u or "").strip() for u in (product_urls or []) if str(u or "").strip()})
+    out = {"rows": 0, "impressions": 0, "clicks": 0, "conversions": 0, "carry_dates": [], "mapping_dates": []}
+    if not urls:
+        return out
+
+    row_cnt, s_impr, s_clk, s_conv = (
+        db.query(
+            func.count(NaverAdCreativeDaily.creative_id),
+            func.sum(NaverAdCreativeDaily.impressions),
+            func.sum(NaverAdCreativeDaily.clicks),
+            func.sum(NaverAdCreativeDaily.conversions),
+        )
+        .join(
+            CreativeOrganicDerived,
+            and_(
+                NaverAdCreativeDaily.date == CreativeOrganicDerived.date,
+                NaverAdCreativeDaily.campaign_name == CreativeOrganicDerived.campaign_name,
+                NaverAdCreativeDaily.adgroup_name == CreativeOrganicDerived.adgroup_name,
+                NaverAdCreativeDaily.creative_id == CreativeOrganicDerived.creative_id,
+                NaverAdCreativeDaily.device == CreativeOrganicDerived.device,
+            ),
+        )
+        .filter(
+            CreativeOrganicDerived.matched_product_url.in_(urls),
+            NaverAdCreativeDaily.date >= date_from,
+            NaverAdCreativeDaily.date <= date_to,
+        )
+        .one()
+    )
+    out["rows"] = int(row_cnt or 0)
+    out["impressions"] = int(s_impr or 0)
+    out["clicks"] = int(s_clk or 0)
+    out["conversions"] = int(s_conv or 0)
+
+    creative_dates = {
+        d0
+        for (d0,) in db.query(NaverAdCreativeDaily.date)
+        .filter(NaverAdCreativeDaily.date >= date_from, NaverAdCreativeDaily.date <= date_to)
+        .distinct()
+        .all()
+        if d0 is not None
+    }
+    derived_dates = {
+        d0
+        for (d0,) in db.query(CreativeOrganicDerived.date)
+        .filter(CreativeOrganicDerived.date >= date_from, CreativeOrganicDerived.date <= date_to)
+        .distinct()
+        .all()
+        if d0 is not None
+    }
+    gap_dates = sorted(creative_dates - derived_dates)
+    if not gap_dates:
+        return out
+
+    gaps_by_mapping_date: dict[date, list[date]] = defaultdict(list)
+    for gap in gap_dates:
+        mapping_date = (
+            db.query(func.max(CreativeOrganicDerived.date))
+            .filter(CreativeOrganicDerived.date < gap)
+            .scalar()
+        )
+        if mapping_date is not None:
+            gaps_by_mapping_date[mapping_date].append(gap)
+
+    for mapping_date, gaps in sorted(gaps_by_mapping_date.items()):
+        mapped_keys = {
+            (str(c or ""), str(g or ""), str(cr or ""), str(dv or ""))
+            for c, g, cr, dv in db.query(
+                CreativeOrganicDerived.campaign_name,
+                CreativeOrganicDerived.adgroup_name,
+                CreativeOrganicDerived.creative_id,
+                CreativeOrganicDerived.device,
+            )
+            .filter(
+                CreativeOrganicDerived.date == mapping_date,
+                CreativeOrganicDerived.matched_product_url.in_(urls),
+            )
+            .all()
+        }
+        if not mapped_keys:
+            continue
+        creative_ids = sorted({k[2] for k in mapped_keys})
+        carried = False
+        for c, g, cr, dv, impr, clk, conv in (
+            db.query(
+                NaverAdCreativeDaily.campaign_name,
+                NaverAdCreativeDaily.adgroup_name,
+                NaverAdCreativeDaily.creative_id,
+                NaverAdCreativeDaily.device,
+                NaverAdCreativeDaily.impressions,
+                NaverAdCreativeDaily.clicks,
+                NaverAdCreativeDaily.conversions,
+            )
+            .filter(
+                NaverAdCreativeDaily.date.in_(gaps),
+                NaverAdCreativeDaily.creative_id.in_(creative_ids),
+            )
+            .all()
+        ):
+            if (str(c or ""), str(g or ""), str(cr or ""), str(dv or "")) not in mapped_keys:
+                continue
+            out["rows"] += 1
+            out["impressions"] += int(impr or 0)
+            out["clicks"] += int(clk or 0)
+            out["conversions"] += int(conv or 0)
+            carried = True
+        if carried:
+            out["carry_dates"].extend(gaps)
+            out["mapping_dates"].append(mapping_date)
+    out["carry_dates"] = sorted(set(out["carry_dates"]))
+    return out
+
+
 def _sum_ads_metrics_7d_for_product(
     db: Session,
     *,
@@ -65862,38 +67972,24 @@ def _sum_ads_metrics_7d_for_product(
     if not base:
         return {"impressions": 0, "clicks": 0, "conversions": 0, "ctr": 0.0, "source": "none"}
 
-    # 1) derived join (정확)
+    # 1) derived join (정확) + 매칭표 누락일은 최근 매칭 적용
     try:
-        q = (
-            db.query(
-                func.count(NaverAdCreativeDaily.creative_id),
-                func.sum(NaverAdCreativeDaily.impressions),
-                func.sum(NaverAdCreativeDaily.clicks),
-                func.sum(NaverAdCreativeDaily.conversions),
-            )
-            .join(
-                CreativeOrganicDerived,
-                and_(
-                    NaverAdCreativeDaily.date == CreativeOrganicDerived.date,
-                    NaverAdCreativeDaily.campaign_name == CreativeOrganicDerived.campaign_name,
-                    NaverAdCreativeDaily.adgroup_name == CreativeOrganicDerived.adgroup_name,
-                    NaverAdCreativeDaily.creative_id == CreativeOrganicDerived.creative_id,
-                    NaverAdCreativeDaily.device == CreativeOrganicDerived.device,
-                ),
-            )
-            .filter(
-                CreativeOrganicDerived.matched_product_url == base,
-                NaverAdCreativeDaily.date >= d7,
-                NaverAdCreativeDaily.date <= dt,
-            )
-        )
-        row_cnt, s_impr, s_clk, s_conv = q.one()
-        if int(row_cnt or 0) > 0:
-            impr = int(s_impr or 0)
-            clk = int(s_clk or 0)
-            conv = int(s_conv or 0)
+        agg = _sum_creative_ads_by_derived_mapping(db, product_urls=[base], date_from=d7, date_to=dt)
+        if int(agg.get("rows") or 0) > 0:
+            impr = int(agg.get("impressions") or 0)
+            clk = int(agg.get("clicks") or 0)
+            conv = int(agg.get("conversions") or 0)
             ctr = float(clk / impr) if impr > 0 else 0.0
-            return {"impressions": impr, "clicks": clk, "conversions": conv, "ctr": ctr, "source": "creative_derived", "rows": int(row_cnt or 0)}
+            source = "creative_derived"
+            carry_dates = agg.get("carry_dates") or []
+            if carry_dates:
+                mapping_dates = agg.get("mapping_dates") or []
+                source = (
+                    f"creative_derived+carry_forward(map={max(mapping_dates).isoformat()},days={len(carry_dates)})"
+                    if mapping_dates
+                    else f"creative_derived+carry_forward(days={len(carry_dates)})"
+                )
+            return {"impressions": impr, "clicks": clk, "conversions": conv, "ctr": ctr, "source": source, "rows": int(agg.get("rows") or 0)}
         # matched rows가 없으면 원천 creative product_title fallback으로 실제 0/수집 누락을 다시 판단한다.
         # 기존에는 합계 0도 creative_derived로 확정해 클릭 점수가 오경고로 떨어질 수 있었다.
         pass
@@ -65976,34 +68072,116 @@ def _ctr_cat_avg_7d(
         if not urls:
             return {"ctr_cat_avg": 0.0, "source": "none"}
 
-        q = (
-            db.query(
-                func.sum(NaverAdCreativeDaily.impressions),
-                func.sum(NaverAdCreativeDaily.clicks),
-            )
-            .join(
-                CreativeOrganicDerived,
-                and_(
-                    NaverAdCreativeDaily.date == CreativeOrganicDerived.date,
-                    NaverAdCreativeDaily.campaign_name == CreativeOrganicDerived.campaign_name,
-                    NaverAdCreativeDaily.adgroup_name == CreativeOrganicDerived.adgroup_name,
-                    NaverAdCreativeDaily.creative_id == CreativeOrganicDerived.creative_id,
-                    NaverAdCreativeDaily.device == CreativeOrganicDerived.device,
-                ),
-            )
-            .filter(
-                CreativeOrganicDerived.matched_product_url.in_(urls),
-                NaverAdCreativeDaily.date >= d7,
-                NaverAdCreativeDaily.date <= dt,
-            )
-        )
-        s_impr, s_clk = q.one()
-        impr = int(s_impr or 0)
-        clk = int(s_clk or 0)
+        agg = _sum_creative_ads_by_derived_mapping(db, product_urls=urls, date_from=d7, date_to=dt)
+        impr = int(agg.get("impressions") or 0)
+        clk = int(agg.get("clicks") or 0)
         ctr = float(clk / impr) if impr > 0 else 0.0
-        return {"ctr_cat_avg": ctr, "source": "category_meta"}
+        source = "category_meta+carry_forward" if agg.get("carry_dates") else "category_meta"
+        return {"ctr_cat_avg": ctr, "source": source}
     except Exception:
         return {"ctr_cat_avg": 0.0, "source": "none"}
+
+PRODUCT_INDEX_WISH_STALE_DAYS = 14
+PRODUCT_INDEX_COMMERCE_MAX_LAG_DAYS = 3
+
+
+def _product_index_commerce_sales_qty(db: Session, *, product_url: str, date_to: date, days: int) -> dict | None:
+    # Commerce orders land a day late, so the window ends at the latest loaded date rather than date_to.
+    pid = _extract_product_id_path_only(product_url)
+    if not pid:
+        return None
+    # Same rows as the "상품별 판매 현황" menu (/sales/dashboard default source).
+    src = NaverCommerceProductSalesDaily.source == "commerce_orders"
+    try:
+        end = db.query(func.max(NaverCommerceProductSalesDaily.date)).filter(src, NaverCommerceProductSalesDaily.date <= date_to).scalar()
+        if end is None or (date_to - end).days > PRODUCT_INDEX_COMMERCE_MAX_LAG_DAYS:
+            return None
+        start = end - timedelta(days=max(1, int(days)) - 1)
+        first = db.query(func.min(NaverCommerceProductSalesDaily.date)).filter(src).scalar()
+        if first is None or first > start:
+            return None
+        qty, rows = (
+            db.query(func.coalesce(func.sum(NaverCommerceProductSalesDaily.quantity), 0), func.count(NaverCommerceProductSalesDaily.date))
+            .filter(
+                src,
+                NaverCommerceProductSalesDaily.product_id == int(pid),
+                NaverCommerceProductSalesDaily.date >= start,
+                NaverCommerceProductSalesDaily.date <= end,
+            )
+            .one()
+        )
+        # Commerce only covers our own store; a product never seen there is not "0 sold".
+        if int(rows or 0) == 0 and db.query(NaverCommerceProductSalesDaily.date).filter(src, NaverCommerceProductSalesDaily.product_id == int(pid)).first() is None:
+            return None
+    except Exception:
+        return None
+    return {"qty": int(qty or 0), "rows": int(rows or 0), "date_from": start, "date_to": end}
+
+
+def _product_index_commerce_sales_source(res: dict) -> str:
+    return f"commerce_sales({res['date_from'].isoformat()}~{res['date_to'].isoformat()},rows={int(res['rows'])})"
+
+
+def _product_index_purchase_upload_sum(db: Session, *, product_ids: list[int], title: str, date_from: date, date_to: date) -> tuple[int | None, str]:
+    def _sum(cond) -> tuple[int, int]:
+        cnt, total = (
+            db.query(func.count(NaverSmartstorePurchaseKeywordDaily.date), func.coalesce(func.sum(NaverSmartstorePurchaseKeywordDaily.payments), 0))
+            .filter(cond, NaverSmartstorePurchaseKeywordDaily.date >= date_from, NaverSmartstorePurchaseKeywordDaily.date <= date_to)
+            .one()
+        )
+        return int(cnt or 0), int(total or 0)
+
+    try:
+        for pid in product_ids:
+            cnt, total = _sum(NaverSmartstorePurchaseKeywordDaily.product_id == int(pid))
+            if cnt > 0:
+                return total, f"purchase_upload(pid={int(pid)},rows={cnt})"
+        if title:
+            cnt, total = _sum(NaverSmartstorePurchaseKeywordDaily.product_name == title)
+            if cnt > 0:
+                return total, f"purchase_upload(title,rows={cnt})"
+    except Exception:
+        return None, "none"
+    if product_ids:
+        return None, "purchase_upload(pid,no_rows)"
+    return None, ("purchase_upload(title,no_rows)" if title else "purchase_upload(no_meta_pid_title)")
+
+
+def _product_index_wish_from_page_rows(rows_desc: list, *, target_date: date) -> tuple[int | None, str]:
+    # Page-metrics collection used to copy the previous wish count when the page did not expose it,
+    # so a long run of one identical value means "not collected", not a real flat count.
+    vals = [(r.date, r.wish_count) for r in rows_desc if getattr(r, "wish_count", None) is not None]
+    if not vals:
+        return None, "none"
+    latest_date, latest_val = vals[0]
+    if (target_date - latest_date).days >= PRODUCT_INDEX_WISH_STALE_DAYS:
+        return None, f"not_collected(last={latest_val}@{latest_date.isoformat()})"
+    run_start = latest_date
+    run_hits_window_edge = True
+    for d, v in vals[1:]:
+        if v != latest_val:
+            run_hits_window_edge = False
+            break
+        run_start = d
+    if (latest_date - run_start).days + 1 >= PRODUCT_INDEX_WISH_STALE_DAYS:
+        since = f"since<={run_start.isoformat()}" if run_hits_window_edge else f"since={run_start.isoformat()}"
+        return None, f"not_collected(same={latest_val},{since})"
+    return int(latest_val), "page_metrics"
+
+
+def _product_index_url_and_catalog_ids(product_url: str, meta: object) -> list[int]:
+    ids: list[int] = []
+    url_pid = _extract_product_id_path_only(product_url)
+    if url_pid:
+        ids.append(int(url_pid))
+    cat = getattr(meta, "product_id_catalog", None) if meta is not None else None
+    try:
+        if cat is not None and int(cat) not in ids:
+            ids.append(int(cat))
+    except Exception:
+        pass
+    return ids
+
 
 def _calc_product_index_scores(*, inputs: dict) -> dict:
     click = _score_click_proxy(
@@ -66328,7 +68506,7 @@ def analyze_product_index(
     # wishes/days_since_reg는 "내 상품 추적(페이지 메트릭)"의 최신 유효값을 우선 사용하고,
     # 수기 입력은 override로 취급한다.
     wishes_manual = getattr(manual, "wishes", None) if manual is not None else None
-    wishes_auto = _pick_latest_non_null(page_rows, "wish_count")
+    wishes_auto, wishes_auto_src = _product_index_wish_from_page_rows(page_rows, target_date=target_date)
     wishes = wishes_manual if wishes_manual is not None else wishes_auto
     sales_7d_override = int(getattr(manual, "sales_7d_override", None) or 0) if (manual is not None and getattr(manual, "sales_7d_override", None) is not None) else None
     sales_30d_manual = getattr(manual, "sales_30d", None) if manual is not None else None
@@ -66377,90 +68555,49 @@ def analyze_product_index(
             pass
 
     sales_7d_auto = None
+    sales_7d_src = "none"
     rp7 = None
-    try:
-        rp7 = _pick_latest_non_null(page_rows, "recent_purchase_7d_count")
-        if rp7 is not None:
-            sales_7d_auto = int(rp7)
-    except Exception:
-        sales_7d_auto = None
-        rp7 = None
+    commerce_7d = _product_index_commerce_sales_qty(db, product_url=u, date_to=target_date, days=7)
+    if commerce_7d is not None:
+        sales_7d_auto = int(commerce_7d["qty"])
+        sales_7d_src = _product_index_commerce_sales_source(commerce_7d)
+    if sales_7d_auto is None:
+        try:
+            rp7 = _pick_latest_non_null(page_rows, "recent_purchase_7d_count")
+            if rp7 is not None:
+                sales_7d_auto = int(rp7)
+                sales_7d_src = "page_metrics"
+        except Exception:
+            sales_7d_auto = None
+            rp7 = None
     if sales_7d_auto is None and sales_manual is not None and getattr(sales_manual, "expected_sales_7d", None) is not None:
         try:
             sales_7d_auto = int(sales_manual.expected_sales_7d)  # type: ignore[attr-defined]
+            manual_at = getattr(sales_manual, "updated_at", None)
+            sales_7d_src = f"sales_manual({manual_at.date().isoformat()})" if manual_at is not None else "sales_manual"
         except Exception:
             sales_7d_auto = None
     sales_7d = sales_7d_override if sales_7d_override is not None else sales_7d_auto
 
-    # 30일 판매량(자동 보강: 구매키워드 업로드 payments 합)
+    # 30일 판매량: Commerce 실제 판매수량 → 구매키워드 업로드 payments 합 → 7일 환산 순으로 보강
     d30 = target_date - timedelta(days=29)
     sales_30d_auto = None
     sales_30d_src = "none"
-    try:
-        pid = getattr(meta, "product_id_catalog", None) if meta is not None else None
+    commerce_30d = _product_index_commerce_sales_qty(db, product_url=u, date_to=target_date, days=30)
+    if commerce_30d is not None:
+        sales_30d_auto = int(commerce_30d["qty"])
+        sales_30d_src = _product_index_commerce_sales_source(commerce_30d)
+    else:
         t0 = str(getattr(meta, "title", "") or "").strip() if meta is not None else ""
         if not t0:
             t0 = str(title_for_ads or "").strip()
-        if pid is not None:
-            row_cnt = (
-                db.query(func.count(NaverSmartstorePurchaseKeywordDaily.date))
-                .filter(
-                    NaverSmartstorePurchaseKeywordDaily.product_id == int(pid),
-                    NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                    NaverSmartstorePurchaseKeywordDaily.date <= target_date,
-                )
-                .scalar()
-                or 0
-            )
-            if int(row_cnt) > 0:
-                total = (
-                    db.query(func.sum(NaverSmartstorePurchaseKeywordDaily.payments))
-                    .filter(
-                        NaverSmartstorePurchaseKeywordDaily.product_id == int(pid),
-                        NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                        NaverSmartstorePurchaseKeywordDaily.date <= target_date,
-                    )
-                    .scalar()
-                    or 0
-                )
-                sales_30d_auto = int(total)
-                sales_30d_src = f"purchase_upload(pid,rows={int(row_cnt)})"
-            else:
-                sales_30d_auto = None
-                sales_30d_src = "purchase_upload(pid,no_rows)"
-        elif t0:
-            row_cnt = (
-                db.query(func.count(NaverSmartstorePurchaseKeywordDaily.date))
-                .filter(
-                    NaverSmartstorePurchaseKeywordDaily.product_name == t0,
-                    NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                    NaverSmartstorePurchaseKeywordDaily.date <= target_date,
-                )
-                .scalar()
-                or 0
-            )
-            if int(row_cnt) > 0:
-                total = (
-                    db.query(func.sum(NaverSmartstorePurchaseKeywordDaily.payments))
-                    .filter(
-                        NaverSmartstorePurchaseKeywordDaily.product_name == t0,
-                        NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                        NaverSmartstorePurchaseKeywordDaily.date <= target_date,
-                    )
-                    .scalar()
-                    or 0
-                )
-                sales_30d_auto = int(total)
-                sales_30d_src = f"purchase_upload(title,rows={int(row_cnt)})"
-            else:
-                sales_30d_auto = None
-                sales_30d_src = "purchase_upload(title,no_rows)"
-        else:
-            sales_30d_auto = None
-            sales_30d_src = "purchase_upload(no_meta_pid_title)"
-    except Exception:
-        sales_30d_auto = None
-        sales_30d_src = "none"
+        sales_30d_auto, sales_30d_src = _product_index_purchase_upload_sum(
+            db,
+            product_ids=_product_index_url_and_catalog_ids(u, meta),
+            title=t0,
+            date_from=d30,
+            date_to=target_date,
+        )
 
     # fallback: 구매키워드 업로드가 없으면, 최근 7일 판매량을 30일로 환산해 채운다.
     # - 예: sales_7d=98 => round(98*30/7)
@@ -66490,10 +68627,10 @@ def analyze_product_index(
         "ctr_cat_avg_7d": float(ctr_cat.get("ctr_cat_avg") or 0.0),
         "sources": {
             "weekly_views_7d": ("manual_override" if weekly_views_7d_manual is not None else (f"ads_7d({ads.get('source')})" if weekly_views_7d_auto is not None else "none")),
-            "sales_7d": ("manual_override" if sales_7d_override is not None else ("page_metrics" if sales_7d_auto is not None and rp7 is not None else ("sales_manual" if sales_manual is not None else "none"))),
+            "sales_7d": ("manual_override" if sales_7d_override is not None else sales_7d_src),
             "sales_30d": ("manual_override" if sales_30d_manual is not None else sales_30d_src),
             "review": review_source,
-            "wishes": ("manual_override" if wishes_manual is not None else ("page_metrics" if wishes_auto is not None and page_latest is not None else "none")),
+            "wishes": ("manual_override" if wishes_manual is not None else wishes_auto_src),
             "days_since_reg": ("manual_override" if days_since_reg_manual is not None else ("page_metrics" if days_since_reg_auto is not None and page_latest is not None else "none")),
             "ads_7d": str(ads.get("source") or "none"),
             "ctr_cat_avg_7d": str(ctr_cat.get("source") or "none"),
@@ -67081,22 +69218,31 @@ def get_product_index_suggested_inputs(
     else:
         sales_manual = db.query(TrackedProductSalesManual).filter(TrackedProductSalesManual.product_url == u).one_or_none()
 
-    wishes = _pick_latest_non_null(page_rows, "wish_count")
+    wishes, wishes_src = _product_index_wish_from_page_rows(page_rows, target_date=dt)
     # "최근 7일 조회수"는 페이지뷰가 항상 수집되지 않아, Proxy로 광고 노출수(I)를 사용한다.
     # - 클릭 점수 공식이 광고 지표 기반이므로, UI에서도 동일 맥락의 입력값을 제공하는 것이 일관적이다.
     weekly_views_7d = None
     sales_7d = None
+    sales_7d_src = "none"
     rp7 = None
-    try:
-        rp7 = _pick_latest_non_null(page_rows, "recent_purchase_7d_count")
-        if rp7 is not None:
-            sales_7d = int(rp7)
-    except Exception:
-        sales_7d = None
-        rp7 = None
+    commerce_7d = _product_index_commerce_sales_qty(db, product_url=u, date_to=dt, days=7)
+    if commerce_7d is not None:
+        sales_7d = int(commerce_7d["qty"])
+        sales_7d_src = _product_index_commerce_sales_source(commerce_7d)
+    if sales_7d is None:
+        try:
+            rp7 = _pick_latest_non_null(page_rows, "recent_purchase_7d_count")
+            if rp7 is not None:
+                sales_7d = int(rp7)
+                sales_7d_src = "page_metrics"
+        except Exception:
+            sales_7d = None
+            rp7 = None
     if sales_7d is None and sales_manual is not None and getattr(sales_manual, "expected_sales_7d", None) is not None:
         try:
             sales_7d = int(sales_manual.expected_sales_7d)  # type: ignore[attr-defined]
+            manual_at = getattr(sales_manual, "updated_at", None)
+            sales_7d_src = f"sales_manual({manual_at.date().isoformat()})" if manual_at is not None else "sales_manual"
         except Exception:
             sales_7d = None
 
@@ -67113,71 +69259,25 @@ def get_product_index_suggested_inputs(
     # 구매키워드 업로드가 있다면(결제수 합) 이를 참고치로 제안한다.
     sales_30d = None
     sales_30d_src = "none"
-    try:
-        meta_filters = _smartstore_product_url_filters(TrackedProductMeta, product_url=u_raw)
-        meta = db.query(TrackedProductMeta).filter(or_(*meta_filters)).limit(1).one_or_none() if meta_filters else db.query(TrackedProductMeta).filter(TrackedProductMeta.product_url == u).one_or_none()
-        pid = getattr(meta, "product_id_catalog", None) if meta is not None else None
-        title = str(getattr(meta, "title", "") or "").strip() if meta is not None else ""
-        if pid is not None:
-            row_cnt = (
-                db.query(func.count(NaverSmartstorePurchaseKeywordDaily.date))
-                .filter(
-                    NaverSmartstorePurchaseKeywordDaily.product_id == int(pid),
-                    NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                    NaverSmartstorePurchaseKeywordDaily.date <= dt,
-                )
-                .scalar()
-                or 0
+    commerce_30d = _product_index_commerce_sales_qty(db, product_url=u, date_to=dt, days=30)
+    if commerce_30d is not None:
+        sales_30d = int(commerce_30d["qty"])
+        sales_30d_src = _product_index_commerce_sales_source(commerce_30d)
+    else:
+        try:
+            meta_filters = _smartstore_product_url_filters(TrackedProductMeta, product_url=u_raw)
+            meta = db.query(TrackedProductMeta).filter(or_(*meta_filters)).limit(1).one_or_none() if meta_filters else db.query(TrackedProductMeta).filter(TrackedProductMeta.product_url == u).one_or_none()
+            title = str(getattr(meta, "title", "") or "").strip() if meta is not None else ""
+            sales_30d, sales_30d_src = _product_index_purchase_upload_sum(
+                db,
+                product_ids=_product_index_url_and_catalog_ids(u, meta),
+                title=title,
+                date_from=d30,
+                date_to=dt,
             )
-            if int(row_cnt) > 0:
-                total = (
-                    db.query(func.sum(NaverSmartstorePurchaseKeywordDaily.payments))
-                    .filter(
-                        NaverSmartstorePurchaseKeywordDaily.product_id == int(pid),
-                        NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                        NaverSmartstorePurchaseKeywordDaily.date <= dt,
-                    )
-                    .scalar()
-                    or 0
-                )
-                sales_30d = int(total)
-                sales_30d_src = f"purchase_upload(pid,rows={int(row_cnt)})"
-            else:
-                sales_30d = None
-                sales_30d_src = "purchase_upload(pid,no_rows)"
-        elif title:
-            row_cnt = (
-                db.query(func.count(NaverSmartstorePurchaseKeywordDaily.date))
-                .filter(
-                    NaverSmartstorePurchaseKeywordDaily.product_name == title,
-                    NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                    NaverSmartstorePurchaseKeywordDaily.date <= dt,
-                )
-                .scalar()
-                or 0
-            )
-            if int(row_cnt) > 0:
-                total = (
-                    db.query(func.sum(NaverSmartstorePurchaseKeywordDaily.payments))
-                    .filter(
-                        NaverSmartstorePurchaseKeywordDaily.product_name == title,
-                        NaverSmartstorePurchaseKeywordDaily.date >= d30,
-                        NaverSmartstorePurchaseKeywordDaily.date <= dt,
-                    )
-                    .scalar()
-                    or 0
-                )
-                sales_30d = int(total)
-                sales_30d_src = f"purchase_upload(title,rows={int(row_cnt)})"
-            else:
-                sales_30d = None
-                sales_30d_src = "purchase_upload(title,no_rows)"
-        else:
+        except Exception:
             sales_30d = None
-            sales_30d_src = "purchase_upload(no_meta_pid_title)"
-    except Exception:
-        sales_30d = None
-        sales_30d_src = "none"
+            sales_30d_src = "none"
 
     # fallback: 구매키워드 업로드가 없으면 최근 7일 판매량을 30일로 환산해 제안한다.
     if sales_30d is None and sales_7d is not None:
@@ -67210,9 +69310,9 @@ def get_product_index_suggested_inputs(
 
     sources = {
         "weekly_views_7d": (f"ads_7d({ads.get('source')})" if weekly_views_7d is not None else "none"),
-        "wishes": ("page_metrics" if wishes is not None and page_latest is not None else "none"),
+        "wishes": wishes_src,
         "days_since_reg": ("page_metrics" if days_since_reg is not None and page_latest is not None else "none"),
-        "sales_7d": ("page_metrics" if sales_7d is not None and rp7 is not None else ("sales_manual" if sales_manual is not None else "none")),
+        "sales_7d": sales_7d_src,
         "sales_30d": sales_30d_src,
     }
 
@@ -67603,6 +69703,37 @@ def product_index_backfill_batch(
         "total_targets": int(len(urls)),
         "analyzed": int(analyzed),
         "failed": int(failed),
+        "detail": None,
+    }
+
+
+PRODUCT_INDEX_DAILY_RECALC_DAYS = 14
+
+
+def _run_product_index_daily_collection(db: Session) -> dict:
+    # Stored scores are snapshots; re-running the recent window lets late or carried-forward source data replace stale 0 points.
+    today = _today_kst()
+    res = _collection_plain_result(
+        product_index_backfill_batch(ProductIndexBackfillRequest(days=PRODUCT_INDEX_DAILY_RECALC_DAYS, date=today), db=db)
+    )
+    analyzed = int(res.get("analyzed") or 0)
+    failed = int(res.get("failed") or 0)
+    if failed == 0:
+        status = "SUCCESS"
+    elif analyzed > 0:
+        status = "PARTIAL"
+    else:
+        status = "FAILED"
+    return {
+        "date": today.isoformat(),
+        "status": status,
+        "date_from": str(res.get("date_from") or ""),
+        "date_to": str(res.get("date_to") or ""),
+        "days": int(res.get("days") or PRODUCT_INDEX_DAILY_RECALC_DAYS),
+        "total_targets": int(res.get("total_targets") or 0),
+        "analyzed": analyzed,
+        "failed": failed,
+        "rows_written": analyzed,
         "detail": None,
     }
 

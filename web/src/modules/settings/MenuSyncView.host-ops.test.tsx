@@ -230,24 +230,47 @@ describe('MenuSyncView host ops', () => {
 		expect(body.bearerToken).toBe('test-firebase-token');
 	});
 
-	it('Host Agent가 구버전이면 self-update 후 메뉴 동기화를 실행한다', async () => {
+	it('보낸 쪽이 지원하지 않아 건너뛴 데이터는 건너뜀으로 표시한다', async () => {
+		(mockedAxios.get as any).mockResolvedValue({
+			data: {
+				ok: true,
+				menus: [{ id: 'sales_purchase', label: '판매/구매 데이터', description: '판매/구매', status: 'active' }],
+			},
+		});
+		getFetchMock()
+			.mockResolvedValueOnce(hostAgentVersionResponse())
+			.mockResolvedValueOnce({
+				ok: true,
+				json: vi.fn().mockResolvedValue({
+					ok: true,
+					action: 'menu-sync-import',
+					bundlePath: 'artifacts/menu-sync/old_nas_bundle.zip',
+					imported_tables: [
+						{ table_name: 'naver_commerce_product_sales_daily', file_name: 'menus/sales_purchase/naver_commerce_product_sales_daily.json', row_count: 2, source_row_count: 2 },
+						{ table_name: 'naver_smartstore_visit_path_daily', file_name: 'menus/sales_purchase/naver_smartstore_visit_path_daily.json', row_count: 0, skipped_reason: 'SKIPPED_UNSUPPORTED_SOURCE' },
+					],
+				}),
+			});
+
+		await renderMenuSyncView();
+
+		await changeWithAct(await screen.findByLabelText('호스트 import 번들 경로 또는 파일명'), {
+			target: { value: 'old_nas_bundle.zip' },
+		});
+		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
+
+		expect(await screen.findByText(/naver_smartstore_visit_path_daily 건너뜀 \(SKIPPED_UNSUPPORTED_SOURCE/)).toBeTruthy();
+		expect(screen.getByText('naver_commerce_product_sales_daily 추가 2건 / 번들 2건')).toBeTruthy();
+	});
+
+	it('Host Agent가 구버전이어도 화면에서 self-update하지 않고 수동 업데이트를 안내한다', async () => {
 		(mockedAxios.get as any).mockResolvedValue({
 			data: {
 				ok: true,
 				menus: [{ id: 'review_qna', label: '리뷰 Q&A', description: 'Q&A 전체 테이블', status: 'active' }],
 			},
 		});
-		getFetchMock()
-			.mockResolvedValueOnce(oldStandaloneVersionResponse())
-			.mockResolvedValueOnce({
-				ok: true,
-				json: vi.fn().mockResolvedValue({ ok: true, action: 'self-update' }),
-			})
-			.mockResolvedValueOnce(hostAgentVersionResponse())
-			.mockResolvedValueOnce({
-				ok: true,
-				json: vi.fn().mockResolvedValue({ ok: true, action: 'menu-sync-import', bundlePath: 'artifacts/menu-sync/manual_bundle.zip' }),
-			});
+		getFetchMock().mockResolvedValue(oldStandaloneVersionResponse());
 
 		await renderMenuSyncView();
 
@@ -256,13 +279,13 @@ describe('MenuSyncView host ops', () => {
 		});
 		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
 
-		await waitFor(() => {
-			expect(findFetchCall('/self-update')).toBeTruthy();
-			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
-		});
+		expect((await screen.findAllByText(/승인된 수동 업데이트 절차/)).length).toBeGreaterThan(0);
+		const urls = getFetchMock().mock.calls.map((item: any[]) => String(item[0]));
+		expect(urls.some((u: string) => u.includes('/self-update'))).toBe(false);
+		expect(urls.some((u: string) => u.includes('/menu-sync/import'))).toBe(false);
 	});
 
-	it('최신 standalone Agent면 self-update로 repo Agent를 적용한 뒤 메뉴 동기화를 실행한다', async () => {
+	it('최신 standalone Agent면 self-update 없이 repo Agent 전환 후 메뉴 동기화를 실행한다', async () => {
 		(mockedAxios.get as any).mockResolvedValue({
 			data: {
 				ok: true,
@@ -271,10 +294,6 @@ describe('MenuSyncView host ops', () => {
 		});
 		getFetchMock()
 			.mockResolvedValueOnce(latestStandaloneVersionResponse())
-			.mockResolvedValueOnce({
-				ok: true,
-				json: vi.fn().mockResolvedValue({ ok: true }),
-			})
 			.mockResolvedValueOnce(hostAgentVersionResponse())
 			.mockResolvedValueOnce({
 				ok: true,
@@ -289,13 +308,13 @@ describe('MenuSyncView host ops', () => {
 		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
 
 		await waitFor(() => {
-			expect(findFetchCall('/self-update')).toBeTruthy();
 			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
 		}, { timeout: 4000 });
+		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/self-update'))).toBe(false);
 		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/shutdown'))).toBe(false);
 	});
 
-	it('self-update가 실패해도 기존 Agent를 먼저 종료하지 않고 repo 프로토콜 전환을 시도한다', async () => {
+	it('최신 standalone Agent는 기존 Agent를 먼저 종료하지 않고 repo 프로토콜 전환을 시도한다', async () => {
 		(mockedAxios.get as any).mockResolvedValue({
 			data: {
 				ok: true,
@@ -304,10 +323,6 @@ describe('MenuSyncView host ops', () => {
 		});
 		getFetchMock()
 			.mockResolvedValueOnce(latestStandaloneVersionResponse())
-			.mockResolvedValueOnce({
-				ok: false,
-				json: vi.fn().mockResolvedValue({ ok: false, error: 'installer_failed' }),
-			})
 			.mockResolvedValueOnce(newerRepoVersionResponse())
 			.mockResolvedValueOnce({
 				ok: true,
@@ -322,9 +337,9 @@ describe('MenuSyncView host ops', () => {
 		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
 
 		await waitFor(() => {
-			expect(findFetchCall('/self-update')).toBeTruthy();
 			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
 		}, { timeout: 4000 });
+		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/self-update'))).toBe(false);
 		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/shutdown'))).toBe(false);
 	});
 

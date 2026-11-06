@@ -1,25 +1,18 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.10.08-review-reply-extraction-guard';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261008-1720';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.10.24-visit-release-guard';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261024-1930';
 
+// Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
+// Releases are matched exactly; manage numbers are never compared by size.
+export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string; manageNo: string }> = [
+	{ version: '2026.10.24-visit-release-guard', manageNo: '20261024-1930' },
+];
 
+export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =
+	'현재 Host Agent에서는 스토어 방문 경로 수집을 지원하지 않습니다. 지원되는 Agent로 업데이트한 후 실행할 수 있습니다.';
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+export function isVisitPathCapableRelease(version: string | null | undefined, manageNo: string | null | undefined): boolean {
+	const v = String(version || '').trim();
+	const m = String(manageNo || '').trim();
+	if (!v || !m) return false;
+	return VISIT_PATH_CAPABLE_AGENT_RELEASES.some((release) => release.version === v && release.manageNo === m);
+}

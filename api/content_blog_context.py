@@ -7,7 +7,6 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from content_blog_marketing_knowledge import build_blog_marketing_knowledge
 from content_center_engine import claim_gate_text
 from content_center_scope import ensure_claim_policies
 from content_writer_service import build_generation_context
@@ -70,9 +69,6 @@ DEFAULT_GENERATION_POLICY = {
     "inventedSourceForbidden": True,
     "seoCannotOverrideFact": True,
     "allowGeneralKnowledge": False,
-    "marketingDefinesTheStory": True,
-    "complianceDefinesTheBoundary": True,
-    "unverifiedGeneralKnowledge": "FORBIDDEN",
 }
 
 BLOG_V2_KNOWN_BLOCKERS = (
@@ -416,7 +412,7 @@ def build_blog_generation_context(
     if not any(item.get("classification") == FACT_CLASS_GENERAL_KNOWLEDGE for item in source_facts):
         _add_unknown(unknowns, "sourceFacts.GENERAL_KNOWLEDGE", STATUS_NOT_APPLICABLE)
 
-    payload = {
+    return {
         "version": BLOG_GENERATION_CONTEXT_VERSION,
         "topic": topic,
         "category": category,
@@ -451,13 +447,6 @@ def build_blog_generation_context(
             "allowGeneralKnowledge": False,
         },
     }
-    payload["marketingKnowledge"] = build_blog_marketing_knowledge(
-        blog_context=payload,
-        base_context=context,
-        appeal=appeal0,
-        db=db,
-    )
-    return payload
 
 
 def _text(value: Any) -> str:

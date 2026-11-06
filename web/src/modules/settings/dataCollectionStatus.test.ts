@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
 	classifyAgentFetchError,
+	dashboardBucket,
+	dashboardRuntime,
 	deriveCollectorOverview,
 	deriveTaskState,
+	deriveVersionCheck,
+	summarizeCollectionDashboard,
 	type CollectorOverviewInput,
+	type DashboardTaskInput,
 	type TaskStateInput,
+	type VersionCheckInput,
 } from './dataCollectionStatus';
 
 const NOW = new Date('2026-10-15T11:00:00').getTime();
@@ -123,6 +129,72 @@ describe('deriveCollectorOverview', () => {
 	});
 });
 
+describe('deriveCollectorOverview worker version unknown', () => {
+	it('keeps normal when both versions are confirmed matched', () => {
+		const o = overview({ versionMatched: true, workerVersionUnknown: false });
+		expect(o).toMatchObject({ state: 'idle', reason: '정상 연결 · 새 작업 대기 중' });
+		expect(o.version.label).toBe('일치');
+	});
+
+	it('shows attention (not failed, not normal) when the worker version is unreported', () => {
+		const o = overview({ versionMatched: true, workerVersionUnknown: true });
+		expect(o).toMatchObject({ state: 'attention', reason: 'Worker 버전 확인 불가', action: 'refresh' });
+		expect(o.agent.label).toBe('정상');
+		expect(o.worker.label).toBe('대기');
+		expect(o.server.label).toBe('연결됨');
+		expect(o.version.label).toBe('확인 불가');
+	});
+
+	it('never asks for an update just because the worker version is unreported', () => {
+		expect(overview({ versionMatched: true, workerVersionUnknown: true }).action).not.toBe('upgrade');
+	});
+
+	it('keeps the real worker job state on the worker card while collecting', () => {
+		const o = overview({ workerState: 'SCRAPING_REVIEW_EXCEL', workerVersionUnknown: true });
+		expect(o).toMatchObject({ state: 'attention', reason: 'Worker 버전 확인 불가', workerActive: true });
+		expect(o.worker.label).toBe('실행 중');
+	});
+
+	it('keeps the existing update decision for a real version mismatch', () => {
+		const o = overview({ versionMatched: false, workerVersionUnknown: true });
+		expect(o).toMatchObject({ state: 'attention', reason: '업데이트 필요', action: 'upgrade' });
+		expect(o.version.label).toBe('불일치');
+	});
+
+	it('lets more important states win over an unreported worker version', () => {
+		const u = { workerVersionUnknown: true };
+		expect(overview({ ...u, agentReachable: false, agentErrorKind: 'refused' })).toMatchObject({ state: 'failed', reason: 'Host Agent 연결 안 됨' });
+		expect(overview({ ...u, workerRunning: false, workerState: 'AUTH_EXPIRED' })).toMatchObject({ state: 'failed', reason: '서버 인증 만료' });
+		expect(overview({ ...u, workerRunning: false, workerState: 'ERROR_GFA_PERFORMANCE_REPORT' }).state).toBe('failed');
+		expect(overview({ ...u, workerRunning: false, workerState: 'STOPPED' }).reason).toBe('Worker 중지');
+		expect(overview({ ...u, workerState: 'ERROR', workerError: 'connection reset', workerErrorCount: 3 }).reason).toBe('서버 연결 오류');
+		expect(overview({ ...u, targetMatched: false }).reason).toBe('다른 접속 환경에 연결됨');
+		expect(overview({ ...u, workerState: 'POLLING_RETRY' }).reason).toBe('서버 인증 재시도 중');
+		expect(overview({ ...u, workerUpdatedAt: localIso(3 * 60_000) }).reason).toContain('응답 지연');
+		expect(overview({ ...u, workerState: 'ERROR_SHOPPING_RANK' }).reason).toBe('최근 작업 실패 · 검색/쇼핑 순위');
+		expect(overview({ ...u, workerState: 'WAITING_USER' }).reason).toBe('브라우저에서 사용자 확인 필요');
+	});
+
+	it('treats an omitted flag as confirmed (existing callers unchanged)', () => {
+		expect(overview({}).state).toBe('idle');
+	});
+
+	it('matches the version card: unreported worker row is unknown, not mismatched', () => {
+		const c = deriveVersionCheck({
+			requiredManageNo: '20261008-0904',
+			requiredVersion: '2026.10.08-page-metrics-regex-fix',
+			agentReachable: true,
+			agentManageNo: '20261008-0904',
+			agentVersion: '2026.10.08-page-metrics-regex-fix',
+			workerRunning: true,
+			workerManageNo: '',
+			workerVersion: '',
+		});
+		expect(c.rows[2]?.state).toBe('unknown');
+		expect(c).toMatchObject({ state: 'unknown', needsUpdate: false });
+	});
+});
+
 describe('classifyAgentFetchError', () => {
 	it('classifies browser fetch failures', () => {
 		expect(classifyAgentFetchError(new TypeError('Failed to fetch'))).toBe('unknown');
@@ -175,11 +247,159 @@ describe('deriveTaskState', () => {
 	});
 
 	it('never shows user cancellation as success', () => {
-		expect(task({ latestStatus: 'CANCELLED', resultTitle: '사용자 중단' })).toEqual({ state: 'idle', reason: '최근 실행 사용자 중단' });
+		expect(task({ latestStatus: 'CANCELLED', resultTitle: '사용자 중단' })).toEqual({ state: 'attention', reason: '최근 실행 사용자 중단' });
 	});
 
 	it('flags pending dates and handles empty history', () => {
 		expect(task({ hasPendingCollection: true }).state).toBe('attention');
-		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '아직 실행 이력이 없습니다' })).toEqual({ state: 'idle', reason: '실행 기록 없음' });
+		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음' })).toEqual({ state: 'idle', reason: '오늘 실행 기록 없음' });
+	});
+});
+
+describe('deriveVersionCheck', () => {
+	const REQ_NO = '20261008-0904';
+	const REQ_VER = '2026.10.08-page-metrics-regex-fix';
+	const check = (patch: Partial<VersionCheckInput>) =>
+		deriveVersionCheck({
+			requiredManageNo: REQ_NO,
+			requiredVersion: REQ_VER,
+			agentReachable: true,
+			agentManageNo: REQ_NO,
+			agentVersion: REQ_VER,
+			workerRunning: true,
+			workerManageNo: REQ_NO,
+			workerVersion: REQ_VER,
+			...patch,
+		});
+	const rowStates = (c: ReturnType<typeof check>) => c.rows.map((r) => `${r.key}:${r.state}:${r.manageNo ?? '-'}`);
+
+	it('shows all three manage numbers and reports a match', () => {
+		const c = check({});
+		expect(c.state).toBe('matched');
+		expect(c.indicator).toEqual({ tone: 'ok', label: '일치' });
+		expect(rowStates(c)).toEqual([`required:required:${REQ_NO}`, `agent:matched:${REQ_NO}`, `worker:matched:${REQ_NO}`]);
+		expect(c.needsUpdate).toBe(false);
+	});
+
+	it('flags an old agent as mismatched and asks for an update', () => {
+		const c = check({ agentManageNo: '20261001-0000', agentVersion: '2026.10.01-old' });
+		expect(c.state).toBe('mismatched');
+		expect(c.indicator).toEqual({ tone: 'warn', label: '불일치' });
+		expect(c.rows[1]).toMatchObject({ state: 'mismatched', manageNo: '20261001-0000' });
+		expect(c.rows[2]?.state).toBe('matched');
+		expect(c.needsUpdate).toBe(true);
+	});
+
+	it('flags a worker-only mismatch', () => {
+		const c = check({ workerManageNo: '20260930-1200', workerVersion: '2026.09.30-x' });
+		expect(c.state).toBe('mismatched');
+		expect(c.rows[2]).toMatchObject({ state: 'mismatched', manageNo: '20260930-1200' });
+	});
+
+	it('treats the same number with a different version string as mismatched', () => {
+		expect(check({ agentVersion: '2026.10.08-other' }).rows[1]?.state).toBe('mismatched');
+	});
+
+	it('never borrows the agent number for an unreported worker', () => {
+		const c = check({ workerManageNo: '', workerVersion: '' });
+		expect(c.state).toBe('unknown');
+		expect(c.indicator.label).toBe('확인 불가');
+		expect(c.rows[2]).toMatchObject({ state: 'unknown', manageNo: null });
+	});
+
+	it('reports unknown when the agent does not answer', () => {
+		const c = check({ agentReachable: false });
+		expect(c.state).toBe('unknown');
+		expect(c.rows[1]).toMatchObject({ state: 'unknown', manageNo: null, note: 'Agent 응답 없음' });
+		expect(c.rows[2]).toMatchObject({ state: 'unknown', note: 'Agent 응답 없음' });
+		expect(c.needsUpdate).toBe(false);
+	});
+
+	it('marks a stopped worker as unknown, but a mismatch still wins', () => {
+		expect(check({ workerRunning: false }).rows[2]).toMatchObject({ state: 'unknown', note: 'Worker 중지' });
+		expect(check({ workerRunning: false }).state).toBe('unknown');
+		expect(check({ workerRunning: false, agentManageNo: '20261001-0000' }).state).toBe('mismatched');
+	});
+});
+
+describe('summarizeCollectionDashboard', () => {
+	const t = (taskId: string, runtime: DashboardTaskInput['runtime'], state: DashboardTaskInput['state'], reason: string, hasTodaySuccess = false): DashboardTaskInput => ({
+		taskId,
+		label: taskId,
+		runtime,
+		state,
+		reason,
+		hasTodaySuccess,
+	});
+
+	it('maps sources to runtimes like the registration counts', () => {
+		expect(dashboardRuntime('manual_import', 'web_manual')).toBe('manual');
+		expect(dashboardRuntime('server_api', 'nas')).toBe('nas');
+		expect(dashboardRuntime('host_cdp', 'collector_pc')).toBe('collector_pc');
+		expect(dashboardRuntime('server_api', null)).toBe('other');
+	});
+
+	it('counts done only when today succeeded and nothing is pending', () => {
+		expect(dashboardBucket(t('a', 'nas', 'idle', '최근 실행 완료', true))).toBe('done');
+		expect(dashboardBucket(t('b', 'nas', 'attention', '추가 수집 필요', true))).toBe('attention');
+		expect(dashboardBucket(t('c', 'nas', 'idle', '오늘 실행 기록 없음', false))).toBe('other');
+	});
+
+	it('does not count a user-stopped latest run as done even if today had an earlier success', () => {
+		const stopped = deriveTaskState({
+			enabled: true, runnable: true, sourceType: 'host_cdp', active: false, latestStatus: 'CANCELLED',
+			hasLatest: true, resultTone: 'muted', resultTitle: '사용자 중단',
+		});
+		const bucket = dashboardBucket(t('v', 'collector_pc', stopped.state, stopped.reason, true));
+		expect(bucket).toBe('attention');
+		const d = summarizeCollectionDashboard([t('v', 'collector_pc', stopped.state, stopped.reason, true)]);
+		expect(d.scheduled.done).toBe(0);
+		expect(d.checkList).toEqual([{ taskId: 'v', label: 'v', bucket: 'attention', reason: '최근 실행 사용자 중단' }]);
+	});
+
+	it('does not treat missing history or pending dates as failure', () => {
+		expect(dashboardBucket(t('a', 'collector_pc', 'idle', '오늘 실행 기록 없음'))).toBe('other');
+		expect(dashboardBucket(t('b', 'collector_pc', 'attention', '추가 수집 필요'))).toBe('attention');
+		expect(dashboardBucket(t('c', 'collector_pc', 'failed', '수집 실패'))).toBe('failed');
+	});
+
+	it('keeps manual uploads out of scheduled counts', () => {
+		const d = summarizeCollectionDashboard([t('m', 'manual', 'idle', '수동 업로드 전용'), t('a', 'nas', 'running', '수집 중')]);
+		expect(d.scheduled).toEqual({ total: 1, done: 0, running: 1, attention: 0, failed: 0, other: 0 });
+		expect(d.byRuntime.manual.total).toBe(1);
+		expect(d.byRuntime.manual.other).toBe(1);
+	});
+
+	it('reproduces the live 22-task composition (17 pending, nothing failed)', () => {
+		const tasks: DashboardTaskInput[] = [
+			...Array.from({ length: 8 }, (_, i) => t(`nas-p${i}`, 'nas', 'attention', '추가 수집 필요')),
+			t('nas-draft', 'nas', 'idle', '오늘 실행 기록 없음'),
+			...Array.from({ length: 9 }, (_, i) => t(`pc-p${i}`, 'collector_pc', 'attention', '추가 수집 필요')),
+			...Array.from({ length: 3 }, (_, i) => t(`pc-i${i}`, 'collector_pc', 'idle', '오늘 실행 기록 없음')),
+			t('manual', 'manual', 'idle', '수동 업로드 전용'),
+		];
+		const d = summarizeCollectionDashboard(tasks);
+		expect(d.byRuntime.nas.total + d.byRuntime.collector_pc.total + d.byRuntime.manual.total).toBe(22);
+		expect([d.byRuntime.nas.total, d.byRuntime.collector_pc.total, d.byRuntime.manual.total]).toEqual([9, 12, 1]);
+		expect(d.scheduled).toEqual({ total: 21, done: 0, running: 0, attention: 17, failed: 0, other: 4 });
+		expect(d.attentionBreakdown).toEqual({ pending: 17, warning: 0, workerWait: 0 });
+		expect(d.checkList).toHaveLength(17);
+	});
+
+	it('splits attention reasons and orders the check list failed, running, attention', () => {
+		const d = summarizeCollectionDashboard([
+			t('p', 'nas', 'attention', '추가 수집 필요'),
+			t('w', 'collector_pc', 'attention', 'Worker 중지로 대기 중'),
+			t('x', 'collector_pc', 'attention', '부분 수집'),
+			t('r', 'collector_pc', 'running', '수집 중'),
+			t('f', 'nas', 'failed', '수집 실패'),
+			t('d', 'nas', 'idle', '최근 실행 완료', true),
+		]);
+		expect(d.attentionBreakdown).toEqual({ pending: 1, warning: 1, workerWait: 1 });
+		expect(d.checkList.map((c) => c.taskId)).toEqual(['f', 'r', 'p', 'w', 'x']);
+		expect(d.scheduled).toEqual({ total: 6, done: 1, running: 1, attention: 3, failed: 1, other: 0 });
+		const sum = (k: 'nas' | 'collector_pc') => d.byRuntime[k].done + d.byRuntime[k].running + d.byRuntime[k].attention + d.byRuntime[k].failed + d.byRuntime[k].other;
+		expect(sum('nas')).toBe(d.byRuntime.nas.total);
+		expect(sum('collector_pc')).toBe(d.byRuntime.collector_pc.total);
 	});
 });

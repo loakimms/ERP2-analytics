@@ -75,6 +75,7 @@ describe('ReviewAnalysisView resilience', () => {
 						filtered_total: 10,
 						filter_summary: '현재 필터 기준 리뷰 10건',
 						generate_count: 1,
+						ai_review_count: 0,
 						approve_count: 2,
 						reject_count: 2,
 						submit_count: 7,
@@ -140,7 +141,7 @@ describe('ReviewAnalysisView resilience', () => {
 				return Promise.resolve({ data: { ok: true, scheduled: false, status: 'IDLE', filtered_total: 0, pending_targets: 0, processed: 0, succeeded: 0, failed: 0, skipped: 0, detail: '아직 시작된 슈퍼관리자 일괄 단계 작업이 없습니다.' } });
 			}
 			if (u.includes('/reviews/reply-bulk-stage/preview')) {
-				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
+				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, ai_review_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
 			}
 			if (u.includes('/reviews/workbench')) {
 				return Promise.resolve({
@@ -224,7 +225,7 @@ describe('ReviewAnalysisView resilience', () => {
 				return Promise.resolve({ data: { ok: true, scheduled: false, status: 'IDLE', pending_targets: 0, processed: 0, succeeded: 0, failed: 0, skipped: 0, detail: '아직 시작된 승인 답글 자동 게시 작업이 없습니다.' } });
 			}
 			if (u.includes('/reviews/reply-bulk-stage/preview')) {
-				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
+				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, ai_review_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
 			}
 			if (u.includes('/reviews/workbench')) {
 				return Promise.resolve({
@@ -310,7 +311,7 @@ describe('ReviewAnalysisView resilience', () => {
 				return Promise.resolve({ data: { ok: true, scheduled: false, status: 'IDLE', pending_targets: 0, processed: 0, succeeded: 0, failed: 0, skipped: 0, detail: '아직 시작된 승인 답글 자동 게시 작업이 없습니다.' } });
 			}
 			if (u.includes('/reviews/reply-bulk-stage/preview')) {
-				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
+				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, ai_review_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
 			}
 			if (u.includes('/reviews/workbench')) {
 				return Promise.resolve({
@@ -384,7 +385,7 @@ describe('ReviewAnalysisView resilience', () => {
 				return Promise.resolve({ data: { ok: true, scheduled: false, status: 'IDLE', filtered_total: 0, pending_targets: 0, processed: 0, succeeded: 0, failed: 0, skipped: 0, detail: '아직 시작된 슈퍼관리자 일괄 단계 작업이 없습니다.' } });
 			}
 			if (u.includes('/reviews/reply-bulk-stage/preview')) {
-				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
+				return Promise.resolve({ data: { ok: true, filtered_total: 1, filter_summary: '현재 필터 기준 리뷰 1건', generate_count: 0, ai_review_count: 0, approve_count: 0, reject_count: 0, submit_count: 1, backfill_count: 0 } });
 			}
 			if (u.includes('/reviews/workbench')) {
 				return Promise.resolve({

@@ -266,10 +266,15 @@ const ASPECT_QUESTIONS: { field: string; aspect: string; label: string }[] = [
 	{ field: 'numeric_accurate', aspect: 'numeric', label: '시간·비율 수치 범위가 정확한가요?' },
 ];
 
+export type KnowledgePanelSection = 'summary' | 'policy' | 'queue' | 'detail' | 'applicability' | 'retrieval';
+const ALL_PANEL_SECTIONS: KnowledgePanelSection[] = ['summary', 'policy', 'queue', 'detail', 'applicability', 'retrieval'];
+
 type Props = {
 	apiBaseUrl: string;
 	roleProtectedGet: <T>(url: string, config?: Record<string, any>) => Promise<{ data: T }>;
 	roleProtectedPost: <T>(url: string, body?: any, config?: Record<string, any>) => Promise<{ data: T }>;
+	sections?: KnowledgePanelSection[];
+	knowledgeId?: string | null;
 };
 
 const QUEUE_FILTER_LABELS: Record<string, string> = {
@@ -1986,7 +1991,10 @@ function GateBReviewSection({
 	);
 }
 
-export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, roleProtectedPost }: Props): JSX.Element {
+export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, roleProtectedPost, sections, knowledgeId }: Props): JSX.Element {
+	const shown = sections ?? ALL_PANEL_SECTIONS;
+	const show = (section: KnowledgePanelSection) => shown.includes(section);
+	const showQueue = shown.includes('queue');
 	const [summary, setSummary] = useState<KnowledgeSummary | null>(null);
 	const [queueFilter, setQueueFilter] = useState<string>('all_candidates');
 	const [contentFilter, setContentFilter] = useState<string>('PENDING');
@@ -2066,6 +2074,7 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 	}, [queueFilter, contentFilter, productGroup]);
 
 	const loadQueue = useCallback(async () => {
+		if (!showQueue) return;
 		setLoading(true);
 		setError(null);
 		try {
@@ -2089,7 +2098,7 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 		} finally {
 			setLoading(false);
 		}
-	}, [apiBaseUrl, roleProtectedGet, queueFilter, contentFilter, productGroup, offset]);
+	}, [apiBaseUrl, roleProtectedGet, queueFilter, contentFilter, productGroup, offset, showQueue]);
 
 	useEffect(() => {
 		void loadSummary();
@@ -2123,6 +2132,12 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 		},
 		[fetchItem],
 	);
+
+	useEffect(() => {
+		if (knowledgeId === undefined) return;
+		if (knowledgeId) void openItem(knowledgeId);
+		else setSelected(null);
+	}, [knowledgeId, openItem]);
 
 	const submitValidation = useCallback(
 		async (contentValidation: string) => {
@@ -2191,6 +2206,7 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 
 	return (
 		<div className="review-knowledge-panel" style={{ display: 'grid', gap: 12 }}>
+			{show('summary') ? (
 			<section className="card">
 				<div className="card-title">과거 답글 Knowledge 검증</div>
 				<div className="card-caption">
@@ -2224,15 +2240,23 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 				) : null}
 				{error ? <div className="review-analysis-inline-error">{error}</div> : null}
 			</section>
+			) : error ? (
+				<div className="review-analysis-inline-error">{error}</div>
+			) : null}
 
-			<ReviewKnowledgePolicySection
-				apiBaseUrl={apiBaseUrl}
-				roleProtectedGet={roleProtectedGet}
-				roleProtectedPost={roleProtectedPost}
-				canValidate={canValidate}
-			/>
+			{show('policy') ? (
+				<ReviewKnowledgePolicySection
+					apiBaseUrl={apiBaseUrl}
+					roleProtectedGet={roleProtectedGet}
+					roleProtectedPost={roleProtectedPost}
+					canValidate={Boolean(permission?.can_validate)}
+				/>
+			) : null}
 
+			{showQueue || show('detail') ? (
 			<section className="card">
+				{showQueue ? (
+				<>
 				<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
 					<label>
 						대상{' '}
@@ -2314,7 +2338,17 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 						</button>
 					</div>
 				) : null}
-				<div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1fr) minmax(320px, 2fr)', gap: 12, marginTop: 10 }}>
+				</>
+				) : null}
+				<div
+					style={{
+						display: 'grid',
+						gridTemplateColumns: showQueue && show('detail') ? 'minmax(260px, 1fr) minmax(320px, 2fr)' : 'minmax(0, 1fr)',
+						gap: 12,
+						marginTop: showQueue ? 10 : 0,
+					}}
+				>
+					{showQueue ? (
 					<div style={{ maxHeight: 640, overflowY: 'auto' }} aria-label="knowledge-queue-list">
 						{(queue?.items || []).map((item) => (
 							<button
@@ -2338,6 +2372,8 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 							</button>
 						))}
 					</div>
+					) : null}
+					{show('detail') ? (
 					<div aria-label="knowledge-detail">
 						{selected ? (
 							<div style={{ display: 'grid', gap: 10 }}>
@@ -2497,14 +2533,19 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 								) : null}
 							</div>
 						) : (
-							<div>왼쪽 목록에서 검증할 답글을 선택하세요.</div>
+							<div>{showQueue ? '왼쪽 목록에서 검증할 답글을 선택하세요.' : '지식 후보에서 검토할 답글을 선택하세요.'}</div>
 						)}
 					</div>
+					) : null}
 				</div>
 			</section>
+			) : null}
 
-			<GateBReviewSection apiBaseUrl={apiBaseUrl} roleProtectedGet={roleProtectedGet} roleProtectedPost={roleProtectedPost} canValidate={canValidate} />
+			{show('applicability') ? (
+				<GateBReviewSection apiBaseUrl={apiBaseUrl} roleProtectedGet={roleProtectedGet} roleProtectedPost={roleProtectedPost} canValidate={canValidate} />
+			) : null}
 
+			{show('retrieval') ? (
 			<section className="card">
 				<div className="card-title">유사 과거 응대 검색 시험</div>
 				<div className="card-caption">
@@ -2542,6 +2583,7 @@ export function ReviewKnowledgeValidationPanel({ apiBaseUrl, roleProtectedGet, r
 					) : null}
 				</div>
 			</section>
+			) : null}
 		</div>
 	);
 }

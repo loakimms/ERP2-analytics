@@ -56,6 +56,19 @@ _VOICE_BY_ID = {v["voiceId"]: v for v in ALL_VOICES}
 TRANSCRIBE_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
 TRANSCRIBE_MODEL = "gpt-4o-transcribe"
 FIDELITY_OK_STATUSES = ("EXACT", "NORMALIZED_MATCH")
+# Human listening judgments. None of these is inferred from a transcription score.
+LISTEN_DECISIONS = {
+    "TRANSCRIPTION_ERROR": True,
+    "MINOR_DIFFERENCE_ACCEPTED": True,
+    "REGENERATION_REQUIRED": False,
+    "HOLD_UNDECIDED": False,
+}
+LISTEN_MEANING_RISKS = (
+    ("헤어팩", "헤어패드", "PRODUCT_NAME"),
+    ("딥클린", "집클린", "PRODUCT_EXPRESSION"),
+    ("상세에서", "청주에서", "CTA"),
+)
+LISTEN_MINOR_BLOCKED = {"PRODUCT_NAME", "PRODUCT_EXPRESSION", "CTA"}
 
 
 def _now_iso() -> str:
@@ -751,6 +764,269 @@ def set_artifact_music(db: Session, row: ContentArtifact, *, music_id: str | Non
     return config
 
 
+def _identity_scenes(body: dict[str, Any]) -> list[dict[str, Any]]:
+    _, scenes = _shorts_scenes(body)
+    return [scene for scene in scenes if isinstance(scene, dict)]
+
+
+def narration_render_identity(body: dict[str, Any]) -> dict[str, Any]:
+    """Identity of the approved narration timeline. Music settings are excluded."""
+    rows = []
+    for scene in _identity_scenes(body):
+        ref = scene.get("narration_audio") if isinstance(scene.get("narration_audio"), dict) else {}
+        visual = scene.get("visual_asset") if isinstance(scene.get("visual_asset"), dict) else {}
+        rows.append({
+            "order": scene.get("order"),
+            "stage": scene.get("stage"),
+            "durationSec": scene.get("duration_sec"),
+            "voiceOver": scene.get("voice_over"),
+            "spokenScript": scene.get("spoken_script"),
+            "subtitle": scene.get("subtitle"),
+            "caption": scene.get("caption"),
+            "visualUrl": visual.get("url"),
+            "visualPromptHash": visual.get("generatedFromPromptHash"),
+            "audioAssetId": ref.get("audioAssetId"),
+            "generationKey": ref.get("generationKey"),
+            "durationMs": ref.get("durationMs"),
+            "textHash": ref.get("textHash"),
+        })
+    raw = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return {"sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(), "scenes": rows}
+
+
+def assess_stored_narration_fidelity(db: Session, scenes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare each stored WAV with the approved script. Does not rewrite audio or script."""
+    checked = []
+    for scene in scenes:
+        script = str(scene.get("voice_over") or scene.get("spoken_script") or "")
+        ref = scene.get("narration_audio") if isinstance(scene.get("narration_audio"), dict) else {}
+        stored = str(ref.get("text") or "")
+        hash_match = ref.get("textHash") == text_hash(script)
+        asset = db.get(ContentSkuAsset, str(ref.get("audioAssetId") or ""))
+        data = b""
+        if asset is not None and asset.file_path and os.path.isfile(asset.file_path):
+            with open(asset.file_path, "rb") as handle:
+                data = handle.read()
+        spoken = transcription_fidelity(db, data=data, text=script) if data else {
+            "status": "TRANSCRIPTION_FAILED", "error": "audio_file_missing", "reviewRequired": True,
+        }
+        prior = ref.get("fidelity") if isinstance(ref.get("fidelity"), dict) else None
+        checked.append({
+            "order": scene.get("order"),
+            "inputTextMatch": hash_match and (script.strip() == stored.strip() or not stored.strip()),
+            "storedTextCopied": bool(stored.strip()),
+            "priorFidelity": prior.get("status") if prior else None,
+            "transcription": spoken,
+        })
+    statuses = [str((item["transcription"] or {}).get("status") or "") for item in checked]
+    if any(not item["inputTextMatch"] for item in checked) or any(status in ("TEXT_MUTATION", "HALLUCINATED_CONTENT", "NO_SPEECH", "TRANSCRIPTION_FAILED", "") for status in statuses):
+        decision = "HOLD"
+    elif any(status not in FIDELITY_OK_STATUSES for status in statuses):
+        decision = "HOLD_HUMAN_LISTEN"
+    else:
+        decision = "PASS"
+    return {
+        "decision": decision,
+        "inheritedFromMissingRecord": False,
+        "checkedAt": _now_iso(),
+        "scenes": checked,
+    }
+
+
+def speech_difference(script: str, heard: str) -> dict[str, Any]:
+    script_spans = []
+    heard_spans = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, script or "", heard or "").get_opcodes():
+        if tag == "equal":
+            continue
+        script_spans.append({"start": i1, "end": i2, "text": (script or "")[i1:i2]})
+        heard_spans.append({"start": j1, "end": j2, "text": (heard or "")[j1:j2]})
+    return {"scriptSpans": script_spans, "transcriptionSpans": heard_spans}
+
+
+def listen_meaning_risk(script: str, heard: str) -> str:
+    for left, right, risk in LISTEN_MEANING_RISKS:
+        if left in (script or "") and right in (heard or ""):
+            return risk
+    if "헤나 후" in (script or "") and "헤나로" in (heard or ""):
+        return "PRONUNCIATION"
+    return "UNSPECIFIED"
+
+
+def narration_listen_packet(body: dict[str, Any]) -> dict[str, Any]:
+    rows = []
+    for scene in _identity_scenes(body):
+        ref = scene.get("narration_audio") if isinstance(scene.get("narration_audio"), dict) else {}
+        fidelity = ref.get("fidelity") if isinstance(ref.get("fidelity"), dict) else {}
+        if not fidelity.get("reviewRequired"):
+            continue
+        script = str(scene.get("voice_over") or scene.get("spoken_script") or "")
+        heard = str(fidelity.get("transcription") or "")
+        rows.append({
+            "order": scene.get("order"),
+            "approvedScript": script,
+            "transcription": heard,
+            "transcriptionStatus": fidelity.get("status"),
+            "audioAssetId": ref.get("audioAssetId"),
+            "audioUrl": ref.get("url"),
+            "difference": speech_difference(script, heard),
+            "meaningRisk": listen_meaning_risk(script, heard),
+            "humanReview": fidelity.get("humanReview") if isinstance(fidelity.get("humanReview"), dict) else None,
+        })
+    report = body.get("shorts_script_fidelity") if isinstance(body.get("shorts_script_fidelity"), dict) else {}
+    return {"decision": report.get("decision") or "HOLD", "scenes": rows}
+
+
+def _listen_scene(body: dict[str, Any], scene_order: int) -> dict[str, Any]:
+    for scene in _identity_scenes(body):
+        if int(scene.get("order") or 0) == int(scene_order):
+            return scene
+    raise ValueError("listen_scene_not_found")
+
+
+def record_narration_listen_review(
+    db: Session,
+    row: ContentArtifact,
+    *,
+    scene_order: int,
+    decision: str,
+    reason: str,
+    meaning_unaffected: bool = False,
+    attention_acknowledged: bool = False,
+    actor: str = "",
+) -> dict[str, Any]:
+    """Store one human listening judgment. Transcription similarity cannot approve a scene."""
+    chosen = str(decision or "").strip().upper()
+    if chosen not in LISTEN_DECISIONS:
+        raise ValueError("listen_decision_invalid")
+    note = str(reason or "").strip()
+    if not note:
+        raise ValueError("listen_reason_required")
+    body = _load_body(row)
+    before_identity = narration_render_identity(body)
+    scene = _listen_scene(body, scene_order)
+    ref = scene.get("narration_audio") if isinstance(scene.get("narration_audio"), dict) else {}
+    fidelity = dict(ref.get("fidelity") or {}) if isinstance(ref.get("fidelity"), dict) else {}
+    if not fidelity.get("reviewRequired"):
+        raise ValueError("listen_review_not_required")
+    script = str(scene.get("voice_over") or scene.get("spoken_script") or "")
+    heard = str(fidelity.get("transcription") or "")
+    risk = listen_meaning_risk(script, heard)
+    if chosen == "MINOR_DIFFERENCE_ACCEPTED":
+        if risk in LISTEN_MINOR_BLOCKED:
+            raise ValueError("minor_acceptance_blocked_for_meaning_change")
+        if not meaning_unaffected:
+            raise ValueError("minor_acceptance_requires_meaning_unaffected")
+    if risk in (LISTEN_MINOR_BLOCKED | {"PRONUNCIATION"}) and chosen in ("TRANSCRIPTION_ERROR", "MINOR_DIFFERENCE_ACCEPTED") and not attention_acknowledged:
+        raise ValueError("listen_attention_required")
+    asset = db.get(ContentSkuAsset, str(ref.get("audioAssetId") or ""))
+    audio_sha = ""
+    if asset is not None and asset.file_path and os.path.isfile(asset.file_path):
+        with open(asset.file_path, "rb") as handle:
+            audio_sha = hashlib.sha256(handle.read()).hexdigest()
+    review = {
+        "sceneOrder": int(scene_order),
+        "approvedScript": script,
+        "transcription": heard,
+        "transcriptionStatus": fidelity.get("status"),
+        "audioAssetId": ref.get("audioAssetId"),
+        "audioSha256": audio_sha,
+        "decision": chosen,
+        "reason": note,
+        "meaningRisk": risk,
+        "meaningUnaffected": bool(meaning_unaffected) if chosen == "MINOR_DIFFERENCE_ACCEPTED" else False,
+        "reviewedAt": _now_iso(),
+        "reviewer": str(actor or ""),
+        "source": "human_listen",
+    }
+    fidelity["humanReview"] = review
+    fidelity["humanAccepted"] = bool(LISTEN_DECISIONS[chosen])
+    fidelity["humanDecision"] = chosen
+    ref["fidelity"] = fidelity
+    scene["narration_audio"] = ref
+    report = body.get("shorts_script_fidelity") if isinstance(body.get("shorts_script_fidelity"), dict) else {}
+    reviews = [item for item in (report.get("humanReviews") or []) if int(item.get("sceneOrder") or 0) != int(scene_order)]
+    reviews.append(review)
+    report["humanReviews"] = reviews
+    report["humanReviewUpdatedAt"] = review["reviewedAt"]
+    report["inheritedFromMissingRecord"] = False
+    pending = False
+    regeneration = False
+    for item in _identity_scenes(body):
+        item_ref = item.get("narration_audio") if isinstance(item.get("narration_audio"), dict) else {}
+        item_fidelity = item_ref.get("fidelity") if isinstance(item_ref.get("fidelity"), dict) else {}
+        if not item_fidelity.get("reviewRequired"):
+            continue
+        item_decision = str((item_fidelity.get("humanReview") or {}).get("decision") or "")
+        if item_decision == "REGENERATION_REQUIRED":
+            regeneration = True
+        elif not LISTEN_DECISIONS.get(item_decision, False):
+            pending = True
+    report["decision"] = "HOLD_REGENERATION" if regeneration else "HOLD" if pending else "LISTEN_PASS"
+    body["shorts_script_fidelity"] = report
+    if narration_render_identity(body)["sha256"] != before_identity["sha256"]:
+        raise ValueError("listen_review_identity_broken")
+    _save_body(db, row, body)
+    return {"review": review, "scriptFidelityDecision": report["decision"]}
+
+
+def create_bgm_off_revision(db: Session, row: ContentArtifact, *, actor: str = "", fidelity_report: dict[str, Any] | None = None) -> ContentArtifact:
+    """Child revision with music explicitly off. Parent narration assets stay untouched."""
+    from content_center_revision import save_artifact_draft
+
+    body = _load_body(row)
+    config = body.get("shorts_generation_config")
+    if not isinstance(config, dict) or not isinstance(config.get("resolved"), dict):
+        raise ValueError("shorts_generation_config_required")
+    previous = dict((config["resolved"].get("music") or {}))
+    if previous.get("enabled") is False and not previous.get("trackId"):
+        raise ValueError("bgm_already_off")
+    parent_identity = narration_render_identity(body)
+    child = copy.deepcopy(body)
+    child_config = child["shorts_generation_config"]
+    resolved = child_config["resolved"]
+    selected = child_config.get("selected") if isinstance(child_config.get("selected"), dict) else {}
+    music = dict(resolved.get("music") or {})
+    music.update(enabled=False, trackId=None, mood=None)
+    selected.update(musicMood="NONE", musicTrackId="AUTO")
+    resolved["music"] = music
+    child_config["resolved"] = resolved
+    child_config["selected"] = selected
+    child_config["aiRecommended"] = [item for item in (child_config.get("aiRecommended") or []) if item not in ("musicTrackId", "musicMood")]
+    child_identity = narration_render_identity(child)
+    if child_identity["sha256"] != parent_identity["sha256"]:
+        raise ValueError("bgm_off_identity_broken")
+    if fidelity_report is not None:
+        by_order = {str(item.get("order")): item for item in fidelity_report.get("scenes") or []}
+        for scene in _identity_scenes(child):
+            item = by_order.get(str(scene.get("order")))
+            spoken = (item or {}).get("transcription") if isinstance(item, dict) else None
+            if isinstance(scene.get("narration_audio"), dict) and isinstance(spoken, dict):
+                scene["narration_audio"]["fidelity"] = spoken
+        child["shorts_script_fidelity"] = fidelity_report
+        if narration_render_identity(child)["sha256"] != parent_identity["sha256"]:
+            raise ValueError("bgm_off_identity_broken")
+    child["bgm_off_lineage"] = {
+        "parentArtifactId": row.artifact_id,
+        "previousMusic": previous,
+        "identitySha256": parent_identity["sha256"],
+        "timingInheritance": "SAME_NARRATION_ASSETS",
+        "changedAt": _now_iso(),
+        "actor": actor or "",
+    }
+    return save_artifact_draft(
+        db,
+        artifact_id=row.artifact_id,
+        body_json=child,
+        export_text=row.export_text,
+        note="bgm off for image_motion_v1 verification",
+        actor=actor or None,
+        revision_reason="bgm_off",
+        source="human",
+        event_type="bgm_disabled",
+    )
+
+
 # ---------------------------------------------------------------- routes
 
 def register_shorts_audio_routes(app, *, get_db_dep) -> None:
@@ -845,3 +1121,38 @@ def register_shorts_audio_routes(app, *, get_db_dep) -> None:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "config": config, "item": artifact_to_dict(row)}
+
+    @app.post("/content/shorts/artifacts/{artifact_id}/bgm-off-revision")
+    def post_shorts_bgm_off_revision(artifact_id: str, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db_dep)):
+        row = _artifact(db, artifact_id)
+        try:
+            _, scenes = _shorts_scenes(_load_body(row))
+            report = assess_stored_narration_fidelity(db, scenes)
+            child = create_bgm_off_revision(db, row, actor=str(payload.get("actor") or ""), fidelity_report=report)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "parentArtifactId": row.artifact_id, "item": artifact_to_dict(child), "scriptFidelity": report, "ttsCalls": 0}
+
+    @app.get("/content/shorts/artifacts/{artifact_id}/narration-listen-review")
+    def get_shorts_narration_listen_review(artifact_id: str, db: Session = Depends(get_db_dep)):
+        row = _artifact(db, artifact_id)
+        packet = narration_listen_packet(_load_body(row))
+        return {"ok": True, "artifactId": row.artifact_id, **packet}
+
+    @app.post("/content/shorts/artifacts/{artifact_id}/narration-listen-review")
+    def post_shorts_narration_listen_review(artifact_id: str, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db_dep)):
+        row = _artifact(db, artifact_id)
+        try:
+            result = record_narration_listen_review(
+                db,
+                row,
+                scene_order=int(payload.get("scene_order") or 0),
+                decision=str(payload.get("decision") or ""),
+                reason=str(payload.get("reason") or ""),
+                meaning_unaffected=bool(payload.get("meaning_unaffected")),
+                attention_acknowledged=bool(payload.get("attention_acknowledged")),
+                actor=str(payload.get("actor") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "artifactId": row.artifact_id, "ttsCalls": 0, **result}

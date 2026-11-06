@@ -1,6 +1,7 @@
 import React from 'react';
 import axios from 'axios';
 import { ShortsNarrationFitPanel } from './ShortsNarrationFitPanel';
+import { LOCAL_ANALYTICS_API_ORIGIN } from '../analyticsApiConfig';
 
 type SkuOption = { sku_id: string; title?: string; product_url?: string; is_active?: boolean };
 type AppealOption = { appeal_id: string; sku_id: string; label: string; safety_gate?: string };
@@ -12,7 +13,7 @@ type VisualTemplate = { id: string; label: string; description: string; motion: 
 type Voice = { voiceId: string; displayName: string; gender: string; ageStyle: string; tone: string; provider: string; providerVoiceId?: string; previewUrl?: string | null; cost?: string; commercialUse?: string };
 type VoiceRole = 'PRIMARY' | 'SECONDARY' | 'RESERVE';
 type VoiceProfile = { id: string; label: string; contentType: string; status: string; storyTypes: string[]; primary: string | null; secondary: string | null; reserve: string[] };
-type FidelityResult = { status: string; transcription?: string; similarity?: number; reviewRequired: boolean; error?: string };
+type FidelityResult = { status: string; transcription?: string; similarity?: number; reviewRequired: boolean; error?: string; humanAccepted?: boolean; humanDecision?: string; humanReview?: { decision?: string; reason?: string; reviewedAt?: string } | null };
 type SubtitleStyle = { id: string; label: string; color: string; stroke: string; background: string; highlightColor: string; fontWeight: number };
 type MusicEligibility = { humanReviewStatus: string; commercialUseStatus: string; durationStatus: string; requiredDurationMs: number; excessMs: number | null; shortfallMs: number | null; eligible: boolean; blockedReasons: string[] };
 type LibraryTrack = { musicId: string; title: string; moodTags?: string[]; durationMs?: number | null; url?: string | null; approvalStatus: string; usageCount?: number; termsMetadata?: { commercialUseStatus?: string }; eligibility?: MusicEligibility };
@@ -583,7 +584,7 @@ export function ShortsGeneratorView({
 	reload: () => Promise<void>;
 	onCreated: (artifactId: string) => void;
 }): JSX.Element {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const activeSkus = React.useMemo(() => skus.filter((item) => item.is_active !== false), [skus]);
 	const [registry, setRegistry] = React.useState<Registry | null>(null);
 	const [registryError, setRegistryError] = React.useState('');
@@ -1110,6 +1111,139 @@ const MUSIC_STATUS_LABEL: Record<string, string> = { READY: '곡 배정됨', PEN
 const TIMING_LABEL: Record<string, string> = { FIT: '적합', SHORT: '짧음', OVERFLOW: '초과 · 검토 필요', PENDING_MEASUREMENT: '측정 전' };
 const TIMING_COLOR: Record<string, string> = { FIT: '#047857', SHORT: '#2563eb', OVERFLOW: '#b91c1c', PENDING_MEASUREMENT: '#64748b' };
 const AUTHORITY_LABEL: Record<string, string> = { ACTUAL: '실제 음성 기준', ESTIMATED: '예상치 기준', MIXED: '실제+예상 혼합', NONE: '근거 없음' };
+const LISTEN_DECISION_OPTIONS = [
+	{ id: 'TRANSCRIPTION_ERROR', label: '음성은 대본과 같음 · 받아쓰기가 틀림' },
+	{ id: 'MINOR_DIFFERENCE_ACCEPTED', label: '발음 차이는 있으나 의미는 같음' },
+	{ id: 'REGENERATION_REQUIRED', label: '음성이 대본과 달라 이 장면만 재생성' },
+	{ id: 'HOLD_UNDECIDED', label: '판단할 수 없음 · HOLD 유지' },
+] as const;
+
+function listenMeaningRisk(script: string, heard: string): string {
+	if (script.includes('헤어팩') && heard.includes('헤어패드')) return 'PRODUCT_NAME';
+	if (script.includes('딥클린') && heard.includes('집클린')) return 'PRODUCT_EXPRESSION';
+	if (script.includes('상세에서') && heard.includes('청주에서')) return 'CTA';
+	if (script.includes('헤나 후') && heard.includes('헤나로')) return 'PRONUNCIATION';
+	return 'UNSPECIFIED';
+}
+
+const LISTEN_RISK_NOTE: Record<string, string> = {
+	PRODUCT_NAME: '제품명이 다르게 전사되었습니다. 실제로 다른 제품명이 들리면 발음 차이로 승인하지 마세요.',
+	PRODUCT_EXPRESSION: '제품 표현이 다르게 전사되었습니다. 실제로 다른 표현이 들리는지 확인하세요.',
+	CTA: '구매 유도 문구가 다르게 전사되었습니다. 실제로 다른 장소나 문장이 들리면 승인하지 마세요.',
+	PRONUNCIATION: '짧은 발음 차이로 전사되었습니다. 실제 음성이 대본과 같은지 확인하세요.',
+};
+
+function DiffText({ text, other }: { text: string; other: string }): JSX.Element {
+	const n = text.length;
+	const m = other.length;
+	const next = Array.from({ length: n + 1 }, () => Array<number>(m + 1).fill(0));
+	const at = (row: number, col: number) => next[row]?.[col] ?? 0;
+	for (let i = n - 1; i >= 0; i -= 1) {
+		for (let j = m - 1; j >= 0; j -= 1) {
+			const row = next[i];
+			if (!row) continue;
+			row[j] = text[i] === other[j] ? at(i + 1, j + 1) + 1 : Math.max(at(i + 1, j), at(i, j + 1));
+		}
+	}
+	const parts: Array<{ text: string; changed: boolean }> = [];
+	let i = 0;
+	let j = 0;
+	while (i < n) {
+		const char = text[i] || '';
+		if (j < m && char === (other[j] || '')) {
+			const last = parts[parts.length - 1];
+			if (last && !last.changed) last.text += char;
+			else parts.push({ text: char, changed: false });
+			i += 1;
+			j += 1;
+		} else if (j < m && at(i, j + 1) >= at(i + 1, j)) j += 1;
+		else {
+			const last = parts[parts.length - 1];
+			if (last && last.changed) last.text += char;
+			else parts.push({ text: char, changed: true });
+			i += 1;
+		}
+	}
+	return <span>{parts.map((part, index) => part.changed ? <mark key={index} style={{ background: '#fde68a' }}>{part.text}</mark> : <span key={index}>{part.text}</span>)}</span>;
+}
+
+function NarrationListenCard({
+	baseUrl,
+	artifactId,
+	order,
+	script,
+	narration,
+	disabled,
+	onSaved,
+}: {
+	baseUrl: string;
+	artifactId: string;
+	order: number;
+	script: string;
+	narration: NarrationPlanEntry;
+	disabled: boolean;
+	onSaved: (note: string) => void;
+}): JSX.Element | null {
+	const fidelity = narration.fidelity;
+	const [decision, setDecision] = React.useState('');
+	const [reason, setReason] = React.useState('');
+	const [meaningOk, setMeaningOk] = React.useState(false);
+	const [heardOk, setHeardOk] = React.useState(false);
+	const [busy, setBusy] = React.useState(false);
+	if (!fidelity?.reviewRequired) return null;
+	const heard = fidelity.transcription || '';
+	const risk = listenMeaningRisk(script, heard);
+	const minorBlocked = risk === 'PRODUCT_NAME' || risk === 'PRODUCT_EXPRESSION' || risk === 'CTA';
+	const save = async () => {
+		setBusy(true);
+		try {
+			await axios.post(`${baseUrl}/content/shorts/artifacts/${artifactId}/narration-listen-review`, {
+				scene_order: order,
+				decision,
+				reason,
+				meaning_unaffected: decision === 'MINOR_DIFFERENCE_ACCEPTED' && meaningOk,
+				attention_acknowledged: heardOk,
+			});
+			onSaved(`장면 ${order} 청취 판정을 저장했습니다.`);
+		} catch (err) {
+			onSaved(errorMessage(err));
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<div style={{ gridColumn: '1 / -1', display: 'grid', gap: 6, background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: 8, padding: 8 }} data-testid={`shorts-listen-review-${order}`}>
+			<strong>장면 {order} 청취 검수</strong>
+			<div>승인 대본: <DiffText text={script} other={heard} /></div>
+			<div>자동 전사: <DiffText text={heard} other={script} /></div>
+			{LISTEN_RISK_NOTE[risk] ? <div style={{ color: '#b45309', fontWeight: 800 }}>{LISTEN_RISK_NOTE[risk]}</div> : null}
+			{narration.url ? <button type="button" style={SMALL_BUTTON} onClick={() => playAudio(baseUrl, narration.url || '').catch(() => onSaved('재생하지 못했습니다.'))}>기존 WAV 재생</button> : <span>WAV 주소 없음</span>}
+			<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+				{LISTEN_DECISION_OPTIONS.map((option) => (
+					<button key={option.id} type="button" style={SMALL_BUTTON} disabled={minorBlocked && option.id === 'MINOR_DIFFERENCE_ACCEPTED'} onClick={() => setDecision(option.id)}>{decision === option.id ? `선택: ${option.label}` : option.label}</button>
+				))}
+			</div>
+			{decision === 'MINOR_DIFFERENCE_ACCEPTED' ? <label><input type="checkbox" checked={meaningOk} onChange={(event) => setMeaningOk(event.target.checked)} /> 제품명, 구매 문구, 내용 의미가 바뀌지 않음</label> : null}
+			<label><input type="checkbox" checked={heardOk} onChange={(event) => setHeardOk(event.target.checked)} /> 이 장면 WAV를 직접 들었습니다</label>
+			<input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="들은 내용과 판정 사유" style={{ ...ui.input, fontSize: 12 }} />
+			<button type="button" style={SMALL_BUTTON} disabled={disabled || busy || !decision || !reason.trim()} onClick={() => void save()}>{busy ? '저장 중...' : '청취 판정 저장'}</button>
+			{fidelity.humanReview?.decision ? <div>저장된 판정: {fidelity.humanReview.decision} · {fidelity.humanReview.reason}</div> : null}
+		</div>
+	);
+}
+
+const RENDER_BLOCK_LABEL: Record<string, string> = {
+	SCENE_IMAGE_VALID: '장면 이미지 미완성',
+	NARRATION_READY: '장면 음성 미준비',
+	NARRATION_MEASURED: '실제 음성 길이 없음',
+	SCENE_AUDIO_FITS: '장면 음성 길이 초과',
+	TOTAL_AUDIO_FITS: '전체 음성이 영상 길이에 맞지 않음',
+	SCRIPT_MISMATCH_APPROVED: '대본 불일치 미승인',
+	BGM_NONE_OR_ELIGIBLE: '배경음악 사용 불가',
+	BGM_EXCLUDED_FROM_V1: '배경음악이 지정되어 1차 합성에서 제외할 수 없음',
+	PRODUCT_LOCKED_ASSET: '잠긴 제품 이미지 없음',
+	MEDIA_FILES_PRESENT: '미디어 파일 없음',
+};
 
 function timingSec(ms?: number | null): string {
 	return typeof ms === 'number' ? `${(ms / 1000).toFixed(2)}초` : '-';
@@ -1134,7 +1268,7 @@ export function ShortsRenderPlanPanel({
 	onArtifactUpdated?: (item: any) => void;
 	onOpenGenerator?: () => void;
 }): JSX.Element | null {
-	const baseUrl = apiBaseUrl || 'http://localhost:5189';
+	const baseUrl = apiBaseUrl || LOCAL_ANALYTICS_API_ORIGIN;
 	const [plan, setPlan] = React.useState<PlanResponse | null>(null);
 	const [error, setError] = React.useState('');
 	const [refreshTick, setRefreshTick] = React.useState(0);
@@ -1146,6 +1280,7 @@ export function ShortsRenderPlanPanel({
 	const [voiceProfiles, setVoiceProfiles] = React.useState<VoiceProfile[]>([]);
 	const [showVoicePicker, setShowVoicePicker] = React.useState(false);
 	const [sequenceScene, setSequenceScene] = React.useState<number | null>(null);
+	const [renderGate, setRenderGate] = React.useState<{ eligible?: boolean; blockers?: { code: string; detail?: string }[]; warnings?: { code: string }[] } | null>(null);
 	const musicLibrary = useMusicLibrary(baseUrl, Number(config?.resolved?.duration) || 30);
 	const scenesKey = JSON.stringify(scenes || []);
 	const configKey = JSON.stringify(config?.resolved || null);
@@ -1170,6 +1305,15 @@ export function ShortsRenderPlanPanel({
 			.catch(() => undefined);
 	}, [baseUrl, hasConfig]);
 	React.useEffect(() => () => stopAudio(), []);
+	React.useEffect(() => {
+		if (!artifactId || !hasConfig) return undefined;
+		const timer = window.setTimeout(() => {
+			axios.get(`${baseUrl}/content/shorts/artifacts/${artifactId}/render-eligibility`)
+				.then((response) => setRenderGate(response.data))
+				.catch(() => setRenderGate(null));
+		}, 600);
+		return () => window.clearTimeout(timer);
+	}, [artifactId, baseUrl, hasConfig, scenesKey, configKey, refreshTick]);
 
 	const audioPlan = plan?.render_plan.audioPlan;
 	const summary = audioPlan?.narrationSummary;
@@ -1293,12 +1437,20 @@ export function ShortsRenderPlanPanel({
 		<section style={{ border: '1px solid #e2e8f0', borderRadius: 14, padding: 12, display: 'grid', gap: 10, background: '#f8fafc' }} data-testid="shorts-render-plan">
 			<div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
 				<strong>숏츠 제작 설정 · 렌더 계획</strong>
-				<span style={{ fontSize: 11, fontWeight: 900, color: '#b45309' }}>{plan?.render_plan.status === 'PLANNED_NOT_RENDERED' ? '영상 렌더링 대기 (렌더러 연결 전 · 음성/음악은 별도 레이어)' : '계획 확인 중'}</span>
+				<span style={{ fontSize: 11, fontWeight: 900, color: renderGate?.eligible ? '#047857' : '#b45309' }} data-testid="shorts-render-eligibility">
+					{renderGate?.eligible ? 'MP4 합성 가능 · 게시 승인과 별개' : renderGate ? 'MP4 합성 보류' : '렌더 자격 확인 중'}
+				</span>
 			</div>
 			<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
 				{chips.map((chip) => <span key={chip} style={{ fontSize: 11, fontWeight: 850, color: '#4338ca', background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: 999, padding: '3px 8px' }}>{chip}</span>)}
 				{(config.aiRecommended || []).length ? <span style={{ fontSize: 11, fontWeight: 850, color: '#7c3aed' }}>✨ AI 추천 {config.aiRecommended.length}개 항목</span> : null}
 			</div>
+			{renderGate && !renderGate.eligible ? (
+				<div style={{ fontSize: 12, color: '#9a3412', lineHeight: 1.5 }} data-testid="shorts-render-blockers">
+					{(renderGate.blockers || []).map((item) => RENDER_BLOCK_LABEL[item.code] || item.code).join(' · ') || '합성 조건을 충족하지 않습니다.'}
+					<div style={{ fontSize: 11, color: '#64748b' }}>음성 속도 변경, 말 중간 자르기, 장면 시간 재배분은 하지 않습니다. 길이 초과는 기존 나레이션 축약 승인으로 해결합니다.</div>
+				</div>
+			) : null}
 			{error ? <div style={{ color: '#b91c1c', fontSize: 12 }}>{error}</div> : null}
 			{plan?.claim_grounding ? (
 				<div style={{ fontSize: 11, fontWeight: 800, color: plan.claim_grounding.contentGroundingStatus === 'CONTENT_GROUNDING_PASS' ? '#047857' : '#b45309' }} data-testid="shorts-claim-grounding">
@@ -1419,6 +1571,9 @@ export function ShortsRenderPlanPanel({
 										{narration.status !== 'PENDING_TTS' ? <button type="button" style={SMALL_BUTTON} disabled={Boolean(unsaved || audioBusy)} onClick={() => void generateNarration([scene.order], narration.status === 'READY')}>{audioBusy === `scene-${scene.order}` ? '만드는 중...' : narration.status === 'READY' ? '다시 만들기' : '이 장면 만들기'}</button> : null}
 									</span>
 								) : <span />}
+								{narration?.fidelity?.reviewRequired && artifactId ? (
+									<NarrationListenCard baseUrl={baseUrl} artifactId={artifactId} order={scene.order} script={scene.voice?.text || ''} narration={narration} disabled={Boolean(unsaved || audioBusy)} onSaved={setAudioNote} />
+								) : null}
 							</div>
 						);
 					})}

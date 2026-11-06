@@ -85,11 +85,18 @@ export function saveAdsDateState(s: AdsDateState) {
 type Props = {
 	value?: AdsDateState;
 	onChange: (next: AdsDateState) => void;
+	/** false면 SA 공용 기간(localStorage)에 저장하지 않는다. 다른 화면이 SA 기간을 바꾸지 않게 할 때 쓴다. */
+	persist?: boolean;
+	/** 지정하면 비교 기준 선택을 숨기고 이 문구로 고정한다(compareMode는 value 그대로). */
+	fixedCompareLabel?: string;
 };
 
 export function AdsDateControls(props: Props): JSX.Element {
 	const [open, setOpen] = useState(false);
 	const value = props.value ?? loadAdsDateState();
+	const persistState = (s: AdsDateState) => {
+		if (props.persist !== false) saveAdsDateState(s);
+	};
 
 	const [draft, setDraft] = useState<AdsDateState>(() => value);
 	const [draftStart, setDraftStart] = useState<Date>(() => normalizeRange(value.range).from);
@@ -140,7 +147,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 		const to = toLocalStartOfDay(draftEnd ?? draftStart ?? normalizeRange(draft.range).to);
 		const next = { ...draft, range: normalizeRange({ from, to }) };
 		props.onChange(next);
-		saveAdsDateState(next);
+		persistState(next);
 		setOpen(false);
 	};
 
@@ -172,18 +179,19 @@ export function AdsDateControls(props: Props): JSX.Element {
 		const next = addRangeDays(r, dir * len);
 		const st = { ...value, range: next };
 		props.onChange(st);
-		saveAdsDateState(st);
+		persistState(st);
 	};
 
 	const compareLabel = useMemo(() => {
 		const cr = normalizeRange(value.range);
 		const pr = shiftRange(cr, value.compareMode);
 		const unit =
+			props.fixedCompareLabel ? props.fixedCompareLabel :
 			value.compareMode === 'prev_day' ? '전일(이전 동일기간)' :
 			value.compareMode === 'prev_week' ? '전주(7일 전)' :
 			'전달(1개월 전)';
 		return `${unit} · 비교기간: ${formatRangeLabel(pr)}`;
-	}, [value.range, value.compareMode]);
+	}, [value.range, value.compareMode, props.fixedCompareLabel]);
 
 	return (
 		<div className="ads-controls">
@@ -219,7 +227,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 					›
 				</button>
 
-				<select
+				{props.fixedCompareLabel ? null : <select
 					className="ads-compare-select"
 					value={draft.compareMode}
 					onChange={(e) => {
@@ -229,7 +237,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 						if (!open) {
 							const next = { ...value, compareMode: v };
 							props.onChange(next);
-							saveAdsDateState(next);
+							persistState(next);
 						}
 					}}
 					title="비교 기준"
@@ -237,7 +245,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 					<option value="prev_day">전일</option>
 					<option value="prev_week">전주</option>
 					<option value="prev_month">전달</option>
-				</select>
+				</select>}
 			</div>
 
 			{open && (

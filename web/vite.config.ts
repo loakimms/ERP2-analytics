@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react-swc';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import { resolveHostAgentConfig } from './src/modules/hostAgentConfig';
+import { resolveAnalyticsApiConfig } from './src/modules/analyticsApiConfig';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -11,6 +13,8 @@ const GIT_SHA = process.env.GIT_SHA || '';
 const APP_VERSION = process.env.VITE_APP_VERSION || process.env.APP_VERSION || '';
 const IMAGE_TAG = process.env.VITE_IMAGE_TAG || process.env.IMAGE_TAG || '';
 const API_BASE_URL = process.env.VITE_ANALYTICS_API_BASE_URL || '';
+const HOST_AGENT = resolveHostAgentConfig(process.env);
+const ANALYTICS_API = resolveAnalyticsApiConfig(process.env);
 
 function writeVersionJson(): Plugin {
 	let outDir = path.resolve(process.cwd(), 'dist');
@@ -28,6 +32,8 @@ function writeVersionJson(): Plugin {
 				gitSha: GIT_SHA || undefined,
 				buildTime: BUILD_TIME || undefined,
 				apiBaseUrl: API_BASE_URL || undefined,
+				hostAgentMode: HOST_AGENT.mode === 'isolated' ? HOST_AGENT : undefined,
+				analyticsApiMode: ANALYTICS_API.mode === 'isolated' ? ANALYTICS_API : undefined,
 			};
 			fs.mkdirSync(outDir, { recursive: true });
 			fs.writeFileSync(path.join(outDir, 'version.json'), JSON.stringify(payload, null, 2), 'utf8');

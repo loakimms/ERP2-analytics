@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { createPortal } from 'react-dom';
 import { fetchKeywordDaily, fetchSearchwordDailyAll, type KeywordDailyRow, type SearchwordDailyRow } from '../ads/adsApi';
@@ -353,6 +353,7 @@ const AdGradeBadge: React.FC<{ grade: AdGrade; metrics?: AdKeywordMetrics | unde
 
 export type RankTrackingDetailProduct = {
 	id: string;
+	productIdCatalog?: number | null;
 	imageUrl?: string | null;
 	name: string;
 	sellerName?: string | null;
@@ -830,6 +831,10 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 						apiBaseUrl,
 						from,
 						to,
+						filters:
+							typeof product.productIdCatalog === 'number' && product.productIdCatalog > 0
+								? { product_id: product.productIdCatalog }
+								: undefined,
 						limit: 5000,
 						offset: 0,
 					}),
@@ -850,7 +855,23 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 		return () => {
 			cancelled = true;
 		};
-	}, [apiBaseUrl, product.name]);
+	}, [apiBaseUrl, product.name, product.productIdCatalog]);
+
+	const matchesSelectedProductForPurchase = useCallback(
+		(row: PurchaseKeywordRow): boolean => {
+			const selectedProductId =
+				typeof product.productIdCatalog === 'number' && product.productIdCatalog > 0
+					? Number(product.productIdCatalog)
+					: null;
+			const rowProductId = Number((row as any)?.product_id || 0);
+			if (selectedProductId != null) return rowProductId === selectedProductId;
+
+			const productName = String(product.name || '').trim();
+			const rowProductName = String(row.product_name || '').trim();
+			return !productName || !rowProductName || isSameProductName(rowProductName, productName);
+		},
+		[product.name, product.productIdCatalog],
+	);
 
 	const parsedVolumeItems = useMemo<Array<{ keyword: string; monthly_search_volume: number | null }>>(() => {
 		const s = String(manualVolumeText || '').trim();
@@ -1233,10 +1254,8 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 		const kwList = manualKeywordsForDailyTable.map((k) => String(k || '').trim()).filter(Boolean);
 		const purchaseAgg = new Map<string, number>();
 		let purchaseTotalConv = 0;
-		const productName = String(product.name || '').trim();
 		for (const row of purchaseDailyRows || []) {
-			const pname = String(row.product_name || '').trim();
-			if (productName && pname && !isSameProductName(pname, productName)) continue;
+			if (!matchesSelectedProductForPurchase(row)) continue;
 			const kw = String(row.keyword || '').trim();
 			if (!kw) continue;
 			const conv = Number(row.payments) || 0;
@@ -1263,7 +1282,7 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 			out.set(kw, { keyword: kw, purchaseScore: score, grade: mainSet.has(kw) ? 'MAIN' : 'SUB' });
 		}
 		return out;
-	}, [manualKeywordsForDailyTable, purchaseDailyRows, product.name]);
+	}, [manualKeywordsForDailyTable, matchesSelectedProductForPurchase, purchaseDailyRows]);
 
 	const adGradeMap = useMemo(() => {
 		const kwList = manualKeywordsForDailyTable.map((k) => String(k || '').trim()).filter(Boolean);
@@ -1308,10 +1327,8 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 		for (const value of agg.values()) totalConv += value.conv;
 
 		const purchaseDays = new Map<string, Set<string>>();
-		const productName = String(product.name || '').trim();
 		for (const row of purchaseDailyRows || []) {
-			const pname = String(row.product_name || '').trim();
-			if (productName && pname && !isSameProductName(pname, productName)) continue;
+			if (!matchesSelectedProductForPurchase(row)) continue;
 			const kw = String(row.keyword || '').trim();
 			if (!kw) continue;
 			const payments = Number(row.payments) || 0;
@@ -1334,15 +1351,13 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 			out.set(kw, { conversions, clicks, conversionRate, conversionDays, contributionRate });
 		}
 		return out;
-	}, [manualKeywordsForDailyTable, adsTermDailyRows, purchaseDailyRows, product.name]);
+	}, [manualKeywordsForDailyTable, adsTermDailyRows, matchesSelectedProductForPurchase, purchaseDailyRows]);
 
 	const purchaseKeywordSignals = useMemo(() => {
 		const convMap = new Map<string, number>();
 		const daysMap = new Map<string, Set<string>>();
-		const productName = String(product.name || '').trim();
 		for (const row of purchaseDailyRows || []) {
-			const pname = String(row.product_name || '').trim();
-			if (productName && pname && !isSameProductName(pname, productName)) continue;
+			if (!matchesSelectedProductForPurchase(row)) continue;
 			const kw = String(row.keyword || '').trim();
 			if (!kw) continue;
 			const payments = Number(row.payments) || 0;
@@ -1357,7 +1372,7 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 			}
 		}
 		return { convMap, daysMap };
-	}, [purchaseDailyRows, product.name]);
+	}, [matchesSelectedProductForPurchase, purchaseDailyRows]);
 
 	const focusGroupKeywords = useMemo(() => {
 		const base = manualKeywordsForDailyTable.map((k) => String(k || '').trim()).filter(Boolean);

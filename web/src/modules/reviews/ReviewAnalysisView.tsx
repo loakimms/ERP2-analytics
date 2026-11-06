@@ -24,13 +24,15 @@ import {
 import { authRetryGet, authRetryPost } from '../../shared/auth/authRetry';
 import { formatDateYmdLabel, truncateDisplayText } from '../../shared/utils/dateText';
 import {
+	defaultReviewAnalysisDateRange,
 	loadStoredReviewAnalysisDateRange,
 	storeReviewAnalysisDateRange,
 } from '../../shared/utils/reviewDateRange';
-import { ContextBar } from '../../shared/ui/ContextBar';
 import { serializeQueryParams } from '../../shared/url/query';
 import { buildErp2ClientIpHeaders, discoverNasHostCdpIp } from '../layout/hostCdpClient';
-import { ReviewKnowledgeValidationPanel } from './ReviewKnowledgeValidationPanel';
+import './reviewWorkbench.css';
+import { describeReviewHoldReasons } from './reviewHoldReasons';
+import { HOST_AGENT_ORIGIN } from '../hostAgentConfig';
 
 type TrackedKeywordRow = {
 	id: number;
@@ -104,9 +106,16 @@ type ReviewWorkbenchItem = {
 	rejection_comment?: string | null;
 	rejection_problem_summary?: string | null;
 	rejection_analysis?: Record<string, any>;
+	ai_review_verdict?: string | null;
+	ai_review_reason?: string | null;
+	ai_review_codes?: string[];
+	ai_review_needs_admin_review?: boolean;
+	review_hold_reasons?: string[];
 	can_rewrite_from_rejection?: boolean;
 	has_rejection_history?: boolean;
 	rejection_history_count?: number;
+	workflow_stage?: ReviewWorkflowStage;
+	posted_source?: 'erp2' | 'existing' | null;
 };
 
 type ReviewWorkbenchResponse = {
@@ -124,6 +133,15 @@ type ReviewWorkbenchResponse = {
 		approved_count: number;
 		rejected_count: number;
 		rejection_history_count: number;
+		unwritten_count?: number;
+		rewrite_needed_count?: number;
+		ai_review_waiting_count?: number;
+		ai_review_hold_count?: number;
+		approval_waiting_count?: number;
+		posted_count?: number;
+		posted_erp2_count?: number;
+		posted_existing_count?: number;
+		posted_enrichment_count?: number;
 	};
 	items: ReviewWorkbenchItem[];
 };
@@ -167,6 +185,10 @@ type ReviewReplyDraftListItem = {
 	rejection_comment?: string | null;
 	rejection_problem_summary?: string | null;
 	rejection_analysis?: Record<string, any>;
+	ai_review_verdict?: string | null;
+	ai_review_reason?: string | null;
+	ai_review_codes?: string[];
+	ai_review_needs_admin_review?: boolean;
 };
 
 type ReviewCollectTrackedResponse = {
@@ -289,10 +311,12 @@ type ReviewReplyDraftBulkSubmitJobResponse = {
 	pending_targets: number;
 	processed: number;
 	succeeded: number;
+	held?: number;
 	failed: number;
 	skipped: number;
 	existing_reply_completed?: number;
 	existing_reply_enrichment?: number;
+	terminal_completed?: number;
 	cancel_requested: boolean;
 	detail?: string | null;
 	started_at?: string | null;
@@ -300,14 +324,27 @@ type ReviewReplyDraftBulkSubmitJobResponse = {
 };
 
 const REPLY_MODEL_OPTIONS = [
-	{ value: 'gpt-4o-mini', label: 'gpt-4o-mini', note: '권장 기본값, 비용이 낮고 빠른 생성용' },
+	{ value: 'gpt-4o-mini', label: 'gpt-4o-mini', note: '비용이 낮고 빠른 생성용(이전 기본값)' },
 	{ value: 'gpt-4o', label: 'gpt-4o', note: '품질과 속도의 균형이 필요한 답글 생성용' },
 	{ value: 'gpt-5.4-mini', label: 'gpt-5.4-mini', note: 'GPT-5 계열의 경량 모델' },
-	{ value: 'gpt-5.4', label: 'gpt-5.4', note: '더 정교한 문맥 반영이 필요할 때 사용' },
+	{ value: 'gpt-5.4', label: 'gpt-5.4', note: '권장 기본값, 고객 의도와 제품 지식 반영이 정교한 답글 생성용' },
 	{ value: 'gpt-5.5', label: 'gpt-5.5', note: '현재 계정에서 조회된 고성능 GPT 모델' },
 ];
 // The reply model is one shared setting stored in the daily auto-draft task config.
 const REPLY_MODEL_SETTING_TASK_ID = 'review_reply_daily_draft';
+const KNOWLEDGE_MANAGEMENT_PATH = '/analytics/sujata-ai/knowledge';
+
+const ReviewKnowledgeValidationPanel = React.lazy(() =>
+	import('./ReviewKnowledgeValidationPanel').then((m) => ({ default: m.ReviewKnowledgeValidationPanel })),
+);
+
+type ReviewWorkArea = 'status' | 'work' | 'settings' | 'history';
+const REVIEW_WORK_AREAS: { id: ReviewWorkArea; label: string }[] = [
+	{ id: 'status', label: '리뷰 현황' },
+	{ id: 'work', label: '리뷰 작업' },
+	{ id: 'settings', label: 'AI 답글 설정' },
+	{ id: 'history', label: '작업 이력' },
+];
 
 const STYLE_CONTROL_IDS = [
 	'greeting_density',
@@ -322,9 +359,19 @@ type Props = {
 	onNavigate?: (path: string) => void;
 };
 
-type ReviewStatusFilter = 'all' | 'new' | 'pending' | 'approved' | 'enrichment_target' | 'completed' | 'rejected';
+type ReviewWorkflowStage = 'unwritten' | 'ai_review_waiting' | 'ai_review_hold' | 'approval_waiting' | 'approved' | 'posted';
+type ReviewStatusFilter =
+	| 'all'
+	| 'new'
+	| 'pending'
+	| 'approved'
+	| 'enrichment_target'
+	| 'completed'
+	| 'rejected'
+	| 'seller_recheck'
+	| ReviewWorkflowStage;
 type ReviewRatingFilter = '1' | '2' | '3' | '4' | '5';
-type ReviewReplyBulkStage = 'generate' | 'approve' | 'reject' | 'submit' | 'backfill';
+type ReviewReplyBulkStage = 'generate' | 'ai_review' | 'ai_recheck' | 'approve' | 'reject' | 'seller_recheck' | 'submit' | 'backfill';
 
 type ReviewCollectStatusItem = ReviewCollectTrackedResponse['items'][number];
 
@@ -333,10 +380,13 @@ type ReviewReplyBulkStagePreviewResponse = {
 	filtered_total: number;
 	filter_summary?: string | null;
 	generate_count: number;
+	ai_review_count: number;
+	ai_recheck_count?: number;
 	approve_count: number;
 	reject_count: number;
 	submit_count: number;
 	backfill_count: number;
+	seller_recheck_count?: number;
 };
 
 type ReviewReplyBulkStageJobResponse = {
@@ -350,10 +400,12 @@ type ReviewReplyBulkStageJobResponse = {
 	pending_targets: number;
 	processed: number;
 	succeeded: number;
+	held?: number;
 	failed: number;
 	skipped: number;
 	existing_reply_completed?: number;
 	existing_reply_enrichment?: number;
+	terminal_completed?: number;
 	cancel_requested?: boolean;
 	detail?: string | null;
 	started_at?: string | null;
@@ -363,11 +415,56 @@ type ReviewReplyBulkStageJobResponse = {
 const REVIEW_ANALYSIS_RATINGS: ReviewRatingFilter[] = ['5', '4', '3', '2', '1'];
 const REVIEW_REPLY_BULK_STAGE_LABELS: Record<ReviewReplyBulkStage, string> = {
 	generate: '미작성 초안 생성',
-	approve: '검토대기 일괄 승인',
+	ai_review: 'AI 검증',
+	ai_recheck: 'AI 보류/불가 재검증',
+	approve: '승인대기 일괄 승인',
 	reject: '검토대기 일괄 반려',
+	seller_recheck: '게시 전 판매자센터 재확인',
 	submit: '승인 답글 자동 게시',
 	backfill: '답글 본문 보강',
 };
+const REVIEW_REPLY_BULK_STAGE_DESCRIPTIONS: Partial<Record<ReviewReplyBulkStage, string>> = {
+	seller_recheck:
+		'승인 완료 → (게시 전 판매자센터 재확인) → 게시: 승인됐지만 판매자센터에 기존 답글이 있는지 아직 확인하지 않은 리뷰입니다. 중복 게시를 막기 위한 확인이며, 실행 전에는 확인 완료로 표시하지 않습니다.',
+	submit:
+		'승인 완료된 답글을 판매자센터에 게시합니다. 리뷰마다 게시 직전에 판매자센터 기존 답글을 확인해, 이미 답글이 있으면 게시하지 않고 확인에 실패하면 게시하지 않습니다. 별도 재확인 단계를 먼저 실행할 필요는 없습니다.',
+	backfill:
+		'관리자 예외 처리: 판매자센터에 기존 답글이 있는 것은 확인했지만 ERP2가 답글 본문을 확보하지 못한 리뷰입니다. 일반 AI 답글 생성·게시 과정에는 포함되지 않습니다.',
+};
+const REVIEW_WORKFLOW_STAGE_DESCRIPTIONS: Record<ReviewWorkflowStage, string> = {
+	unwritten: '미작성: 사용할 답글 초안이 없는 리뷰입니다. 관리자가 반려한 초안(재작성 필요)도 여기에 포함됩니다.',
+	ai_review_waiting: 'AI 검증 대기: 초안은 있지만 현재 본문에 대한 AI 검증 결과가 없습니다.',
+	ai_review_hold: 'AI 보류/불가: 현재 AI 검증이 HOLD 또는 응답 불가인 초안입니다. 재검증하거나 관리자가 검토합니다.',
+	approval_waiting: '승인 대기: AI 검증을 통과(PASS)하고 관리자 승인을 기다리는 초안입니다.',
+	approved: '승인 완료: 승인됐지만 판매자센터 게시가 아직 확인되지 않은 답글입니다.',
+	posted: '게시 완료: 판매자센터에 답글이 실제로 있는 리뷰입니다. ERP2 게시와 기존 답글을 구분해 표시합니다.',
+};
+
+// The DB intermittently fails large reads with a transient shared-memory error; read-only GETs retry once.
+async function getReadOnlyWithRetry(url: string, config?: Parameters<typeof axios.get>[1]) {
+	try {
+		return await axios.get(url, config);
+	} catch (error: any) {
+		const status = Number(error?.response?.status || 0);
+		if (status > 0 && status < 500) throw error;
+		await new Promise((resolve) => setTimeout(resolve, 800));
+		return axios.get(url, config);
+	}
+}
+
+type LatestReviewCollect = {
+	status?: string | null;
+	started_at?: string | null;
+	finished_at?: string | null;
+	rows_written?: number | null;
+};
+
+function formatCollectTime(value?: string | null): string {
+	const date = value ? new Date(value) : null;
+	if (!date || Number.isNaN(date.getTime())) return '-';
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 function navigateToReviewAnalysisPath(path: string): void {
 	window.location.assign(path);
@@ -395,14 +492,14 @@ function getNasApiHost(apiBaseUrl: string): string | null {
 	}
 }
 
-async function buildReplyBackfillRequestConfig(apiBaseUrl: string): Promise<{ headers?: Record<string, string> }> {
+async function buildReplyHostCdpRequestConfig(apiBaseUrl: string): Promise<{ headers?: Record<string, string> }> {
 	const nasHost = getNasApiHost(apiBaseUrl);
 	if (!nasHost) return {};
 	const ip = await discoverNasHostCdpIp({
 		nasHost,
 		requestLocalAgent: async () => {
 			try {
-				const res = await axios.get('http://127.0.0.1:9230/network-info', { timeout: 1500 });
+				const res = await axios.get(`${HOST_AGENT_ORIGIN}/network-info`, { timeout: 1500 });
 				return String(res?.data?.primaryIp || '').trim() || null;
 			} catch {
 				return null;
@@ -419,36 +516,64 @@ async function buildReplyBackfillRequestConfig(apiBaseUrl: string): Promise<{ he
 	return { headers: buildErp2ClientIpHeaders(ip) };
 }
 
-function formatExistingReplySyncSummary(existingReplyCompleted?: number, existingReplyEnrichment?: number): string {
+async function buildReplyBackfillRequestConfig(apiBaseUrl: string): Promise<{ headers?: Record<string, string> }> {
+	return buildReplyHostCdpRequestConfig(apiBaseUrl);
+}
+
+function formatExistingReplySyncSummary(
+	existingReplyCompleted?: number,
+	existingReplyEnrichment?: number,
+	terminalCompleted?: number,
+	succeeded?: number,
+): string {
+	const completed = Number(existingReplyCompleted || 0);
+	const enrichment = Number(existingReplyEnrichment || 0);
+	const terminal = Number(terminalCompleted || 0);
 	const parts: string[] = [];
-	if (Number(existingReplyCompleted || 0) > 0) parts.push(`기존 답글 자동 완료 ${Number(existingReplyCompleted || 0)}건`);
-	if (Number(existingReplyEnrichment || 0) > 0) parts.push(`기존 답글 보강 전이 ${Number(existingReplyEnrichment || 0)}건`);
+	if (completed > 0) parts.push(`기존 답글 자동 완료 ${completed}건`);
+	if (enrichment > 0) parts.push(`기존 답글 보강 전이 ${enrichment}건`);
+	if (terminal > 0) parts.push(`삭제·블라인드 리뷰 완료 ${terminal}건`);
+	if (parts.length && succeeded !== undefined) {
+		parts.unshift(`답글 게시 ${Math.max(Number(succeeded || 0) - completed - enrichment - terminal, 0)}건`);
+	}
 	return parts.join(', ');
 }
 
 function formatBulkSubmitActionMessage(data: ReviewReplyDraftBulkSubmitJobResponse): string {
 	const base = `승인 답글 자동 게시 완료: 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-	const extra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+	const extra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 	return extra ? `${base} (${extra})` : base;
 }
 
 function formatBulkStageActionMessage(data: ReviewReplyBulkStageJobResponse): string {
 	const label = String(data.stage_label || (data.stage ? REVIEW_REPLY_BULK_STAGE_LABELS[data.stage] : '일괄 단계 작업'));
-	const base = `${label} 완료: 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-	const extra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+	const base = data.stage === 'ai_review' || data.stage === 'ai_recheck'
+		? `${label} 완료(이번 작업 누적): 통과 ${data.succeeded}건, 보류 ${Number(data.held || 0)}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`
+		: `${label} 완료: 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
+	const extra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 	return extra ? `${base} (${extra})` : base;
+}
+
+function formatBulkStageProgressMessage(label: string, data: ReviewReplyBulkStageJobResponse, stateLabel: string): string {
+	if (data.stage === 'ai_review' || data.stage === 'ai_recheck') {
+		return `${label} ${stateLabel}: 처리 ${data.processed}건, 통과 ${data.succeeded}건, 보류 ${Number(data.held || 0)}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
+	}
+	return `${label} ${stateLabel}: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
 }
 
 export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAnalysisPath }: Props): JSX.Element {
 	const auth = useMaybeAuth();
 	const [pageTab, setPageTab] = useState<'workbench' | 'knowledge'>('workbench');
+	const [legacyKnowledgeOpen, setLegacyKnowledgeOpen] = useState(false);
+	const [workArea, setWorkArea] = useState<ReviewWorkArea>('work');
+	const workAreaStyle = (area: ReviewWorkArea): React.CSSProperties => ({ display: workArea === area ? 'contents' : 'none' });
 	const initialDateRange = useMemo(() => loadStoredReviewAnalysisDateRange(typeof window === 'undefined' ? undefined : window.localStorage), []);
 	const initialQuery = useMemo(() => readInitialReviewManagementNavigationQuery(window.location.search, initialDateRange), [initialDateRange]);
 	const [trackedProducts, setTrackedProducts] = useState<TrackedProductOption[]>([]);
 	const [trackedLoading, setTrackedLoading] = useState<boolean>(true);
 	const [trackedError, setTrackedError] = useState<string | null>(null);
 	const [selectedProductUrl, setSelectedProductUrl] = useState<string>(initialQuery.productUrl);
-	const [selectedModel, setSelectedModel] = useState<string>('gpt-4o-mini');
+	const [selectedModel, setSelectedModel] = useState<string>('gpt-5.4');
 	const [replyModelSaveError, setReplyModelSaveError] = useState<string | null>(null);
 	const [styleLevel, setStyleLevel] = useState<number>(3);
 	const [customControls, setCustomControls] = useState<Record<string, number>>({
@@ -508,7 +633,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 	const [ratingFilters, setRatingFilters] = useState<ReviewRatingFilter[]>([...REVIEW_ANALYSIS_RATINGS]);
 	const [collectStatusItems, setCollectStatusItems] = useState<ReviewCollectStatusItem[]>([]);
 	const [collectStatusCollapsed, setCollectStatusCollapsed] = useState<boolean>(true);
-	const [settingsCollapsed, setSettingsCollapsed] = useState<boolean>(false);
+	const [latestCollect, setLatestCollect] = useState<LatestReviewCollect | null>(null);
 	const activeProductUrl = selectedProductUrl;
 	const isAdminRole = roleLevel === 'superadmin' || roleLevel === 'ops_admin';
 	const isSuperAdminRole = roleLevel === 'superadmin';
@@ -563,17 +688,20 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 		let alive = true;
 		(async () => {
 			try {
-				const res = await axios.get(`${apiBaseUrl}/collection/tasks`, {
-					params: { include_pending: false, include_coverage: false },
-					timeout: 30000,
-				});
-				const tasks = Array.isArray(res.data?.tasks) ? res.data.tasks : [];
-				const savedModel = String(
-					tasks.find((task: any) => task?.task_id === REPLY_MODEL_SETTING_TASK_ID)?.automation_config?.effective_model || '',
-				).trim();
+				const res = await axios.get(`${apiBaseUrl}/collection/tasks/${REPLY_MODEL_SETTING_TASK_ID}`, { timeout: 30000 });
+				const savedModel = String(res.data?.task?.automation_config?.effective_model || '').trim();
 				if (alive && REPLY_MODEL_OPTIONS.some((item) => item.value === savedModel)) setSelectedModel(savedModel);
 			} catch {
 				// Keep the local default when the shared setting cannot be read.
+			}
+		})();
+		(async () => {
+			try {
+				const res = await axios.get(`${apiBaseUrl}/collection/tasks/reviews_collect`, { timeout: 30000 });
+				const job = res.data?.task?.latest_job;
+				if (alive && job && typeof job === 'object') setLatestCollect(job as LatestReviewCollect);
+			} catch {
+				// The latest-collection summary is optional.
 			}
 		})();
 		return () => {
@@ -657,12 +785,12 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			setPresetLoading(true);
 			setPresetError(null);
 			try {
-				const res = await axios.get(`${apiBaseUrl}/reviews/reply-style/preset-recommendations`, {
+				const res = await getReadOnlyWithRetry(`${apiBaseUrl}/reviews/reply-style/preset-recommendations`, {
 					params: productUrl ? { product_url: productUrl } : undefined,
 				});
 				setPresetRecommendation(res.data as ReviewReplyStylePresetRecommendationResponse);
-			} catch (error: any) {
-				setPresetError(String(error?.message || '스타일 프리셋 정보를 불러오지 못했습니다.'));
+			} catch {
+				setPresetError('스타일 프리셋 정보를 일시적으로 불러오지 못했습니다.');
 			} finally {
 				setPresetLoading(false);
 			}
@@ -675,12 +803,12 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			setCorpusLoading(true);
 			setCorpusError(null);
 			try {
-				const res = await axios.get(`${apiBaseUrl}/reviews/reply-style/corpus-summary`, {
+				const res = await getReadOnlyWithRetry(`${apiBaseUrl}/reviews/reply-style/corpus-summary`, {
 					params: productUrl ? { product_url: productUrl, limit: 200 } : { limit: 200 },
 				});
 				setCorpusSummary(res.data as ReviewReplyStyleCorpusSummaryResponse);
-			} catch (error: any) {
-				setCorpusError(String(error?.message || '답글 코퍼스 요약을 불러오지 못했습니다.'));
+			} catch {
+				setCorpusError('스타일 학습 현황을 일시적으로 불러오지 못했습니다.');
 			} finally {
 				setCorpusLoading(false);
 			}
@@ -1153,7 +1281,10 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 				setActionMessage('반려 사유를 저장하고 GPT가 새 초안을 작성했습니다.');
 				await loadWorkbench(activeProductUrl, dateFrom, dateTo, { overwriteDraftIds: 'all' });
 			} catch (error: any) {
-				setActionError(String(error?.response?.data?.detail ?? error?.message ?? '초안 반려에 실패했습니다.'));
+				const detail = String(error?.response?.data?.detail ?? error?.message ?? '초안 반려에 실패했습니다.');
+				setActionError(
+					detail === 'draft_status_transition_not_allowed' ? '이미 게시됐거나 실패한 초안은 반려할 수 없습니다. (draft_status_transition_not_allowed)' : detail,
+				);
 			} finally {
 				setStatusUpdatingId(null);
 			}
@@ -1292,7 +1423,8 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			setActionMessage(null);
 			setActionError(null);
 			try {
-				const res = await roleProtectedPost<ReviewReplyDraftSubmitResponse>(`${apiBaseUrl}/reviews/reply-drafts/submit`, { draft_id: draftId });
+				const requestConfig = await buildReplyHostCdpRequestConfig(apiBaseUrl);
+				const res = await roleProtectedPost<ReviewReplyDraftSubmitResponse>(`${apiBaseUrl}/reviews/reply-drafts/submit`, { draft_id: draftId }, requestConfig);
 				const data = res.data as ReviewReplyDraftSubmitResponse;
 				setActionError(null);
 				setActionMessage(`자동 게시 완료: ${String(data.detail || '판매자센터에 답글을 등록했습니다.')}`);
@@ -1341,7 +1473,8 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			const targetJobId = String(jobId || '').trim();
 			let lastMessage = '';
 			let transientErrorCount = 0;
-			const deadline = Date.now() + BULK_JOB_POLL_TIMEOUT_MS;
+			let lastProcessed: number | null = null;
+			let deadline = Date.now() + BULK_JOB_POLL_TIMEOUT_MS;
 			while (Date.now() < deadline) {
 				let data: ReviewReplyDraftBulkSubmitJobResponse;
 				try {
@@ -1365,10 +1498,19 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 				}
 				const detail = String(data.detail || '').trim();
 				if (String(data.status || '').toUpperCase() === 'STARTED') {
+					const jobId = String(data.job_id || targetJobId || '').trim();
+					if (jobId) setBulkSubmitJobId(jobId);
+					setBulkSubmitLoading(true);
+					setBulkSubmitStopping(Boolean(data.cancel_requested));
+					if (lastProcessed === null) setActionError(null);
+					if (lastProcessed !== Number(data.processed || 0)) {
+						lastProcessed = Number(data.processed || 0);
+						deadline = Date.now() + BULK_JOB_POLL_TIMEOUT_MS;
+					}
 					const progressBase = data.cancel_requested
 						? '승인 답글 자동 게시 중지 요청을 보냈습니다. 현재 처리 중인 건까지 마무리한 뒤 멈춥니다.'
 						: `승인 답글 자동 게시 진행 중: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-					const progressExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+					const progressExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 					const progressMessage = !data.cancel_requested && progressExtra ? `${progressBase} (${progressExtra})` : progressBase;
 					if (progressMessage !== lastMessage) {
 						setActionMessage(progressMessage);
@@ -1384,9 +1526,9 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 					setActionError(detail || '승인 답글 자동 게시에 실패했습니다.');
 				} else if (String(data.status || '').toUpperCase() === 'CANCELLED') {
 					const cancelBase = `승인 답글 자동 게시 중단됨: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-					const cancelExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+					const cancelExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 					setActionMessage(cancelExtra ? `${cancelBase} (${cancelExtra})` : cancelBase);
-				} else if (data.processed > 0 || data.succeeded > 0 || data.failed > 0 || data.skipped > 0) {
+				} else if (data.processed > 0 || data.succeeded > 0 || Number(data.held || 0) > 0 || data.failed > 0 || data.skipped > 0) {
 					setActionMessage(formatBulkSubmitActionMessage(data));
 				} else {
 					setActionMessage(detail || '자동 게시할 승인 답글이 없습니다.');
@@ -1397,7 +1539,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			setBulkSubmitJobId(null);
 			setBulkSubmitLoading(false);
 			setBulkSubmitStopping(false);
-			setActionError('승인 답글 자동 게시 상태 확인이 지연되고 있습니다. 잠시 후 새로고침해 주세요.');
+			setActionError('승인 답글 자동 게시가 30분 동안 진행되지 않아 화면 확인을 멈췄습니다. 새로고침해 서버 작업 상태를 확인해 주세요.');
 		},
 		[activeProductUrl, apiBaseUrl, dateFrom, dateTo, loadWorkbench, roleProtectedGet],
 	);
@@ -1444,6 +1586,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 				if (String(data.status || '').toUpperCase() !== 'STARTED') return;
 				const jobId = String(data.job_id || '').trim();
 				setBulkSubmitLoading(true);
+				setBulkSubmitStopping(Boolean(data.cancel_requested));
 				setBulkSubmitJobId(jobId || null);
 				void pollBulkSubmitJob(jobId || null);
 			} catch {
@@ -1472,17 +1615,18 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 		setActionMessage(null);
 		setActionError(null);
 		try {
+			const requestConfig = await buildReplyHostCdpRequestConfig(apiBaseUrl);
 			const res = await roleProtectedPost<ReviewReplyDraftBulkSubmitJobResponse>(
 				`${apiBaseUrl}/reviews/reply-drafts/bulk-submit/start`,
 				{ limit: 0 },
-				undefined,
+				requestConfig,
 			);
 			const data = res.data as ReviewReplyDraftBulkSubmitJobResponse;
 			const jobId = String(data.job_id || '').trim();
 			if (String(data.status || '').toUpperCase() === 'STARTED' && jobId) {
 				setBulkSubmitJobId(jobId);
 				const startBase = `승인 답글 자동 게시 진행 중: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-				const startExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+				const startExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 				setActionMessage(startExtra ? `${startBase} (${startExtra})` : startBase);
 				await pollBulkSubmitJob(jobId);
 				return;
@@ -1555,7 +1699,8 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			const targetJobId = String(jobId || '').trim();
 			let lastMessage = '';
 			let transientErrorCount = 0;
-			const deadline = Date.now() + BULK_JOB_POLL_TIMEOUT_MS;
+			let lastProcessed: number | null = null;
+			let deadline = Date.now() + BULK_JOB_POLL_TIMEOUT_MS;
 			while (Date.now() < deadline) {
 				let data: ReviewReplyBulkStageJobResponse;
 				try {
@@ -1580,10 +1725,20 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 				const label = String(data.stage_label || (data.stage ? REVIEW_REPLY_BULK_STAGE_LABELS[data.stage] : '일괄 단계 작업'));
 				const detail = String(data.detail || '').trim();
 				if (String(data.status || '').toUpperCase() === 'STARTED') {
+					const jobId = String(data.job_id || targetJobId || '').trim();
+					if (jobId) setBulkStageJobId(jobId);
+					setBulkStageRunning(true);
+					setBulkStageStopping(Boolean(data.cancel_requested));
+					setBulkStageRunningStage((data.stage as ReviewReplyBulkStage | null) || null);
+					if (lastProcessed === null) setActionError(null);
+					if (lastProcessed !== Number(data.processed || 0)) {
+						lastProcessed = Number(data.processed || 0);
+						deadline = Date.now() + BULK_JOB_POLL_TIMEOUT_MS;
+					}
 					const progressBase = data.cancel_requested
-						? `${label} 중지 요청 중: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`
-						: `${label} 진행 중: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-					const progressExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+						? formatBulkStageProgressMessage(label, data, '중지 요청 중')
+						: formatBulkStageProgressMessage(label, data, '진행 중');
+					const progressExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 					const progressMessage = !data.cancel_requested && progressExtra ? `${progressBase} (${progressExtra})` : progressBase;
 					if (progressMessage !== lastMessage) {
 						setActionMessage(progressMessage);
@@ -1599,8 +1754,10 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 				if (String(data.status || '').toUpperCase() === 'FAILED') {
 					setActionError(detail || `${label}에 실패했습니다.`);
 				} else if (String(data.status || '').toUpperCase() === 'CANCELLED') {
-					const cancelBase = `${label} 중단됨: 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-					const cancelExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+					const cancelBase = data.stage === 'ai_review' || data.stage === 'ai_recheck'
+						? `${label} 중단됨: 통과 ${data.succeeded}건, 보류 ${Number(data.held || 0)}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`
+						: `${label} 중단됨: 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
+					const cancelExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 					setActionMessage(cancelExtra ? `${cancelBase} (${cancelExtra})` : cancelBase);
 				} else if (data.processed > 0 || data.succeeded > 0 || data.failed > 0 || data.skipped > 0) {
 					setActionMessage(formatBulkStageActionMessage(data));
@@ -1615,7 +1772,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			setBulkStageStopping(false);
 			setBulkStageJobId(null);
 			setBulkStageRunningStage(null);
-			setActionError('슈퍼관리자 일괄 단계 작업 상태 확인이 지연되고 있습니다. 잠시 후 새로고침해 주세요.');
+			setActionError('슈퍼관리자 일괄 단계 작업이 30분 동안 진행되지 않아 화면 확인을 멈췄습니다. 새로고침해 서버 작업 상태를 확인해 주세요.');
 		},
 		[activeProductUrl, apiBaseUrl, dateFrom, dateTo, loadBulkStagePreview, loadWorkbench, roleProtectedGet],
 	);
@@ -1692,9 +1849,12 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			}
 			const countMap = {
 				generate: Number(bulkStagePreview?.generate_count || 0),
+				ai_review: Number(bulkStagePreview?.ai_review_count || 0),
+				ai_recheck: Number(bulkStagePreview?.ai_recheck_count || 0),
 				approve: Number(bulkStagePreview?.approve_count || 0),
 				reject: Number(bulkStagePreview?.reject_count || 0),
 				submit: Number(bulkStagePreview?.submit_count || 0),
+				seller_recheck: Number(bulkStagePreview?.seller_recheck_count || 0),
 				backfill: Number(bulkStagePreview?.backfill_count || 0),
 			};
 			const targetCount = countMap[stage];
@@ -1712,7 +1872,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 			setActionMessage(null);
 			setActionError(null);
 			try {
-				const requestConfig = stage === 'backfill' ? await buildReplyBackfillRequestConfig(apiBaseUrl) : undefined;
+				const requestConfig = stage === 'backfill' || stage === 'seller_recheck' || stage === 'submit' ? await buildReplyHostCdpRequestConfig(apiBaseUrl) : undefined;
 				const res = await roleProtectedPost<ReviewReplyBulkStageJobResponse>(
 					`${apiBaseUrl}/reviews/reply-bulk-stage/start`,
 					buildBulkStageRequestPayload(stage),
@@ -1722,8 +1882,8 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 				const jobId = String(data.job_id || '').trim();
 				if (String(data.status || '').toUpperCase() === 'STARTED' && jobId) {
 					setBulkStageJobId(jobId);
-					const startBase = `${label} 진행 중: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
-					const startExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment);
+					const startBase = formatBulkStageProgressMessage(label, data, '진행 중');
+					const startExtra = formatExistingReplySyncSummary(data.existing_reply_completed, data.existing_reply_enrichment, data.terminal_completed, data.succeeded);
 					setActionMessage(startExtra ? `${startBase} (${startExtra})` : startBase);
 					await pollBulkStageJob(jobId);
 					return;
@@ -1782,27 +1942,75 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 		rejection_history_count: 0,
 	};
 
-	const statusFilters: Array<{ id: ReviewStatusFilter; label: string }> = [
+	const workflowFlow: Array<{ id: ReviewStatusFilter; label: string; actionBefore?: string }> = [
 		{ id: 'all', label: '전체' },
-		{ id: 'new', label: '미작성' },
-		{ id: 'pending', label: '검토대기' },
-		{ id: 'approved', label: '승인' },
-		{ id: 'enrichment_target', label: '답글 보강' },
-		{ id: 'completed', label: '완료' },
-		{ id: 'rejected', label: '반려' },
+		{ id: 'unwritten', label: '미작성', actionBefore: '수집' },
+		{ id: 'ai_review_waiting', label: 'AI 검증 대기', actionBefore: '답글 작성' },
+		{ id: 'approval_waiting', label: '승인 대기', actionBefore: 'AI 검증' },
+		{ id: 'approved', label: '승인 완료', actionBefore: '승인' },
+		{ id: 'posted', label: '게시 완료', actionBefore: '게시' },
 	];
 	const statusFilterCounts = useMemo(
-		() => ({
+		(): Record<string, number> => ({
 			all: Number(dashboard.total_reviews || 0),
-			new: Number(dashboard.new_reviews || 0),
-			pending: Number(dashboard.draft_pending_count || 0),
+			unwritten: Number(dashboard.unwritten_count || 0),
+			ai_review_waiting: Number(dashboard.ai_review_waiting_count || 0),
+			ai_review_hold: Number(dashboard.ai_review_hold_count || 0),
+			approval_waiting: Number(dashboard.approval_waiting_count || 0),
 			approved: Number(dashboard.approved_count || 0),
-			enrichment_target: Number(dashboard.enrichment_target_count || 0),
-			completed: Number(dashboard.completed_count || 0),
-			rejected: Number(dashboard.rejected_count || 0),
+			posted: Number(dashboard.posted_count || 0),
 		}),
 		[dashboard],
 	);
+	const workflowSubLabel = (id: ReviewStatusFilter): string => {
+		if (id === 'unwritten') {
+			const rewrite = Number(dashboard.rewrite_needed_count || 0);
+			return rewrite > 0 ? ` (재작성 필요 ${rewrite})` : '';
+		}
+		if (id === 'posted') {
+			const parts = [`ERP2 ${Number(dashboard.posted_erp2_count || 0)}`, `기존 ${Number(dashboard.posted_existing_count || 0)}`];
+			const enrichment = Number(dashboard.posted_enrichment_count || 0);
+			if (enrichment > 0) parts.push(`본문 보강 ${enrichment}`);
+			return ` (${parts.join(' · ')})`;
+		}
+		return '';
+	};
+	const statsReady = !!workbench || !workbenchLoading;
+	const actionNeededCount =
+		['unwritten', 'ai_review_waiting', 'ai_review_hold', 'approval_waiting', 'approved'].reduce((sum, key) => sum + Number(statusFilterCounts[key] || 0), 0);
+	const recentRange = defaultReviewAnalysisDateRange();
+	const isStaleRange = dateTo < recentRange.from;
+	const showRecentRange = () => {
+		setDateFrom(recentRange.from);
+		setDateTo(recentRange.to);
+	};
+	const openWorkFilter = (filter: ReviewStatusFilter) => {
+		setStatusFilter(filter);
+		setWorkArea('work');
+	};
+	const renderStatusKpi = (label: string, rawValue: number | undefined, tone: string, filter?: ReviewStatusFilter, hint?: string, emphasize = true) => {
+		const value = Number(rawValue || 0);
+		const content = (
+			<>
+				<div className="review-analysis-stat-label">{label}</div>
+				<div className="review-analysis-stat-value">{statsReady ? `${value}건` : <span className="rw-skeleton" />}</div>
+				{hint && value > 0 ? <div className="rw-kpi-hint">{hint}</div> : null}
+			</>
+		);
+		const className = `review-analysis-stat rw-kpi ${tone}${emphasize && hint && value > 0 ? ' is-action' : ''}`;
+		return filter ? (
+			<button type="button" className={className} onClick={() => openWorkFilter(filter)}>
+				{content}
+			</button>
+		) : (
+			<div className={className}>{content}</div>
+		);
+	};
+	const renderRating = (rating: number | string | null | undefined) => {
+		const value = Number(rating);
+		if (rating === null || rating === undefined || rating === '' || !Number.isFinite(value)) return '-';
+		return <span className={value <= 2 ? 'rw-rating is-low' : 'rw-rating'}>{`★ ${value}`}</span>;
+	};
 	const allRatingsSelected = ratingFilters.length === REVIEW_ANALYSIS_RATINGS.length;
 	const toggleAllRatingFilters = useCallback(() => {
 		preserveWindowScroll(() => {
@@ -1824,7 +2032,8 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 	}, []);
 	const workbenchItems = useMemo(() => {
 		return rawWorkbenchItems.filter((item) => {
-			const matchesStatus = statusFilter === 'all' || item.reply_status === statusFilter;
+			const matchesStatus =
+				statusFilter === 'all' || item.reply_status === statusFilter || (item.workflow_stage || 'unwritten') === statusFilter;
 			if (!matchesStatus) return false;
 			if (rejectionHistoryOnly && !item.has_rejection_history) return false;
 			const normalizedRating = normalizeReviewRatingFilterValue(item.rating);
@@ -1834,211 +2043,67 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 	}, [rawWorkbenchItems, ratingFilters, rejectionHistoryOnly, statusFilter]);
 
 	return (
-		<div className="review-analysis-page">
-			<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+		<div className="review-analysis-page rw-root">
+			<div className="rw-page-tabs">
 				<button
 					type="button"
 					className={`submenu-tab${pageTab === 'workbench' ? ' submenu-tab-active' : ''}`}
 					onClick={() => setPageTab('workbench')}
 				>
-					리뷰 작업
+					리뷰 업무
 				</button>
 				<button
 					type="button"
 					className={`submenu-tab${pageTab === 'knowledge' ? ' submenu-tab-active' : ''}`}
 					onClick={() => setPageTab('knowledge')}
 				>
-					Knowledge 검증
+					지식 검증
 				</button>
 			</div>
 			{pageTab === 'knowledge' ? (
-				<ReviewKnowledgeValidationPanel
-					apiBaseUrl={apiBaseUrl}
-					roleProtectedGet={roleProtectedGet}
-					roleProtectedPost={roleProtectedPost}
-				/>
+				<>
+					<section className="card rw-panel" aria-label="knowledge-moved-notice">
+						<div className="rw-panel-title">지식 검증은 지식 관리로 이동했습니다</div>
+						<div className="rw-setting-note">기존 검증 기록은 그대로 유지됩니다.</div>
+						<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+							<a className="btn-primary" href={KNOWLEDGE_MANAGEMENT_PATH}>
+								지식 관리 열기
+							</a>
+							<button type="button" className="btn-ghost" aria-expanded={legacyKnowledgeOpen} onClick={() => setLegacyKnowledgeOpen((v) => !v)}>
+								{legacyKnowledgeOpen ? '기존 화면 닫기' : '기존 화면 열기 (전환 기간)'}
+							</button>
+						</div>
+					</section>
+					{legacyKnowledgeOpen ? (
+						<React.Suspense fallback={<div className="rw-empty">불러오는 중…</div>}>
+							<ReviewKnowledgeValidationPanel
+								apiBaseUrl={apiBaseUrl}
+								roleProtectedGet={roleProtectedGet}
+								roleProtectedPost={roleProtectedPost}
+							/>
+						</React.Suspense>
+					) : null}
+				</>
 			) : null}
 			<div style={{ display: pageTab === 'workbench' ? 'contents' : 'none' }}>
-			<section className="card">
-				<div className="review-dashboard-header">
-					<div>
-						<div className="card-title">리뷰 작업 대시보드</div>
-						<div className="card-caption">조회 기간 기준으로 전체 리뷰를 최신순으로 검토하고 답글 초안을 관리합니다.</div>
-					</div>
+			<header className="rw-header">
+				<div>
+					<h2 className="rw-title">리뷰 작업 대시보드</h2>
+					{activeProductUrl ? (
+						<div className="rw-chips">
+							<span className="rw-chip">
+								{`선택 상품 필터: ${selectedTrackedProduct?.productTitle || selectedTrackedProduct?.productUrl || activeProductUrl}`}
+								<button type="button" className="rw-chip-btn" aria-label="상품 필터 해제" onClick={() => setSelectedProductUrl('')}>
+									✕
+								</button>
+							</span>
+						</div>
+					) : null}
+					{trackedError ? <div className="review-analysis-inline-error">{trackedError}</div> : null}
 				</div>
-				<ContextBar
-					contextLines={[
-						`조회/수집 기간 ${dateFrom} ~ ${dateTo}`,
-						...(activeProductUrl
-							? [`선택 상품 필터: ${selectedTrackedProduct?.productTitle || selectedTrackedProduct?.productUrl || activeProductUrl}`]
-							: []),
-					]}
-					actions={[
-						...(activeProductUrl
-							? [
-									{
-										label: '상품 필터 해제',
-										onClick: () => setSelectedProductUrl(''),
-									},
-							  ]
-							: []),
-						{ label: '리뷰 분석에서 보기', onClick: moveToAnalysis },
-					]}
-				/>
-			</section>
-
-			<section className="review-dashboard-grid">
-				<div className="review-analysis-stat">
-					<div className="review-analysis-stat-label">새로운 리뷰</div>
-					<div className="review-analysis-stat-value">{dashboard.new_reviews}건</div>
-				</div>
-				<div className="review-analysis-stat">
-					<div className="review-analysis-stat-label">답글 미작성</div>
-					<div className="review-analysis-stat-value">{dashboard.unreplied_count}건</div>
-				</div>
-				<div className="review-analysis-stat">
-					<div className="review-analysis-stat-label">검토대기 초안</div>
-					<div className="review-analysis-stat-value">{dashboard.draft_pending_count}건</div>
-				</div>
-				<div className="review-analysis-stat">
-					<div className="review-analysis-stat-label">보강 대상</div>
-					<div className="review-analysis-stat-value">{dashboard.enrichment_target_count}건</div>
-				</div>
-				<div className="review-analysis-stat">
-					<div className="review-analysis-stat-label">답글 완료</div>
-					<div className="review-analysis-stat-value">{dashboard.completed_count}건</div>
-				</div>
-				<div className="review-analysis-stat">
-					<div className="review-analysis-stat-label">현재 반려</div>
-					<div className="review-analysis-stat-value">{dashboard.rejected_count}건</div>
-				</div>
-				<div className="review-analysis-stat">
-					<div className="review-analysis-stat-label">반려 이력 있음</div>
-					<div className="review-analysis-stat-value">{dashboard.rejection_history_count}건</div>
-				</div>
-			</section>
-
-			<section className="card">
-				<div className="review-collapsible-header">
-					<div>
-						<div className="card-title">세부 생성 옵션</div>
-						<div className="card-caption">모델, 스타일, 코퍼스 정보를 접어서 관리할 수 있습니다.</div>
-					</div>
-					<button type="button" className="btn-ghost" aria-label="세부 생성 옵션 토글" onClick={() => setSettingsCollapsed((prev) => !prev)}>
-						{settingsCollapsed ? '펼치기' : '접기'}
-					</button>
-				</div>
-				{settingsCollapsed ? null : (
-					<div className="review-analysis-grid">
-						<article className="review-analysis-card">
-							<div className="card-title">답글 생성 설정</div>
-							<div className="card-caption">현재 상품 필터를 기준으로 신규 리뷰 초안을 생성합니다. 상품을 선택하지 않으면 현재 조회 범위 전체를 대상으로 생성합니다.</div>
-							{trackedError ? <div className="review-analysis-inline-error">{trackedError}</div> : null}
-							<div className="review-form-grid">
-								<label className="review-form-field review-form-field-small">
-									<span>생성 건수</span>
-									<input
-										aria-label="생성 건수"
-										className="review-input"
-										type="number"
-										min={1}
-										max={30}
-										value={batchSize}
-										onChange={(e) => setBatchSize(Number(e.target.value || 10))}
-									/>
-								</label>
-							</div>
-							<label className="review-form-field">
-								<span>답글 생성 모델</span>
-								<select aria-label="답글 생성 모델" className="review-input" value={selectedModel} onChange={(e) => void changeReplyModel(e.target.value)}>
-									{REPLY_MODEL_OPTIONS.map((item) => (
-										<option key={item.value} value={item.value}>{item.label}</option>
-									))}
-								</select>
-							</label>
-							<div className="card-caption">{`권장 모델: ${selectedModel} · ${REPLY_MODEL_OPTIONS.find((item) => item.value === selectedModel)?.note || '선택한 모델 규격에 맞춰 토큰 파라미터를 자동 조정합니다.'} · 선택한 모델은 저장되어 자동 초안에도 같이 쓰입니다.`}</div>
-							{replyModelSaveError ? <div className="card-caption" style={{ color: '#b91c1c' }}>{replyModelSaveError}</div> : null}
-							{selectedTrackedProduct ? (
-								<div className="review-analysis-bullets" style={{ marginTop: 10 }}>
-									<div>
-										<strong>연결 키워드:</strong> {selectedTrackedProduct.keywords.join(', ') || '-'}
-									</div>
-								</div>
-							) : null}
-							<div className="card-caption" style={{ marginTop: 12 }}>스타일 단계</div>
-							<div className="review-style-levels" role="group" aria-label="답글 스타일 단계">
-								{(presetRecommendation?.presets || []).map((preset) => (
-									<button
-										key={preset.id}
-										type="button"
-										className={preset.level === styleLevel ? 'btn-primary review-style-level-btn' : 'btn-ghost review-style-level-btn'}
-										onClick={() => {
-											setStyleLevel(preset.level);
-											if (preset.id !== 'custom') setCustomControls({ ...(preset.controls || {}) });
-										}}
-									>
-										<span>{preset.id === 'custom' ? '사용자정의' : `${preset.level}단계`}</span>
-										<strong>{preset.name}</strong>
-									</button>
-								))}
-							</div>
-							<div className="review-preset-panel">
-								<div className="review-preset-summary">{presetLoading ? '프리셋 정보를 불러오는 중...' : selectedPreset?.summary || '프리셋 정보가 없습니다.'}</div>
-								<div className="review-preset-controls">
-									{STYLE_CONTROL_IDS.map((controlId) => (
-										<div key={controlId} className="review-preset-control-row">
-											<span>{labelReviewStyleControl(controlId)}</span>
-											{styleLevel === 6 ? (
-												<select
-													aria-label={`스타일 ${labelReviewStyleControl(controlId)}`}
-													className="review-control-select"
-													value={activeControls[controlId] ?? 3}
-													onChange={(e) => setCustomControls((prev) => ({ ...prev, [controlId]: Number(e.target.value || 3) }))}
-												>
-													{[1, 2, 3, 4, 5].map((score) => (
-														<option key={score} value={score}>{score}</option>
-													))}
-												</select>
-											) : (
-												<strong>{`${activeControls[controlId] ?? 3}/5`}</strong>
-											)}
-										</div>
-									))}
-								</div>
-							</div>
-						</article>
-
-						<article className="review-analysis-card">
-							<div className="card-title">스타일 코퍼스</div>
-							<div className="card-caption">실제 답글과 승인 초안을 바탕으로 현재 톤을 요약합니다.</div>
-							{presetError ? <div className="review-analysis-inline-error">{presetError}</div> : null}
-							{corpusError ? <div className="review-analysis-inline-error">{corpusError}</div> : null}
-							<div className="review-analysis-stat-grid">
-								<div className="review-analysis-stat"><div className="review-analysis-stat-label">학습 코퍼스</div><div className="review-analysis-stat-value">{corpusLoading ? '불러오는 중...' : `${corpusSummary?.total_examples ?? 0}건`}</div></div>
-								<div className="review-analysis-stat"><div className="review-analysis-stat-label">실제 답글 / 승인 초안</div><div className="review-analysis-stat-value">{`${corpusSummary?.source_counts?.actual_reply ?? 0} / ${corpusSummary?.source_counts?.approved_draft ?? 0}`}</div></div>
-								<div className="review-analysis-stat"><div className="review-analysis-stat-label">중복 템플릿</div><div className="review-analysis-stat-value">{`${corpusSummary?.duplicate_examples ?? 0}건`}</div></div>
-								<div className="review-analysis-stat"><div className="review-analysis-stat-label">현재 프리셋</div><div className="review-analysis-stat-value">{selectedPreset?.name || '-'}</div></div>
-							</div>
-							<div className="review-analysis-bullets">
-								{(presetRecommendation?.recommended_fields || []).map((field) => (
-									<div key={field.id}>
-										<strong>{field.label}</strong>
-										<div>{field.description}</div>
-										<div className="review-analysis-field-why">{field.why}</div>
-									</div>
-								))}
-							</div>
-						</article>
-					</div>
-				)}
-			</section>
-
-			<section className="card">
-				<div className="card-title">전체 리뷰 표</div>
-				<div className="card-caption">기본 정렬은 최신순이며, 스마트스토어에서 찾기 쉽게 모든 리뷰를 한 표로 보여줍니다.</div>
-				<div className="review-top-toolbar">
-					<label className="review-form-field">
-						<span>대상 추적 상품</span>
+				<div className="rw-header-filters">
+					<label className="rw-field">
+						<span>상품</span>
 						<select
 							aria-label="대상 추적 상품"
 							className="review-input"
@@ -2054,7 +2119,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 							))}
 						</select>
 					</label>
-					<div className="review-top-toolbar-date">
+					<div className="rw-date">
 						<SalesDateRangeControls
 							fromYmd={dateFrom}
 							toYmd={dateTo}
@@ -2065,38 +2130,89 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 							compact
 						/>
 					</div>
+					<button type="button" className="btn-ghost" onClick={moveToAnalysis}>
+						리뷰 분석에서 보기
+					</button>
 				</div>
-				<div className="review-analysis-actions">
-					<button type="button" className="btn-ghost" onClick={() => void runCollectForAll()} disabled={trackedProducts.length === 0 || collectTrackedLoading}>{collectTrackedLoading ? '전체 상품 수집 중...' : '전체 상품 리뷰 수집'}</button>
-					<button type="button" className="btn-ghost" onClick={() => void runImportSmartstoreFile()} disabled={!reviewUploadFile || importLoading}>{importLoading ? '업로드 중...' : '스마트스토어 리뷰 업로드'}</button>
-					<button type="button" className="btn-ghost" onClick={() => void runReplyBackfill()} disabled={replyBackfillLoading}>{replyBackfillLoading ? '본문 보강 중...' : '답글 본문 보강'}</button>
-					{isOpsAdminRole ? (
-						<button type="button" className="btn-ghost" onClick={() => void runBulkSubmit()} disabled={bulkSubmitStopping}>{bulkSubmitLoading ? (bulkSubmitStopping ? '승인건 자동 게시 중지 요청 중...' : '승인건 자동 게시 중지') : '승인건 일괄 자동 게시'}</button>
+			</header>
+
+			<nav aria-label="리뷰 업무 화면" className="rw-tabs">
+				{REVIEW_WORK_AREAS.map((area) => {
+					const badge = area.id === 'work' ? actionNeededCount : area.id === 'history' ? Number(dashboard.rejection_history_count || 0) : 0;
+					return (
+						<button key={area.id} type="button" className="rw-tab" aria-pressed={workArea === area.id} onClick={() => setWorkArea(area.id)}>
+							{area.label}
+							{badge > 0 ? (
+								<span className={area.id === 'work' ? 'rw-badge' : 'rw-badge is-muted'} aria-hidden="true">
+									{badge.toLocaleString()}
+								</span>
+							) : null}
+						</button>
+					);
+				})}
+			</nav>
+
+			<div style={workAreaStyle('status')}>
+			<section className={actionNeededCount > 0 ? 'rw-hero' : 'rw-hero is-clear'} aria-label="처리 필요 요약">
+				<div>
+					<div className="rw-hero-label">{actionNeededCount > 0 ? '지금 처리할 리뷰' : '이 기간에 처리할 리뷰가 없습니다'}</div>
+					<div className="rw-hero-value">
+						{statsReady ? actionNeededCount.toLocaleString() : <span className="rw-skeleton" />}
+						<small>건</small>
+					</div>
+					<div className="rw-hero-meta">
+						{`조회 기간 ${dateFrom} ~ ${dateTo} · 전체 ${Number(dashboard.total_reviews || 0).toLocaleString()}건`}
+						{latestCollect ? ` · 최근 자동 수집 ${formatCollectTime(latestCollect.finished_at || latestCollect.started_at)}` : ''}
+					</div>
+				</div>
+				<div className="rw-hero-actions">
+					{isStaleRange ? (
+						<button type="button" className="btn-ghost rw-hero-cta" onClick={showRecentRange}>
+							최근 7일 보기
+						</button>
 					) : null}
-					<button type="button" className="btn-primary" onClick={() => void runGenerateBatch()} disabled={generateLoading}>{generateLoading ? '초안 생성 중...' : '신규 리뷰 초안 생성'}</button>
-					<button type="button" className="btn-ghost" onClick={() => void runRegeneratePendingDrafts()} disabled={regenerateLoading || rawWorkbenchItems.filter((item) => item.reply_status === 'pending' && item.draft_id).length === 0}>{regenerateLoading ? '재생성 중...' : '검토대기 초안 재생성'}</button>
-					<button type="button" className="btn-ghost" onClick={() => void loadWorkbench(activeProductUrl, dateFrom, dateTo)} disabled={workbenchLoading}>리뷰 목록 새로고침</button>
+					<button type="button" className="btn-primary rw-hero-cta" onClick={() => setWorkArea('work')}>
+						리뷰 작업 시작
+					</button>
 				</div>
-				<div className="review-upload-toolbar">
-					<label className="review-form-field">
-						<span>초기 리뷰 파일</span>
-						<input
-							aria-label="스마트스토어 리뷰 파일"
-							className="review-input"
-							type="file"
-							accept=".csv,.xlsx,.xls"
-							onChange={(e) => setReviewUploadFile(e.target.files?.[0] ?? null)}
-						/>
-					</label>
-				</div>
-				<div className="card-caption">리뷰 수집은 선택 상품과 무관하게 전체 활성 추적 상품을 현재 조회 기간 기준으로 순차 수집합니다. 과거 대량 보강은 스마트스토어센터 리뷰관리에서 기간을 선택해 내려받은 CSV/XLSX를 업로드하세요. 상품번호가 추적 상품과 일치하면 실제 상품 URL로 저장하고, `답글여부=Y`인 리뷰만 판매자센터 본문 보강 대상으로 잡습니다.</div>
-				{actionMessage ? <div className="review-analysis-inline-success">{actionMessage}</div> : null}
-				{actionError ? <div className="review-analysis-inline-error">{actionError}</div> : null}
-				<div className="review-collect-status-panel">
-					<div className="review-collect-status-header">
-					<div>
-						<div className="card-title">수집 상태</div>
-						<div className="card-caption">{collectTrackedLoading ? '전체 상품을 순차 수집 중입니다.' : '상품별 수집 결과를 확인할 수 있습니다.'}</div>
+			</section>
+
+			<section className="rw-kpi-grid" aria-label="단계별 리뷰 건수">
+				{renderStatusKpi('새로운 리뷰', Number(dashboard.new_reviews || 0), 'tone-slate')}
+				{renderStatusKpi('미작성', statusFilterCounts.unwritten, 'tone-amber', 'unwritten', '초안 생성 필요')}
+				{renderStatusKpi('AI 검증 대기', statusFilterCounts.ai_review_waiting, 'tone-violet', 'ai_review_waiting', 'AI 검증 필요')}
+				{renderStatusKpi('승인 대기', statusFilterCounts.approval_waiting, 'tone-blue', 'approval_waiting', '관리자 승인 필요')}
+				{renderStatusKpi('승인 완료', statusFilterCounts.approved, 'tone-teal', 'approved', '게시 대기')}
+				{renderStatusKpi('게시 완료', statusFilterCounts.posted, 'tone-green', 'posted', `ERP2 ${Number(dashboard.posted_erp2_count || 0).toLocaleString()} · 기존 ${Number(dashboard.posted_existing_count || 0).toLocaleString()}`, false)}
+			</section>
+
+			<section className="rw-kpi-grid is-alerts" aria-label="확인 필요">
+				<button
+					type="button"
+					className={`review-analysis-stat rw-kpi tone-amber${Number(statusFilterCounts.ai_review_hold || 0) > 0 ? ' is-action' : ''}`}
+					aria-label="사람 검토 필요 AI 보류"
+					title={REVIEW_WORKFLOW_STAGE_DESCRIPTIONS.ai_review_hold}
+					style={Number(statusFilterCounts.ai_review_hold || 0) > 0 ? { borderColor: 'rgba(251, 191, 36, 0.7)' } : undefined}
+					onClick={() => openWorkFilter('ai_review_hold')}
+				>
+					<div className="review-analysis-stat-label">AI 검증 보류/불가 · 사람 검토 필요</div>
+					<div className="review-analysis-stat-value">{statsReady ? `${statusFilterCounts.ai_review_hold}건` : <span className="rw-skeleton" />}</div>
+				</button>
+				<button
+					type="button"
+					className={`review-analysis-stat rw-kpi tone-red${Number(dashboard.rejection_history_count || 0) > 0 ? ' is-action' : ''}`}
+					onClick={() => setWorkArea('history')}
+				>
+					<div className="review-analysis-stat-label">반려 이력 있음</div>
+					<div className="review-analysis-stat-value">{statsReady ? `${dashboard.rejection_history_count}건` : <span className="rw-skeleton" />}</div>
+				</button>
+			</section>
+
+			<section className="card rw-panel review-collect-status-panel">
+				<div className="rw-panel-head">
+					<div className="rw-panel-title">
+						수집 상태
+						{collectTrackedLoading ? <span className="rw-count">수집 중…</span> : null}
 					</div>
 					<button
 						type="button"
@@ -2106,36 +2222,229 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 					>
 						{collectStatusCollapsed ? '펼치기' : '접기'}
 					</button>
-					</div>
-				{collectStatusCollapsed ? null : collectStatusItems.length === 0 ? (
-						<div className="card-caption">아직 실행된 수집 이력이 없습니다.</div>
-					) : (
-						<div className="review-analysis-list" aria-label="review-collect-status-list">
-							{collectStatusItems.map((item) => (
-								<div key={item.product_url} className="review-analysis-list-row">
-									<div className="review-collect-status-main">
-										<div>{item.product_title || item.product_url}</div>
-										<span>{item.detail || '-'}</span>
-									</div>
-									<span className={`review-status-pill ${replyCollectStatusClassName(item.status)}`}>{item.status_label}</span>
-								</div>
-							))}
-						</div>
-					)}
 				</div>
-				<div className="review-filter-row" role="group" aria-label="리뷰 상태 필터">
-					{statusFilters.map((item) => (
-						<button
-							key={item.id}
-							type="button"
-							aria-label={`리뷰 상태 필터 ${item.label}`}
-							title={replyStatusDescription(item.id)}
-							className={statusFilter === item.id ? 'btn-primary review-filter-btn' : 'btn-ghost review-filter-btn'}
-							onClick={() => setStatusFilter(item.id)}
-						>
-							{`${item.label} ${statusFilterCounts[item.id]}건`}
+				{latestCollect ? (
+					<div className="rw-collect-latest">
+						<span className={`rw-dot ${String(latestCollect.status || '').toUpperCase() === 'SUCCESS' ? 'is-ok' : 'is-warn'}`} />
+						{`최근 자동 수집 ${formatCollectTime(latestCollect.finished_at || latestCollect.started_at)} · ${String(latestCollect.status || '').toUpperCase() === 'SUCCESS' ? '성공' : String(latestCollect.status || '-')} · 리뷰 ${Number(latestCollect.rows_written || 0).toLocaleString()}건`}
+					</div>
+				) : null}
+				{collectStatusCollapsed ? null : collectStatusItems.length === 0 ? (
+					<div className="card-caption">이번 접속에서 실행한 수동 수집 결과가 없습니다.</div>
+				) : (
+					<div className="review-analysis-list" aria-label="review-collect-status-list">
+						{collectStatusItems.map((item) => (
+							<div key={item.product_url} className="review-analysis-list-row">
+								<div className="review-collect-status-main">
+									<div>{item.product_title || item.product_url}</div>
+									<span>{item.detail || '-'}</span>
+								</div>
+								<span className={`review-status-pill ${replyCollectStatusClassName(item.status)}`}>{item.status_label}</span>
+							</div>
+						))}
+					</div>
+				)}
+			</section>
+			</div>
+
+			<div style={workAreaStyle('settings')}>
+			<div className="rw-settings-grid">
+				<section className="card rw-panel" aria-label="답글 생성 설정">
+					<div className="rw-panel-title">답글 생성 모델</div>
+					<label className="rw-field">
+						<span>모델</span>
+						<select aria-label="답글 생성 모델" className="review-input" value={selectedModel} onChange={(e) => void changeReplyModel(e.target.value)}>
+							{REPLY_MODEL_OPTIONS.map((item) => (
+								<option key={item.value} value={item.value}>{item.label}</option>
+							))}
+						</select>
+					</label>
+					<div className="rw-setting-note">
+						{REPLY_MODEL_OPTIONS.find((item) => item.value === selectedModel)?.note || '모델 규격에 맞춰 자동 조정됩니다.'}
+						{' · 자동 초안에도 적용'}
+					</div>
+					{replyModelSaveError ? <div className="review-analysis-inline-error">{replyModelSaveError}</div> : null}
+					<label className="rw-field" style={{ minWidth: 0, maxWidth: 160 }}>
+						<span>1회 생성 건수</span>
+						<input
+							aria-label="생성 건수"
+							className="review-input"
+							type="number"
+							min={1}
+							max={30}
+							value={batchSize}
+							onChange={(e) => setBatchSize(Number(e.target.value || 10))}
+						/>
+					</label>
+					{selectedTrackedProduct ? (
+						<div className="rw-setting-note">
+							<strong style={{ color: '#e2e8f0' }}>연결 키워드</strong> {selectedTrackedProduct.keywords.join(', ') || '-'}
+						</div>
+					) : null}
+				</section>
+
+				<section className="card rw-panel" aria-label="답글 스타일">
+					<div className="rw-panel-head">
+						<div className="rw-panel-title">답글 스타일</div>
+						<span className="rw-count">{selectedPreset?.name || ''}</span>
+					</div>
+					<div className="rw-level-grid" role="group" aria-label="답글 스타일 단계">
+						{(presetRecommendation?.presets || []).map((preset) => (
+							<button
+								key={preset.id}
+								type="button"
+								aria-pressed={preset.level === styleLevel}
+								className={preset.level === styleLevel ? 'rw-level is-active' : 'rw-level'}
+								onClick={() => {
+									setStyleLevel(preset.level);
+									if (preset.id !== 'custom') setCustomControls({ ...(preset.controls || {}) });
+								}}
+							>
+								<span>{preset.id === 'custom' ? '사용자정의' : `${preset.level}단계`}</span>
+								<strong>{preset.name}</strong>
+							</button>
+						))}
+					</div>
+					<div className="rw-preset-summary">{presetLoading ? '불러오는 중…' : selectedPreset?.summary || '프리셋 정보가 없습니다.'}</div>
+					<div className="rw-meter-list">
+						{STYLE_CONTROL_IDS.map((controlId) => {
+							const score = Number(activeControls[controlId] ?? 3);
+							return (
+								<div key={controlId} className="rw-meter-row">
+									<span>{labelReviewStyleControl(controlId)}</span>
+									{styleLevel === 6 ? (
+										<select
+											aria-label={`스타일 ${labelReviewStyleControl(controlId)}`}
+											className="review-control-select"
+											value={activeControls[controlId] ?? 3}
+											onChange={(e) => setCustomControls((prev) => ({ ...prev, [controlId]: Number(e.target.value || 3) }))}
+										>
+											{[1, 2, 3, 4, 5].map((option) => (
+												<option key={option} value={option}>{option}</option>
+											))}
+										</select>
+									) : (
+										<span className="rw-meter" aria-label={`${labelReviewStyleControl(controlId)} ${score}/5`}>
+											{[1, 2, 3, 4, 5].map((step) => (
+												<i key={step} className={step <= score ? 'is-on' : undefined} />
+											))}
+											<strong>{`${score}/5`}</strong>
+										</span>
+									)}
+								</div>
+							);
+						})}
+					</div>
+				</section>
+			</div>
+
+			<section className="card rw-panel" aria-label="스타일 코퍼스">
+				<div className="rw-panel-title">스타일 학습 현황</div>
+				{presetError ? <div className="review-analysis-inline-error">{presetError}</div> : null}
+				{corpusError ? (
+					<div className="review-analysis-inline-error" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+						{corpusError}
+						<button type="button" className="btn-ghost" onClick={() => { void loadPresetRecommendation(activeProductUrl); void loadCorpusSummary(activeProductUrl); }}>
+							다시 시도
 						</button>
+					</div>
+				) : null}
+				<div className="rw-mini-grid">
+					<div className="rw-mini"><div className="review-analysis-stat-label">학습 코퍼스</div><div className="review-analysis-stat-value">{corpusLoading ? <span className="rw-skeleton" /> : (corpusSummary ? `${corpusSummary.total_examples ?? 0}건` : '-')}</div></div>
+					<div className="rw-mini"><div className="review-analysis-stat-label">실제 답글 / 승인 초안</div><div className="review-analysis-stat-value">{corpusSummary ? `${corpusSummary.source_counts?.actual_reply ?? 0} / ${corpusSummary.source_counts?.approved_draft ?? 0}` : '-'}</div></div>
+					<div className="rw-mini"><div className="review-analysis-stat-label">중복 템플릿</div><div className="review-analysis-stat-value">{corpusSummary ? `${corpusSummary.duplicate_examples ?? 0}건` : '-'}</div></div>
+					<div className="rw-mini"><div className="review-analysis-stat-label">현재 프리셋</div><div className="review-analysis-stat-value">{selectedPreset?.name || '-'}</div></div>
+				</div>
+				{(presetRecommendation?.recommended_fields || []).length > 0 ? (
+					<div className="rw-guide-list">
+						{(presetRecommendation?.recommended_fields || []).map((field) => (
+							<div key={field.id} className="rw-guide">
+								<strong>{field.label}</strong>
+								<div>{field.description}</div>
+								<div className="review-analysis-field-why">{field.why}</div>
+							</div>
+						))}
+					</div>
+				) : null}
+			</section>
+			</div>
+
+			<div style={workAreaStyle('work')}>
+			<section className="card rw-panel">
+				<div className="rw-actionbar">
+					<div className="rw-action-group is-primary">
+						<span className="rw-group-label">초안</span>
+						<button type="button" className="btn-primary" onClick={() => void runGenerateBatch()} disabled={generateLoading}>{generateLoading ? '초안 생성 중...' : '신규 리뷰 초안 생성'}</button>
+						<button type="button" className="btn-ghost" onClick={() => void runRegeneratePendingDrafts()} disabled={regenerateLoading || rawWorkbenchItems.filter((item) => item.reply_status === 'pending' && item.draft_id).length === 0}>{regenerateLoading ? '재생성 중...' : '검토대기 초안 재생성'}</button>
+					</div>
+					{isOpsAdminRole ? (
+						<div className="rw-action-group is-publish">
+							<span className="rw-group-label">게시</span>
+							<button type="button" className="btn-primary" onClick={() => void runBulkSubmit()} disabled={bulkSubmitLoading && bulkSubmitStopping}>{bulkSubmitLoading ? (bulkSubmitStopping ? '승인건 자동 게시 중지 요청 중...' : '승인건 자동 게시 중지') : '승인건 일괄 자동 게시'}</button>
+						</div>
+					) : null}
+					<div className="rw-action-group">
+						<span className="rw-group-label">수집</span>
+						<button type="button" className="btn-ghost" onClick={() => void runCollectForAll()} disabled={trackedProducts.length === 0 || collectTrackedLoading}>{collectTrackedLoading ? '전체 상품 수집 중...' : '전체 상품 리뷰 수집'}</button>
+						<button type="button" className="btn-ghost" onClick={() => void runReplyBackfill()} disabled={replyBackfillLoading}>{replyBackfillLoading ? '본문 보강 중...' : '답글 본문 보강'}</button>
+					</div>
+					<div className="rw-action-group">
+						<span className="rw-group-label">파일</span>
+						<input
+							aria-label="스마트스토어 리뷰 파일"
+							className="review-input rw-file-input"
+							type="file"
+							accept=".csv,.xlsx,.xls"
+							onChange={(e) => setReviewUploadFile(e.target.files?.[0] ?? null)}
+						/>
+						<button type="button" className="btn-ghost" onClick={() => void runImportSmartstoreFile()} disabled={!reviewUploadFile || importLoading}>{importLoading ? '업로드 중...' : '스마트스토어 리뷰 업로드'}</button>
+					</div>
+					<span className="rw-spacer" />
+					<button type="button" className="btn-ghost" aria-label="리뷰 목록 새로고침" title="리뷰 목록 새로고침" onClick={() => void loadWorkbench(activeProductUrl, dateFrom, dateTo)} disabled={workbenchLoading}>↻ 새로고침</button>
+				</div>
+				<details className="rw-details">
+					<summary>수집·업로드 안내</summary>
+					<div className="rw-setting-note">리뷰 수집은 선택 상품과 무관하게 전체 활성 추적 상품을 현재 조회 기간 기준으로 순차 수집합니다. 과거 대량 보강은 스마트스토어센터 리뷰관리에서 기간을 선택해 내려받은 CSV/XLSX를 업로드하세요. 상품번호가 추적 상품과 일치하면 실제 상품 URL로 저장하고, `답글여부=Y`인 리뷰만 판매자센터 본문 보강 대상으로 잡습니다.</div>
+				</details>
+				{actionMessage ? <div className="review-analysis-inline-success">{actionMessage}</div> : null}
+				{actionError ? <div className="review-analysis-inline-error">{actionError}</div> : null}
+				{collectTrackedLoading ? <div className="rw-setting-note">전체 상품 수집 중… 상품별 결과는 리뷰 현황에서 확인합니다.</div> : null}
+			</section>
+
+			<section className="card rw-panel">
+				<div className="rw-panel-head">
+					<div className="rw-panel-title">
+						리뷰 목록
+						<span className="rw-count">{`${workbenchItems.length.toLocaleString()}건`}</span>
+					</div>
+				</div>
+				<div className="rw-filterbar">
+				<div className="review-filter-row" role="group" aria-label="리뷰 상태 필터">
+					{workflowFlow.map((item) => (
+						<React.Fragment key={item.id}>
+							{item.actionBefore ? <span className="rw-flow-sep" aria-hidden="true" title={item.actionBefore}>›</span> : null}
+							<button
+								type="button"
+								aria-label={`리뷰 상태 필터 ${item.label}`}
+								title={item.id === 'all' ? '조회 조건에 맞는 전체 리뷰입니다.' : REVIEW_WORKFLOW_STAGE_DESCRIPTIONS[item.id as ReviewWorkflowStage]}
+								className={statusFilter === item.id ? 'btn-primary review-filter-btn' : 'btn-ghost review-filter-btn'}
+								onClick={() => setStatusFilter(item.id)}
+							>
+								{`${item.label} ${statusFilterCounts[item.id] ?? 0}건${workflowSubLabel(item.id)}`}
+							</button>
+						</React.Fragment>
 					))}
+				</div>
+				<div className="review-filter-row" role="group" aria-label="리뷰 보조 필터">
+					<button
+						type="button"
+						aria-label="리뷰 상태 필터 AI 보류/불가"
+						title={`${REVIEW_WORKFLOW_STAGE_DESCRIPTIONS.ai_review_hold} AI 검증 단계에서 갈라진 상태로, 승인 대기에 포함하지 않습니다.`}
+						className={statusFilter === 'ai_review_hold' ? 'btn-primary review-filter-btn' : 'btn-ghost review-filter-btn'}
+						onClick={() => setStatusFilter('ai_review_hold')}
+					>
+						{`AI 검증 보류/불가 ${statusFilterCounts.ai_review_hold}건`}
+					</button>
 					<button
 						type="button"
 						aria-label="반려 이력 필터"
@@ -2175,6 +2484,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 						</div>
 					</div>
 				</div>
+				</div>
 				{isSuperAdminRole ? (
 					<div className="review-collect-status-panel" aria-label="superadmin-bulk-stage-panel">
 						<div className="review-collect-status-header">
@@ -2188,22 +2498,27 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 								{`필터 대상 ${Number(bulkStagePreview?.filtered_total || 0)}건`}
 							</div>
 						</div>
-						<div className="review-filter-row" role="group" aria-label="슈퍼관리자 일괄 단계 버튼">
-							{(['generate', 'approve', 'reject', 'submit', 'backfill'] as ReviewReplyBulkStage[]).map((stage) => {
-								const countMap = {
-									generate: Number(bulkStagePreview?.generate_count || 0),
-									approve: Number(bulkStagePreview?.approve_count || 0),
-									reject: Number(bulkStagePreview?.reject_count || 0),
-									submit: Number(bulkStagePreview?.submit_count || 0),
-									backfill: Number(bulkStagePreview?.backfill_count || 0),
-								};
-								const running = bulkStageRunning && bulkStageRunningStage === stage;
+						{(() => {
+							const countMap: Record<ReviewReplyBulkStage, number> = {
+								generate: Number(bulkStagePreview?.generate_count || 0),
+								ai_review: Number(bulkStagePreview?.ai_review_count || 0),
+								ai_recheck: Number(bulkStagePreview?.ai_recheck_count || 0),
+								approve: Number(bulkStagePreview?.approve_count || 0),
+								reject: Number(bulkStagePreview?.reject_count || 0),
+								submit: Number(bulkStagePreview?.submit_count || 0),
+								seller_recheck: Number(bulkStagePreview?.seller_recheck_count || 0),
+								backfill: Number(bulkStagePreview?.backfill_count || 0),
+							};
+							const isRunningStage = (stage: ReviewReplyBulkStage) => bulkStageRunning && bulkStageRunningStage === stage;
+							const renderStageButton = (stage: ReviewReplyBulkStage) => {
+								const running = isRunningStage(stage);
 								return (
 									<button
 										key={stage}
 										type="button"
 										className={running ? 'btn-primary review-filter-btn' : 'btn-ghost review-filter-btn'}
 										aria-label={`슈퍼관리자 일괄 단계 ${REVIEW_REPLY_BULK_STAGE_LABELS[stage]}`}
+										title={REVIEW_REPLY_BULK_STAGE_DESCRIPTIONS[stage]}
 										onClick={() => void runBulkStage(stage)}
 										disabled={bulkStagePreviewLoading || (bulkStageRunning ? (!running || bulkStageStopping) : countMap[stage] <= 0)}
 									>
@@ -2214,16 +2529,41 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 											: `${REVIEW_REPLY_BULK_STAGE_LABELS[stage]} ${countMap[stage]}건`}
 									</button>
 								);
-							})}
-						</div>
+							};
+							const routineStages: ReviewReplyBulkStage[] = ['generate', 'ai_review', 'ai_recheck', 'approve', 'reject', 'submit'];
+							if (isRunningStage('seller_recheck')) routineStages.push('seller_recheck');
+							const showBackfill = countMap.backfill > 0 || isRunningStage('backfill');
+							return (
+								<>
+									<div className="review-filter-row" role="group" aria-label="슈퍼관리자 일괄 단계 버튼">
+										{routineStages.map(renderStageButton)}
+									</div>
+									{showBackfill ? (
+										<div className="review-filter-row" role="group" aria-label="관리자 예외 처리">
+											<span className="card-caption">관리자 예외 처리: 기존 답글은 확인됐지만 본문을 확보하지 못한 리뷰</span>
+											{renderStageButton('backfill')}
+											<button
+												type="button"
+												aria-label="답글 본문 보강 대상 보기"
+												title={REVIEW_REPLY_BULK_STAGE_DESCRIPTIONS.backfill}
+												className={statusFilter === 'enrichment_target' ? 'btn-primary review-filter-btn' : 'btn-ghost review-filter-btn'}
+												onClick={() => setStatusFilter('enrichment_target')}
+											>
+												답글 본문 보강 대상 보기
+											</button>
+										</div>
+									) : null}
+								</>
+							);
+						})()}
 						{bulkStageJobId ? <div className="card-caption">{`현재 작업 ID: ${bulkStageJobId}`}</div> : null}
 					</div>
 				) : null}
 				{workbenchError ? <div className="review-analysis-inline-error">{workbenchError}</div> : null}
 				{workbenchLoading ? (
-					<div className="card-caption">리뷰 목록을 불러오는 중...</div>
+					<div className="rw-empty">리뷰 목록을 불러오는 중...</div>
 				) : workbenchItems.length === 0 ? (
-					<div className="card-caption">현재 조건에 맞는 리뷰가 없습니다.</div>
+					<div className="rw-empty">현재 조건에 맞는 리뷰가 없습니다.</div>
 				) : (
 					<div className="review-analysis-table-wrap">
 						<table className="review-analysis-table" aria-label="review-workbench-table">
@@ -2262,9 +2602,30 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 														반려 이력 있음
 													</span>
 												) : null}
+												{item.ai_review_needs_admin_review ? (
+													<span
+														className="review-ai-hold-pill"
+														title={[
+															item.ai_review_reason || 'AI 검증에서 관리자 확인이 필요하다고 판단했습니다.',
+															...(item.ai_review_codes || []).map((code) => `code:${code}`),
+														].join(' / ')}
+													>
+														{item.ai_review_verdict === 'UNAVAILABLE' ? 'AI 불가' : 'AI 보류'}
+													</span>
+												) : null}
+												{(() => {
+													const holdReasons = describeReviewHoldReasons(item);
+													return holdReasons.length ? (
+														<ul className="review-hold-reasons" aria-label={`검토 사유-${item.review_key}`}>
+															{holdReasons.map((reason) => (
+																<li key={reason}>{reason}</li>
+															))}
+														</ul>
+													) : null;
+												})()}
 											</div>
 										</td>
-										<td>{item.rating ?? '-'}</td>
+										<td>{renderRating(item.rating)}</td>
 										<td className="review-cell-review">
 											<div className="review-draft-review-cell">
 												<div title={item.review_text}>{truncateDisplayText(item.review_text, 120, '…')}</div>
@@ -2386,6 +2747,11 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 									onChange={(e) => setRejectionCommentInput(e.target.value)}
 								/>
 							</label>
+							{actionError ? (
+								<div className="review-analysis-inline-error" role="alert" aria-label="반려 저장 오류">
+									{actionError}
+								</div>
+							) : null}
 							<div className="review-draft-actions">
 								<button
 									type="button"
@@ -2442,20 +2808,21 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 					</div>
 				) : null}
 			</section>
+			</div>
 
-			<section className="card">
-				<div className="review-collapsible-header">
-					<div>
-						<div className="card-title">반려 이력 리스트</div>
-						<div className="card-caption">현재 조회 기간/상품/평점 조건에서 실제 반려된 이력만 따로 보고, 커멘트를 수정하거나 삭제할 수 있습니다.</div>
+			<div style={workAreaStyle('history')}>
+			<section className="card rw-panel">
+				<div className="rw-panel-head">
+					<div className="rw-panel-title">
+						반려 이력
+						<span className="rw-count">{`${rejectionHistoryItems.length}건`}</span>
 					</div>
-					<div className="card-caption">{`${rejectionHistoryItems.length}건 표시`}</div>
 				</div>
 				{rejectionHistoryError ? <div className="review-analysis-inline-error">{rejectionHistoryError}</div> : null}
 				{rejectionHistoryLoading ? (
-					<div className="card-caption">반려 이력 목록을 불러오는 중...</div>
+					<div className="rw-empty">반려 이력 목록을 불러오는 중...</div>
 				) : rejectionHistoryItems.length === 0 ? (
-					<div className="card-caption">현재 조건에 맞는 반려 이력이 없습니다.</div>
+					<div className="rw-empty">현재 조건에 맞는 반려 이력이 없습니다.</div>
 				) : (
 					<div className="review-analysis-table-wrap">
 						<table className="review-analysis-table" aria-label="rejection-history-table">
@@ -2477,7 +2844,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 									return (
 										<tr key={draftId || item.review_key}>
 											<td>{formatDateYmdLabel(item.generated_at)}</td>
-											<td>{item.rating ?? '-'}</td>
+											<td>{renderRating(item.rating)}</td>
 											<td>
 												<div className="review-draft-review-cell">
 													<div title={item.review_text}>{truncateDisplayText(item.review_text, 120, '…')}</div>
@@ -2529,6 +2896,7 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 					</div>
 				)}
 			</section>
+			</div>
 			</div>
 		</div>
 	);
