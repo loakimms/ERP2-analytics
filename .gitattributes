@@ -1,0 +1,4 @@
+# Windows host scripts shipped in the web image must keep CRLF regardless of core.autocrlf
+# (cmd.exe misparses labels/goto in LF batch files).
+web/public/**/*.cmd text eol=crlf
+web/public/**/*.ps1 text eol=crlf
