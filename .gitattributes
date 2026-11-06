@@ -1,4 +1,20 @@
-# Windows host scripts shipped in the web image must keep CRLF regardless of core.autocrlf
-# (cmd.exe misparses labels/goto in LF batch files).
+# Files shipped as-is in the web image keep the exact line endings of the released images,
+# regardless of core.autocrlf (cmd.exe misparses labels/goto in LF batch files).
+# Change an entry only together with an approved release.
+web/index.html text eol=crlf
 web/public/**/*.cmd text eol=crlf
-web/public/**/*.ps1 text eol=crlf
+web/public/banner-analysis-ui.html text eol=crlf
+web/public/ai-content-center.html text eol=lf
+web/public/Start-Analytics-HostAgent.ps1 text eol=crlf
+web/public/local/Start-Analytics-HostAgent.ps1 text eol=crlf
+web/public/nas/Enable-Analytics-HostChrome-NasAccess.ps1 text eol=crlf
+web/public/nas/Install-Analytics-HostAgent.ps1 text eol=crlf
+web/public/nas/Setup-Analytics-NAS-Host.ps1 text eol=crlf
+web/public/Install-Analytics-HostAgent.ps1 text eol=lf
+web/public/Start-Analytics-HostChrome.ps1 text eol=lf
+web/public/local/Cleanup-Analytics-HostSetup.ps1 text eol=lf
+web/public/local/Install-Analytics-HostAgent.ps1 text eol=lf
+web/public/local/Start-Analytics-HostChrome.ps1 text eol=lf
+web/public/nas/Cleanup-Analytics-HostSetup.ps1 text eol=lf
+web/public/nas/Start-Analytics-HostAgent.ps1 text eol=lf
+web/public/nas/Start-Analytics-HostChrome.ps1 text eol=lf
