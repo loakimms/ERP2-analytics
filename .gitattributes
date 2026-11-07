@@ -18,3 +18,7 @@ web/public/local/Start-Analytics-HostChrome.ps1 text eol=lf
 web/public/nas/Cleanup-Analytics-HostSetup.ps1 text eol=lf
 web/public/nas/Start-Analytics-HostAgent.ps1 text eol=lf
 web/public/nas/Start-Analytics-HostChrome.ps1 text eol=lf
+# Knowledge sources hashed as raw bytes at runtime (generation gate guide_sha256, registry_file_sha256).
+api/review_reply_knowledge_sources/official_usage_guide_v2.json text eol=crlf
+api/review_reply_knowledge_sources/analysis_labels_v1.json text eol=crlf
+api/review_reply_knowledge_sources/evidence_analysis_snapshot_v1.json text eol=crlf
