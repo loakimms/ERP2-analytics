@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.10.08-review-reply-extraction-guard"
-$AgentManageNo = "20261008-1720"
+$AgentVersion = "2026.10.24-visit-release-guard"
+$AgentManageNo = "20261024-1930"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -91,15 +91,32 @@ if (-not (Test-Path -LiteralPath $menuSyncReconcileScript)) { throw "Missing: $m
 if (-not (Test-Path -LiteralPath $menuSyncTrackingGapAnalyzeScript)) { throw "Missing: $menuSyncTrackingGapAnalyzeScript" }
 if (-not (Test-Path -LiteralPath $menuSyncTrackingGapPushScript)) { throw "Missing: $menuSyncTrackingGapPushScript" }
 
+# 브라우저 Origin은 loopback 또는 사설망(NAS) 웹만 허용한다. 공개 인터넷 사이트와 "null" Origin은 거부한다.
+# Origin 검사는 브라우저 요청 제한일 뿐 인증이 아니므로, Agent 업데이트는 HTTP로 받지 않는다(Update-AnalyticsHostAgent.ps1 전용).
+function Test-AllowedBrowserOrigin([string]$Origin) {
+	if ([string]::IsNullOrWhiteSpace($Origin)) { return $false }
+	try { $uri = [Uri]$Origin } catch { return $false }
+	if (-not $uri.IsAbsoluteUri -or $uri.Scheme -notin @("http", "https")) { return $false }
+	$hostName = ([string]$uri.Host).ToLowerInvariant()
+	if ($hostName -in @("localhost", "127.0.0.1")) { return $true }
+	$ip = $null
+	if (-not [System.Net.IPAddress]::TryParse($hostName, [ref]$ip)) { return $false }
+	if ($ip.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return $false }
+	$b = $ip.GetAddressBytes()
+	return ($b[0] -eq 10) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168)
+}
+
+function Get-RequestOrigin($ctx) {
+	try { return [string]($ctx.Request.Headers["Origin"] ?? "") } catch { return "" }
+}
+
 function Send-Json($ctx, [int]$code, $obj) {
 	try { $ctx.Response.StatusCode = $code } catch {}
 	try { $ctx.Response.ContentType = "application/json; charset=utf-8" } catch {}
-	# CORS/PNA: NAS 웹(192.168.*) -> localhost(127.0.0.1) 호출 허용
-	$origin = ""
-	try { $origin = [string]($ctx.Request.Headers["Origin"] ?? "") } catch {}
+	# CORS/PNA: 허용된 Origin(NAS 웹 192.168.* 등)에만 응답을 연다.
+	$origin = Get-RequestOrigin $ctx
 	try {
-		if ($origin) { $ctx.Response.Headers.Add("Access-Control-Allow-Origin", $origin) }
-		else { $ctx.Response.Headers.Add("Access-Control-Allow-Origin", "*") }
+		if ($origin -and (Test-AllowedBrowserOrigin $origin)) { $ctx.Response.Headers.Add("Access-Control-Allow-Origin", $origin) }
 	} catch {}
 	try { $ctx.Response.Headers.Add("Vary", "Origin") } catch {}
 	try { $ctx.Response.Headers.Add("Access-Control-Allow-Headers", "*") } catch {}
@@ -166,107 +183,6 @@ function Get-BodyStringArray([hashtable]$Body, [string]$Key) {
 	$single = [string]$value
 	if ([string]::IsNullOrWhiteSpace($single)) { return @() }
 	return @($single)
-}
-
-function Start-HostAgentSelfUpdate([string]$InstallerUrl, [string]$ExpectedVersion, [int]$port, [int]$cdpPort) {
-	if ([string]::IsNullOrWhiteSpace($InstallerUrl)) { throw "installer_url_required" }
-	$uri = [Uri]$InstallerUrl
-	if ($uri.Scheme -notin @("http", "https")) { throw "installer_url_must_be_http" }
-
-	$installDir = Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent"
-	$workDir = Join-Path $env:TEMP ("ERP2-Analytics-HostAgent-Update-" + [Guid]::NewGuid().ToString("N"))
-	New-Item -ItemType Directory -Force -Path $workDir | Out-Null
-	$installerPath = Join-Path $workDir "Install-Analytics-HostAgent.ps1"
-	$updaterPath = Join-Path $workDir "Run-HostAgent-SelfUpdate.ps1"
-	$logPath = Join-Path $installDir "self-update.log"
-	$installerUrlLiteral = $InstallerUrl | ConvertTo-Json -Compress
-	$installerPathLiteral = $installerPath | ConvertTo-Json -Compress
-	$installDirLiteral = $installDir | ConvertTo-Json -Compress
-	$logPathLiteral = $logPath | ConvertTo-Json -Compress
-
-	$updater = @"
-`$ErrorActionPreference = "Stop"
-`$ProgressPreference = "SilentlyContinue"
-`$installerUrl = $installerUrlLiteral
-`$installerPath = $installerPathLiteral
-`$installDir = $installDirLiteral
-`$logPath = $logPathLiteral
-function Write-UpdateLog([string]`$message) {
-  try {
-    New-Item -ItemType Directory -Force -Path `$installDir | Out-Null
-    Add-Content -LiteralPath `$logPath -Encoding UTF8 -Value ((Get-Date).ToString("s") + " " + `$message)
-  } catch {}
-}
-try {
-  Write-UpdateLog "download start `$installerUrl"
-  Invoke-WebRequest -UseBasicParsing -Uri `$installerUrl -OutFile `$installerPath -TimeoutSec 30
-  `$backgroundStatus = `$null
-  try {
-    `$backgroundStatus = Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:$port/collector/background/status" -TimeoutSec 2
-    if (`$backgroundStatus -and `$backgroundStatus.running) {
-      Write-UpdateLog "background stop before update"
-      Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/collector/background/stop" -TimeoutSec 5 | Out-Null
-    }
-  } catch { Write-UpdateLog ("background stop skipped " + `$_.Exception.Message) }
-  Write-UpdateLog "agent shutdown before install"
-  try { Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/shutdown" -TimeoutSec 2 | Out-Null } catch { Write-UpdateLog ("agent shutdown skipped " + `$_.Exception.Message) }
-  Start-Sleep -Seconds 2
-  Write-UpdateLog "install start"
-  `$candidates = @(
-    (Join-Path `$PSHOME 'pwsh.exe'),
-    (Join-Path `$PSHOME 'powershell.exe'),
-    "`$env:ProgramFiles\PowerShell\7\pwsh.exe",
-    "`$env:ProgramFiles\PowerShell\6\pwsh.exe",
-    "`$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-  )
-  `$pwsh = `$null
-  foreach (`$candidate in `$candidates) { if (`$candidate -and (Test-Path -LiteralPath `$candidate)) { `$pwsh = `$candidate; break } }
-  if (-not `$pwsh) {
-    `$pwshCmd = Get-Command pwsh -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (`$pwshCmd -and `$pwshCmd.Source) { `$pwsh = `$pwshCmd.Source }
-  }
-  if (-not `$pwsh) { throw "PowerShell executable was not found." }
-  `$stdoutPath = Join-Path `$installDir "self-update-install.out.log"
-  `$stderrPath = Join-Path `$installDir "self-update-install.err.log"
-  `$installerArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `$installerPath, "-Port", "$port", "-CdpPort", "$cdpPort", "-InstallDir", `$installDir, "-NoPause")
-  `$p = Start-Process -FilePath `$pwsh -ArgumentList `$installerArgs -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput `$stdoutPath -RedirectStandardError `$stderrPath
-  Write-UpdateLog ("install exit " + `$p.ExitCode)
-  try {
-    if (Test-Path -LiteralPath `$stdoutPath) {
-      `$stdoutTail = Get-Content -LiteralPath `$stdoutPath -Tail 40 -ErrorAction SilentlyContinue
-      if (`$stdoutTail) { Write-UpdateLog ("install stdout: " + ((`$stdoutTail | ForEach-Object { "$_" }) -join " | ")) }
-    }
-  } catch {}
-  try {
-    if (Test-Path -LiteralPath `$stderrPath) {
-      `$stderrTail = Get-Content -LiteralPath `$stderrPath -Tail 40 -ErrorAction SilentlyContinue
-      if (`$stderrTail) { Write-UpdateLog ("install stderr: " + ((`$stderrTail | ForEach-Object { "$_" }) -join " | ")) }
-    }
-  } catch {}
-  if (`$p.ExitCode -ne 0) { throw ("installer_exit_" + `$p.ExitCode) }
-  Start-Sleep -Seconds 1
-  `$start = Join-Path `$installDir "start-host-agent.ps1"
-  if (Test-Path -LiteralPath `$start) {
-    Start-Process -FilePath `$pwsh -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `$start, "-Port", "$port", "-CdpPort", "$cdpPort", "-NoPause") -WindowStyle Hidden | Out-Null
-    Write-UpdateLog "restart requested"
-    if (`$backgroundStatus -and `$backgroundStatus.running) {
-      Write-UpdateLog "background restart skipped: token refresh required"
-    }
-  } else {
-    Write-UpdateLog "start script not found"
-  }
-} catch {
-  Write-UpdateLog ("error " + `$_.Exception.Message)
-}
-"@
-	Set-Content -LiteralPath $updaterPath -Encoding UTF8 -Value $updater
-	$pwshExe = Resolve-PowerShellExe
-	$proc = Start-Process -FilePath $pwshExe -ArgumentList @(
-		"-NoProfile",
-		"-ExecutionPolicy", "Bypass",
-		"-File", $updaterPath
-	) -WindowStyle Hidden -PassThru
-	return @{ ok = $true; action = "self-update"; pid = $proc.Id; installerUrl = $InstallerUrl; expectedVersion = $ExpectedVersion; installDir = $installDir }
 }
 
 function Limit-Text([string]$Text, [int]$MaxLength = 4000) {
@@ -1215,7 +1131,34 @@ function Invoke-LocalPageMetricsScrape([int]$port, [string]$url) {
   const targetUrl = $urlJson;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await sleep(1200);
-  const text = document.body ? (document.body.innerText || '') : '';
+  const readAllText = () => {
+    const parts = [document.body ? (document.body.innerText || '') : ''];
+    const walk = (root, depth) => {
+      if (!root || depth > 4) return;
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) {
+          parts.push(el.shadowRoot.textContent || '');
+          walk(el.shadowRoot, depth + 1);
+        }
+      }
+    };
+    try { walk(document, 0); } catch (e) {}
+    return parts.join('\n');
+  };
+  const badgeLinePattern = /(재구매|구매|예상\s*판매\s*량|예상\s*매출\s*액)/;
+  const badgeLines = new Set();
+  let text = '';
+  for (let i = 0; i < 30; i++) {
+    text = readAllText();
+    for (const raw of text.split(/\n+/)) {
+      const line = raw.replace(/\s+/g, ' ').trim();
+      if (line && line.length <= 80 && /[0-9]/.test(line) && badgeLinePattern.test(line)) badgeLines.add(line);
+    }
+    const joined = Array.from(badgeLines).join(' / ');
+    if (/최근\s*[0-9]+\s*(일|주|개월)/.test(joined) && /예상\s*판매\s*량/.test(joined)) break;
+    await sleep(200);
+  }
+  const recentBadgeTexts = Array.from(badgeLines).slice(0, 20);
   const pageUrl = location.href || '';
   const meta = (name) => document.querySelector('meta[property="' + name + '"],meta[name="' + name + '"]')?.content || null;
   const num = (v) => {
@@ -1234,8 +1177,18 @@ function Invoke-LocalPageMetricsScrape([int]$port, [string]$url) {
   const review_count = findNum([/리뷰\s*([0-9,]+)/, /상품리뷰\s*([0-9,]+)/, /방문자리뷰\s*([0-9,]+)/]);
   const ratingMatch = text.match(/(?:평점|별점)\s*([0-9]+(?:\.[0-9]+)?)/);
   const rating = ratingMatch ? Number(ratingMatch[1]) : null;
-  const wish_count = findNum([/찜\s*([0-9,]+)/, /관심상품\s*([0-9,]+)/]);
-  const recentPurchase = findNum([/최근\s*([0-9,]+)\s*(?:건\s*)?구매/, /([0-9,]+)\s*(?:건\s*)?구매/]);
+  const wishFromButtons = () => {
+    for (const el of document.querySelectorAll('button, a, [role="button"]')) {
+      const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.innerText || '')).replace(/\s+/g, ' ').trim();
+      if (!/찜/.test(label) || label.length > 40) continue;
+      const m = label.match(/찜(?:하기)?\s*([0-9][0-9,]*)/) || label.match(/([0-9][0-9,]*)\s*찜/);
+      if (m && m[1]) return num(m[1]);
+    }
+    return null;
+  };
+  const bodyText = document.body ? (document.body.innerText || '') : '';
+  const bodyWish = (bodyText.match(/찜(?:하기)?\s*([0-9][0-9,]*)/) || bodyText.match(/관심상품\s*([0-9][0-9,]*)/) || [])[1];
+  const wish_count = wishFromButtons() ?? (bodyWish ? num(bodyWish) : null);
   const humanActionPatterns = [
     ['login_required', /로그인|sign\s*in|login/i],
     ['security_check', /보안\s*확인|자동입력|captcha|캡차|로봇이 아닙니다/i],
@@ -1259,14 +1212,15 @@ function Invoke-LocalPageMetricsScrape([int]$port, [string]$url) {
     buy_count: null,
     wish_count,
     registered_date: null,
-    recent_purchase_count: recentPurchase,
-    recent_purchase_window: recentPurchase === null ? null : 'unknown',
-    recent_purchase_status: recentPurchase === null ? 'not_visible' : 'collected',
+    recent_purchase_count: null,
+    recent_purchase_window: null,
+    recent_purchase_status: 'not_visible',
     recent_purchase_7d_count: null,
     recent_repurchase_count: null,
     recent_repurchase_window: null,
     recent_repurchase_3m_count: null,
-    recent_badge_text: null,
+    recent_badge_text: recentBadgeTexts.length ? recentBadgeTexts.join(' / ').slice(0, 500) : null,
+    recent_badge_texts: recentBadgeTexts,
     http_status: 200,
     human_action_required: human_action_reason !== null,
     human_action_reason,
@@ -1301,6 +1255,9 @@ function New-CollectorApiHeaders([string]$BearerToken, [string]$ContentType = ""
 	$headers = @{}
 	if (-not [string]::IsNullOrWhiteSpace($BearerToken)) { $headers["Authorization"] = "Bearer $BearerToken" }
 	if (-not [string]::IsNullOrWhiteSpace($script:CollectorWorkerToken)) { $headers["X-Analytics-Collector-Token"] = $script:CollectorWorkerToken }
+	# Release identity for server-side job capability matching only; it is self-reported and is not authentication.
+	$headers["X-Analytics-Agent-Version"] = $AgentVersion
+	$headers["X-Analytics-Agent-Manage-No"] = $AgentManageNo
 	if (-not [string]::IsNullOrWhiteSpace($ContentType)) { $headers["Content-Type"] = $ContentType }
 	return $headers
 }
@@ -2127,6 +2084,241 @@ function Get-DownloadsDirectory {
 	return $dir
 }
 
+function Invoke-StoreVisitExcelDownload([int]$port, [string]$dateFrom, [string]$dateTo) {
+	if ($dateFrom -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "store_visit_date_from_invalid" }
+	if ($dateTo -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "store_visit_date_to_invalid" }
+	$expression = @'
+(async () => {
+  const dateFrom = "__DATE_FROM__";
+  const dateTo = "__DATE_TO__";
+  const runId = "__RUN_ID__";
+  window.__storeVisitRunId = runId;
+  // A timed-out run keeps living in the page; it must not click anything once superseded or cancelled.
+  const sleep = (ms) => new Promise((resolve, reject) => setTimeout(() => (window.__storeVisitRunId === runId ? resolve() : reject(new Error("store_visit_run_cancelled"))), ms));
+  const compact = (v) => String(v || "").replace(/\s+/g, "");
+  const textOf = (el) => String((el && (el.innerText || el.textContent || el.value)) || "");
+  const stageLog = [];
+  const note = (msg) => { stageLog.push(msg); };
+  const via = "smartstore_visit_path_excel_cdp";
+  const getDoc = () => {
+    const frame = document.querySelector("iframe#mg-iframe") || document.querySelector("iframe#__delegate") || document.querySelector("iframe[src*='store-analytics/visit']");
+    try {
+      if (frame && frame.contentDocument && frame.contentDocument.body) return frame.contentDocument;
+    } catch (e) {}
+    return document;
+  };
+  const isShown = (el) => {
+    if (!el || el.disabled) return false;
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const s = win.getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return s && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || 1) > 0.05 && r.width > 1 && r.height > 1;
+  };
+  const controls = (root) => Array.from((root || getDoc()).querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter((el) => isShown(el));
+  const ancestorText = (el) => {
+    let p = el;
+    let out = "";
+    for (let i = 0; i < 6 && p; i += 1) {
+      out += " " + compact(textOf(p));
+      p = p.parentElement;
+    }
+    return out;
+  };
+  const clickElement = async (el) => {
+    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    el.click();
+    await sleep(700);
+    return true;
+  };
+  const clickExact = async (labels, scoreFn, timeoutMs, root) => {
+    const wanted = Array.isArray(labels) ? labels : [labels];
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const hits = controls(root).filter((el) => wanted.includes(compact(textOf(el))));
+      if (hits.length) {
+        hits.sort((a, b) => (scoreFn ? scoreFn(b) - scoreFn(a) : 0));
+        note("click:" + compact(textOf(hits[0])));
+        return await clickElement(hits[0]);
+      }
+      if (Date.now() >= deadline) return false;
+      await sleep(500);
+    }
+  };
+  const buttonSample = () => controls()
+    .map((el) => compact(textOf(el)))
+    .filter((t) => t && t.length <= 24)
+    .slice(0, 40);
+  const fail = (extra) => Object.assign({ ok: false, clicked: false, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", button_sample: buttonSample(), stage_log: stageLog, via }, extra);
+  const title = document.title || "";
+  const topText = document.body?.innerText || "";
+  if (/accounts\.commerce|nid\.naver|\/login/i.test(location.href) || /로그인\s*하기|아이디.*비밀번호/i.test(topText.slice(0, 800))) {
+    return fail({ human_action_required: true, human_action_reason: "login_required", error: "login_required" });
+  }
+  let doc = getDoc();
+  for (let i = 0; i < 30; i += 1) {
+    doc = getDoc();
+    if (doc !== document && /방문\s*리포트/.test(doc.body?.innerText || "") && doc.querySelectorAll("input.date-picker-input").length >= 2) break;
+    await sleep(1000);
+  }
+  if (doc === document || doc.querySelectorAll("input.date-picker-input").length < 2) {
+    return fail({ human_action_required: true, human_action_reason: "visit_page_not_ready", error: "visit_page_not_ready", body_sample: (doc.body?.innerText || "").slice(0, 700) });
+  }
+  note("visit_frame_ready");
+  const dot = (ymd) => String(ymd || "").replace(/-/g, ".");
+  const periodValues = () => Array.from(doc.querySelectorAll("input.date-picker-input")).slice(0, 2).map((el) => String(el.value || "").replace(/\(.*?\)/g, "").trim());
+  await clickExact("직접선택", (el) => ancestorText(el).includes("조회기간") ? 10 : 0, 4000, doc);
+  const pickDay = async (idx, ymd) => {
+    const [y, m, d] = ymd.split("-").map((v) => Number(v));
+    const label = y + "년 " + m + "월 " + d + "일";
+    const target = y * 12 + (m - 1);
+    const input = doc.querySelectorAll("input.date-picker-input")[idx];
+    if (!input) return "date_input_missing";
+    input.click();
+    await sleep(600);
+    for (let i = 0; i < 40; i += 1) {
+      const pop = doc.querySelector(".react-datepicker");
+      if (!pop) { input.click(); await sleep(600); continue; }
+      const cell = Array.from(pop.querySelectorAll(".react-datepicker__day")).find((el) => (el.getAttribute("aria-label") || "").includes(label) && !String(el.className).includes("outside-month"));
+      if (cell) {
+        if (cell.getAttribute("aria-disabled") === "true" || String(cell.className).includes("--disabled")) return "date_disabled";
+        cell.click();
+        await sleep(600);
+        return "ok";
+      }
+      const sample = Array.from(pop.querySelectorAll(".react-datepicker__day")).filter((el) => !String(el.className).includes("outside-month")).map((el) => el.getAttribute("aria-label") || "").find(Boolean) || "";
+      const mm = sample.match(/(\d{4})년\s*(\d{1,2})월/);
+      if (!mm) return "calendar_month_unknown";
+      const cur = Number(mm[1]) * 12 + (Number(mm[2]) - 1);
+      const nav = Array.from(pop.querySelectorAll("button")).find((b) => (b.getAttribute("aria-label") || "") === (cur > target ? "이전 달로 이동" : "다음 달로 이동"));
+      if (!nav || nav.disabled) return "calendar_nav_unavailable";
+      nav.click();
+      await sleep(350);
+    }
+    return "calendar_nav_exhausted";
+  };
+  const fromPick = await pickDay(0, dateFrom);
+  note("pick_from:" + fromPick);
+  const toPick = await pickDay(1, dateTo);
+  note("pick_to:" + toPick);
+  let values = periodValues();
+  if (fromPick !== "ok" || toPick !== "ok" || values[0] !== dot(dateFrom) || values[1] !== dot(dateTo)) {
+    return fail({ human_action_required: true, human_action_reason: "date_filter_required", error: "date_pick_failed", pick_from: fromPick, pick_to: toPick, period_values: values });
+  }
+  const countBasis = await clickExact("건수로보기", (el) => ancestorText(el).includes("조회기준") ? 10 : 0, 4000, doc);
+  if (!countBasis) return fail({ error: "query_basis_not_found" });
+  const pathBasis = await clickExact("경로", (el) => ancestorText(el).includes("분석기준") ? 10 : 0, 4000, doc);
+  if (!pathBasis) return fail({ error: "analysis_basis_not_found" });
+  const searched = await clickExact("조회", (el) => ancestorText(el).includes("초기화") ? 10 : 1, 8000, doc);
+  if (!searched) return fail({ error: "search_button_not_found" });
+  await sleep(3500);
+  values = periodValues();
+  if (values[0] !== dot(dateFrom) || values[1] !== dot(dateTo)) {
+    return fail({ human_action_required: true, human_action_reason: "date_filter_required", error: "date_not_applied", period_values: values });
+  }
+  note("period_applied:" + values.join("~"));
+  const fileLabels = ["파일다운로드", "엑셀다운로드"];
+  let existing = [];
+  let makeButtons = [];
+  for (let i = 0; i < 40; i += 1) {
+    existing = controls(doc).filter((el) => fileLabels.includes(compact(textOf(el))));
+    makeButtons = controls(doc).filter((el) => compact(textOf(el)) === "엑셀만들기");
+    if (existing.length || makeButtons.length) break;
+    await sleep(500);
+  }
+  if (existing.length) {
+    // 마지막으로 생성하고 받지 않은 파일이다. 다른 기간일 수 있어 호출자가 파일명 기간을 확인하고, 서버도 업로드 때 다시 확인한다.
+    await clickElement(existing[0]);
+    note("file_download_existing:" + compact(textOf(existing[0])));
+    return { ok: true, clicked: true, searched, reused_existing_file: true, date_from: dateFrom, date_to: dateTo, period_values: values, human_action_required: false, page_url: location.href, title, stage_log: stageLog, error: null, via };
+  }
+  if (!makeButtons.length) return fail({ searched, error: "excel_make_button_not_found" });
+  await clickElement(makeButtons[0]);
+  note("click:엑셀만들기");
+  let modal = null;
+  for (let i = 0; i < 20; i += 1) {
+    modal = Array.from(doc.querySelectorAll(".mst-modal-content,[role='dialog'],[aria-modal='true']")).find((el) => isShown(el) && /엑셀다운로드설정|다운로드조건선택/.test(compact(textOf(el)))) || null;
+    if (modal) break;
+    await sleep(500);
+  }
+  if (!modal) return fail({ searched, error: "excel_download_dialog_not_found" });
+  const radios = Array.from(modal.querySelectorAll("input[type='radio']"));
+  const periodRadio = radios.find((r) => compact(textOf(r.closest("label") || r.parentElement)) === "조회기간");
+  if (periodRadio && !periodRadio.checked) {
+    (periodRadio.closest("label") || periodRadio).click();
+    await sleep(300);
+  }
+  if (periodRadio && !periodRadio.checked) return fail({ error: "excel_period_option_not_selected" });
+  note("period_option_ok");
+  for (const box of Array.from(modal.querySelectorAll("input[type='checkbox']"))) {
+    const label = compact(textOf(box.closest("label") || box.parentElement));
+    if (label.includes("마케팅") && box.checked) {
+      (box.closest("label") || box).click();
+      await sleep(300);
+      note("marketing_unchecked");
+    }
+  }
+  const downloadInModal = controls(modal).filter((el) => compact(textOf(el)) === "다운로드");
+  if (!downloadInModal.length) return fail({ error: "excel_dialog_download_button_not_found" });
+  await clickElement(downloadInModal[0]);
+  note("dialog_download");
+  for (let i = 0; i < 20; i += 1) {
+    const ready = controls(doc).filter((el) => fileLabels.includes(compact(textOf(el))));
+    if (ready.length) {
+      await clickElement(ready[0]);
+      note("file_download:" + compact(textOf(ready[0])));
+      return { ok: true, clicked: true, searched, date_from: dateFrom, date_to: dateTo, period_values: values, human_action_required: false, page_url: location.href, title, stage_log: stageLog, error: null, via };
+    }
+    await sleep(1000);
+  }
+  // 엑셀 생성은 수 분 걸릴 수 있어 여기서 끝내고, 버튼 대기는 Wait-StoreVisitFileButton이 이어서 한다.
+  note("excel_generating");
+  return { ok: true, clicked: false, generating: true, searched, date_from: dateFrom, date_to: dateTo, period_values: values, human_action_required: false, page_url: location.href, title, stage_log: stageLog, error: null, via };
+})()
+'@
+	$runId = [guid]::NewGuid().ToString("N")
+	$expression = $expression.Replace("__DATE_FROM__", $dateFrom).Replace("__DATE_TO__", $dateTo).Replace("__RUN_ID__", $runId)
+	$keepAwake = Start-StoreVisitTabKeepAwake -port $port
+	try {
+		$evaluated = @(Invoke-CdpEvaluate -port $port -expression $expression -timeoutMs 180000) | Select-Object -Last 1
+	} catch {
+		try { Invoke-CdpEvaluate -port $port -expression ("(() => {{ if (window.__storeVisitRunId === '{0}') window.__storeVisitRunId = null; return true; }})()" -f $runId) -timeoutMs 5000 | Out-Null } catch {}
+		throw
+	} finally {
+		Stop-StoreVisitTabKeepAwake $keepAwake
+	}
+	Write-Output -NoEnumerate $evaluated
+}
+
+# Background tabs throttle page timers (both our in-page waits and the site's own status polling).
+function Invoke-StoreVisitTabActivate([int]$port) {
+	try {
+		$page = Get-CdpPage -port $port
+		Invoke-RestMethod -UseBasicParsing -Uri ("http://127.0.0.1:{0}/json/activate/{1}" -f $port, $page.id) -TimeoutSec 3 | Out-Null
+	} catch {}
+}
+
+function Start-StoreVisitTabKeepAwake([int]$port) {
+	Invoke-StoreVisitTabActivate -port $port
+	if (-not (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)) { return $null }
+	return Start-ThreadJob -ArgumentList $port -ScriptBlock {
+		param($p)
+		while ($true) {
+			Start-Sleep -Seconds 15
+			try {
+				$tabs = @(Invoke-RestMethod -UseBasicParsing -Uri ("http://127.0.0.1:{0}/json/list" -f $p) -TimeoutSec 3)
+				if ($tabs.Count -eq 1 -and $tabs[0] -is [array]) { $tabs = @($tabs[0]) }
+				$page = $tabs | Where-Object { $_.type -eq "page" -and $_.webSocketDebuggerUrl } | Select-Object -First 1
+				if ($page) { Invoke-RestMethod -UseBasicParsing -Uri ("http://127.0.0.1:{0}/json/activate/{1}" -f $p, $page.id) -TimeoutSec 3 | Out-Null }
+			} catch {}
+		}
+	}
+}
+
+function Stop-StoreVisitTabKeepAwake($job) {
+	if (-not $job) { return }
+	try { Stop-Job -Job $job -ErrorAction SilentlyContinue; Remove-Job -Job $job -Force -ErrorAction SilentlyContinue } catch {}
+}
+
 function Invoke-PurchaseKeywordDownload([int]$port, [string]$url, [string]$targetDate) {
 	$urlJson = $url | ConvertTo-Json -Compress
 	$dateJson = $targetDate | ConvertTo-Json -Compress
@@ -2255,6 +2447,72 @@ function Invoke-PurchaseKeywordDownload([int]$port, [string]$url, [string]$targe
 "@
 	$evaluated = @(Invoke-CdpEvaluate -port $port -expression $expression) | Select-Object -Last 1
 	Write-Output -NoEnumerate $evaluated
+}
+
+function Wait-StoreVisitFileButton([int]$port, [int]$TimeoutSec = 600) {
+	$expression = @'
+(async () => {
+  const frame = document.querySelector("iframe#mg-iframe") || document.querySelector("iframe#__delegate") || document.querySelector("iframe[src*='store-analytics/visit']");
+  let doc = document;
+  try { if (frame && frame.contentDocument && frame.contentDocument.body) doc = frame.contentDocument; } catch (e) {}
+  const win = doc.defaultView || window;
+  const compact = (v) => String(v || "").replace(/\s+/g, "");
+  const shown = (el) => { if (!el || el.disabled) return false; const s = win.getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== "none" && s.visibility !== "hidden" && r.width > 1 && r.height > 1; };
+  const ctl = Array.from(doc.querySelectorAll("button,a,[role='button']")).filter(shown);
+  const ready = ctl.find((el) => ["파일다운로드", "엑셀다운로드"].includes(compact(el.innerText || el.textContent)));
+  if (ready) { ready.click(); return { clicked: true, label: compact(ready.innerText || ready.textContent) }; }
+  const generating = ctl.some((el) => /생성중|작업취소/.test(compact(el.innerText || el.textContent)));
+  const remake = ctl.some((el) => compact(el.innerText || el.textContent) === "엑셀만들기");
+  return { clicked: false, generating, remake };
+})()
+'@
+	$deadline = (Get-Date).AddSeconds($TimeoutSec)
+	$last = $null
+	$lastActivate = [DateTime]::MinValue
+	while ((Get-Date) -lt $deadline) {
+		if (((Get-Date) - $lastActivate).TotalSeconds -ge 15) {
+			Invoke-StoreVisitTabActivate -port $port
+			$lastActivate = Get-Date
+		}
+		try { $last = @(Invoke-CdpEvaluate -port $port -expression $expression -timeoutMs 20000) | Select-Object -Last 1 } catch { $last = $null }
+		if ($last -and (Get-MetricValue $last "clicked") -eq $true) { return $last }
+		if ($last -and (Get-MetricValue $last "remake") -eq $true -and (Get-MetricValue $last "generating") -ne $true) { throw "store_visit_excel_generation_stopped" }
+		Start-Sleep -Seconds 5
+	}
+	throw "store_visit_excel_generation_timeout"
+}
+
+function Wait-StoreVisitDownload([DateTime]$After, [int]$TimeoutSec = 90) {
+	$downloads = Get-DownloadsDirectory
+	$deadline = (Get-Date).AddSeconds($TimeoutSec)
+	while ((Get-Date) -lt $deadline) {
+		$files = @(Get-ChildItem -LiteralPath $downloads -File -ErrorAction SilentlyContinue |
+			Where-Object {
+				$_.LastWriteTime -ge $After.AddSeconds(-2) -and
+				$_.Name -notmatch "\.crdownload$|\.tmp$" -and
+				($_.Extension -match "\.xlsx|\.xls")
+			} |
+			Sort-Object LastWriteTime -Descending)
+		$visit = @($files | Where-Object { $_.Name -match "^visit_.*\.xlsx$" })
+		if ($visit.Count -gt 0) { return $visit[0].FullName }
+		if ($files.Count -gt 0) { return $files[0].FullName }
+		Start-Sleep -Seconds 2
+	}
+	throw "store_visit_download_timeout"
+}
+
+function Submit-StoreVisitUpload([string]$ApiBaseUrl, [string]$BearerToken, [string]$FilePath, [string]$DateFrom, [string]$DateTo) {
+	if ([string]::IsNullOrWhiteSpace($ApiBaseUrl) -or [string]::IsNullOrWhiteSpace($FilePath)) { throw "upload_required_args_missing" }
+	$headers = New-CollectorApiHeaders -BearerToken $BearerToken
+	$uri = $ApiBaseUrl.TrimEnd("/") + "/store-visit/path/upload?source=smartstore_cdp&query_basis=count&analysis_basis=path&expected_date_from=" + $DateFrom + "&expected_date_to=" + $DateTo
+	try {
+		return Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -Form @{ file = Get-Item -LiteralPath $FilePath } -TimeoutSec 180
+	} catch {
+		$detail = ""
+		try { $detail = [string]$_.ErrorDetails.Message } catch {}
+		if ([string]::IsNullOrWhiteSpace($detail)) { try { $detail = [string]$_.Exception.Message } catch {} }
+		throw ("store_visit_upload_failed: " + $detail)
+	}
 }
 
 function Wait-PurchaseKeywordDownload([DateTime]$After, [int]$TimeoutSec = 90) {
@@ -5100,6 +5358,17 @@ function Get-ReviewExcelRangeFromUrl([string]$url) {
 		if ($url -match "analyticsReviewDateFrom=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateFrom = $Matches[1] }
 		if ($url -match "analyticsReviewDateTo=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateTo = $Matches[1] }
 	} catch {}
+	return $out
+}
+
+function Get-StoreVisitRangeFromUrl([string]$url) {
+	$out = @{ dateFrom = ""; dateTo = "" }
+	try {
+		if ($url -match "analyticsVisitDateFrom=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateFrom = $Matches[1] }
+		if ($url -match "analyticsVisitDateTo=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateTo = $Matches[1] }
+	} catch {}
+	if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom)) { throw "store_visit_date_from_missing" }
+	if ([string]::IsNullOrWhiteSpace([string]$out.dateTo)) { $out.dateTo = [string]$out.dateFrom }
 	return $out
 }
 
@@ -9436,6 +9705,117 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null
 		return
 	}
+	if ($mode -eq "store_visit_path_cdp") {
+		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
+		$pageUrl = "https://sell.smartstore.naver.com/#/insight/store-analytics/visit"
+		foreach ($rawUrl in $urls) {
+			$url = [string]($rawUrl ?? "")
+			if ([string]::IsNullOrWhiteSpace($url)) { continue }
+			$range = Get-StoreVisitRangeFromUrl $url
+			$dateFrom = [string]$range.dateFrom
+			$dateTo = [string]$range.dateTo
+			$expectedFileRange = ($dateFrom -replace '-', '') + "-" + ($dateTo -replace '-', '')
+			$staleFileSkips = 0
+			$attempt = 0
+			$done = $false
+			while ($attempt -lt 20 -and -not $done) {
+				$attempt += 1
+				try {
+					Write-BackgroundStatus @{ running = $true; state = "SCRAPING_STORE_VISIT_PATH"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
+					$smartstoreWarmupUrl = "https://accounts.commerce.naver.com/login?url=https%3A%2F%2Fsell.smartstore.naver.com%2F%23%2Flogin-callback"
+					$startUrl = if ($attempt -eq 1) { $smartstoreWarmupUrl } else { $pageUrl }
+					$chromeAction = Start-HostChrome -port $CdpPort -startUrl $startUrl -profileDir "Default"
+					$ready = Wait-CdpReady -port $CdpPort -timeoutMs 7000
+					if (-not $ready) { throw "cdp_port_not_open" }
+					if ($attempt -eq 1) {
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $smartstoreWarmupUrl -Status "RETRYING" -Note "smartstore_login_warmup_start" -BearerToken $BearerToken | Out-Null
+						try {
+							Invoke-CdpNavigate -port $CdpPort -url $smartstoreWarmupUrl
+							Start-Sleep -Seconds 5
+						} catch {}
+						Show-HostChrome -port $CdpPort | Out-Null
+						if (-not (Wait-HostChromeLoginOrCancel -port $CdpPort -targetUrl $pageUrl -TimeoutSec 3600 -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -DeviceId $DeviceId -JobId $jobId -Url $smartstoreWarmupUrl)) { return }
+						Hide-HostChrome -port $CdpPort | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $pageUrl -Status "RETRYING" -Note "smartstore_login_warmup_done" -BearerToken $BearerToken | Out-Null
+					}
+					Invoke-CdpNavigate -port $CdpPort -url $pageUrl
+					Start-Sleep -Seconds 7
+					Invoke-CdpSetDownloadBehavior -port $CdpPort -downloadPath (Get-DownloadsDirectory)
+					$downloadStartedAt = Get-Date
+					$metricsItems = @(Invoke-StoreVisitExcelDownload -port $CdpPort -dateFrom $dateFrom -dateTo $dateTo)
+					$metrics = if ($metricsItems.Count -gt 0) { $metricsItems[$metricsItems.Count - 1] } else { @{} }
+					if ($metrics -is [array] -and $metrics.Count -gt 0) { $metrics = $metrics[$metrics.Count - 1] }
+					if ($null -eq $metrics) { throw "store_visit_cdp_empty_result" }
+					if (Test-CollectorHumanActionRequired $metrics) {
+						$reason = [string](Get-MetricValue $metrics "human_action_reason")
+						if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "human_action_required" }
+						Write-BackgroundStatus @{ running = $true; state = "WAITING_USER"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; reason = $reason; attempt = $attempt }
+						$statusForReason = if ($reason -eq "login_required") { "LOGIN_REQUIRED" } else { "HUMAN_ACTION_REQUIRED" }
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status $statusForReason -Note $reason -BearerToken $BearerToken | Out-Null
+						if ($reason -ne "login_required") {
+							$collectedResults.Add(@{ url = $url; ok = $false; error = $reason; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $reason; detail_error = [string](Get-MetricValue $metrics "error"); period_values = (Get-MetricValue $metrics "period_values"); stage_log = (Get-MetricValue $metrics "stage_log"); via = "smartstore_visit_path_excel_cdp" } }) | Out-Null
+							$done = $true
+							break
+						}
+						Show-HostChrome -port $CdpPort | Out-Null
+						if (-not (Wait-HostChromeLoginOrCancel -port $CdpPort -targetUrl $pageUrl -TimeoutSec 3600 -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -DeviceId $DeviceId -JobId $jobId -Url $url)) { return }
+						Hide-HostChrome -port $CdpPort | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note "login_completed_resume" -BearerToken $BearerToken | Out-Null
+						continue
+					}
+					$visitStageLog = @(Get-MetricValue $metrics "stage_log")
+					$visitClicked = (Get-MetricValue $metrics "clicked") -eq $true
+					if (-not $visitClicked -and (Get-MetricValue $metrics "generating") -eq $true) {
+						Write-BackgroundStatus @{ running = $true; state = "WAITING_STORE_VISIT_EXCEL"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RUNNING" -Note "store_visit_excel_generating" -BearerToken $BearerToken | Out-Null
+						$fileButton = Wait-StoreVisitFileButton -port $CdpPort -TimeoutSec 600
+						$visitStageLog += ("file_download:" + [string](Get-MetricValue $fileButton "label"))
+						$visitClicked = $true
+					}
+					if (-not $visitClicked) {
+						$downloadError = [string](Get-MetricValue $metrics "error")
+						if ([string]::IsNullOrWhiteSpace($downloadError)) { $downloadError = "excel_download_not_started" }
+						throw $downloadError
+					}
+					$filePath = Wait-StoreVisitDownload -After $downloadStartedAt -TimeoutSec 90
+					# 판매자센터의 "파일 다운로드"는 마지막으로 생성하고 아직 받지 않은 파일을 준다. 다른 기간이면 받아서 비운 뒤 다시 만든다.
+					$fileRangeMatch = [regex]::Match((Split-Path -Leaf $filePath), '^visit_(\d{8})-(\d{8})_')
+					if ($fileRangeMatch.Success -and ($fileRangeMatch.Groups[1].Value + "-" + $fileRangeMatch.Groups[2].Value) -ne $expectedFileRange) {
+						$staleFileSkips += 1
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("store_visit_stale_file_skipped: " + (Split-Path -Leaf $filePath)) -BearerToken $BearerToken | Out-Null
+						if ($staleFileSkips -ge 3) { throw ("store_visit_stale_file_repeated: " + (Split-Path -Leaf $filePath)) }
+						continue
+					}
+					$uploadResponse = Submit-StoreVisitUpload -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -FilePath $filePath -DateFrom $dateFrom -DateTo $dateTo
+					$metricsOut = @{
+						date_from = $dateFrom
+						date_to = $dateTo
+						download_file = (Split-Path -Leaf $filePath)
+						reused_existing_file = [bool](Get-MetricValue $metrics "reused_existing_file")
+						stage_log = $visitStageLog
+						upload_response = $uploadResponse
+						via = "smartstore_visit_path_excel_cdp"
+					}
+					$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("store_visit_path_cdp_uploaded: {0}~{1}" -f $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+					$done = $true
+				} catch {
+					$msg = $_.Exception.Message
+					Write-BackgroundStatus @{ running = $true; state = "ERROR_STORE_VISIT_PATH"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
+					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; via = "smartstore_visit_path_excel_cdp" } }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $msg -BearerToken $BearerToken | Out-Null
+					$done = $true
+					break
+				}
+			}
+			if (-not $done) {
+				$collectedResults.Add(@{ url = $url; ok = $false; error = "login_wait_timeout"; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = "login_wait_timeout" } }) | Out-Null
+				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note "login_wait_timeout" -BearerToken $BearerToken | Out-Null
+			}
+		}
+		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null
+		return
+	}
 	if ($mode -eq "purchase_keywords_cdp") {
 		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
 		foreach ($rawUrl in $urls) {
@@ -9839,9 +10219,22 @@ function Get-CollectorBackgroundBridgeHtml {
         }
       };
 
+      const isAllowedOrigin = (value) => {
+        let url;
+        try { url = new URL(String(value || '')); } catch { return false; }
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+        const host = url.hostname.toLowerCase();
+        if (host === 'localhost' || host === '127.0.0.1') return true;
+        const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (!m) return false;
+        const a = Number(m[1]);
+        const b = Number(m[2]);
+        return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+      };
+
       const runCommand = async (command) => {
         const name = String(command && command.command || '').trim();
-        if (!['status', 'start', 'stop', 'selfUpdate'].includes(name)) {
+        if (!['status', 'start', 'stop'].includes(name)) {
           throw new Error('unsupported_collector_bridge_command');
         }
         if (name === 'status') {
@@ -9858,22 +10251,6 @@ function Get-CollectorBackgroundBridgeHtml {
           const res = await fetch('/collector/background/stop', { method: 'POST', cache: 'no-store' });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || data.ok !== true) throw new Error(String(data.error || `stop_http_${res.status}`));
-          return { ok: true, result: data };
-        }
-        if (name === 'selfUpdate') {
-          const body = {
-            installerUrl: String(command.installerUrl || ''),
-            expectedVersion: String(command.expectedVersion || ''),
-            expectedManageNo: String(command.expectedManageNo || ''),
-          };
-          const res = await fetch('/self-update', {
-            method: 'POST',
-            cache: 'no-store',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || data.ok !== true) throw new Error(String(data.error || `self_update_http_${res.status}`));
           return { ok: true, result: data };
         }
         const body = {
@@ -9899,6 +10276,10 @@ function Get-CollectorBackgroundBridgeHtml {
       window.addEventListener('message', (event) => {
         const data = event.data || {};
         if (data.type !== MESSAGE_TYPE || data.action !== 'collector-background-command') return;
+        if (!isAllowedOrigin(event.origin) || (openerOrigin !== '*' && event.origin !== openerOrigin)) {
+          render('Collector 명령 거부', `허용되지 않은 화면에서 온 명령입니다: ${event.origin}`, 'err');
+          return;
+        }
         render('Collector 명령 실행 중...', String(data.command || ''), 'muted');
         runCommand(data)
           .then((result) => {
@@ -9934,7 +10315,7 @@ $prefix = "http://127.0.0.1:$Port/"
 $listener.Prefixes.Add($prefix)
 
 Write-Info "Host agent listening: $prefix"
-Write-Info "Endpoints: GET /health, GET /version, GET /network-info, GET /bridge/start-host-chrome, GET /bridge/collector-background, GET/POST /collector/background/*, POST /self-update, POST /start-host-chrome, POST /collector/run-once, POST /stop-host-chrome, POST /menu-sync/export, POST /menu-sync/push, POST /menu-sync/import, POST /menu-sync/reconcile, POST /menu-sync/tracking-gap-analyze, POST /menu-sync/tracking-gap-push, POST /shutdown[?cleanup=1]"
+Write-Info "Endpoints: GET /health, GET /version, GET /network-info, GET /bridge/start-host-chrome, GET /bridge/collector-background, GET/POST /collector/background/*, POST /start-host-chrome, POST /collector/run-once, POST /stop-host-chrome, POST /menu-sync/export, POST /menu-sync/push, POST /menu-sync/import, POST /menu-sync/reconcile, POST /menu-sync/tracking-gap-analyze, POST /menu-sync/tracking-gap-push, POST /shutdown[?cleanup=1]"
 Write-Info "Default CDP port: $CdpPort"
 Write-Info "Repo root: $repoRoot"
 
@@ -9963,9 +10344,26 @@ try {
 			$ctx = $listener.GetContext()
 			$path = ("" + $ctx.Request.Url.AbsolutePath).Trim().ToLowerInvariant()
 			$method = ("" + $ctx.Request.HttpMethod).Trim().ToUpperInvariant()
+			$requestOrigin = Get-RequestOrigin $ctx
+			if ($method -in @("OPTIONS", "POST") -and $requestOrigin -and -not (Test-AllowedBrowserOrigin $requestOrigin)) {
+				Send-Json $ctx 403 @{ ok = $false; error = "origin_not_allowed"; path = $path; method = $method }
+				continue
+			}
 			if ($method -eq "OPTIONS") {
 				# preflight
 				Send-Json $ctx 204 @{ ok = $true }
+				continue
+			}
+
+			if ($path -eq "/self-update") {
+				Send-Json $ctx 403 @{
+					ok = $false
+					action = "self-update"
+					error = "self_update_http_disabled"
+					detail = "Host Agent 업데이트는 이 PC에서 Update-AnalyticsHostAgent.ps1(승인 릴리스 SHA-256 확인)로만 실행합니다."
+					agentVersion = $AgentVersion
+					agentManageNo = $AgentManageNo
+				}
 				continue
 			}
 
@@ -10092,19 +10490,6 @@ try {
 					Send-Json $ctx 200 @{ ok = $true; action = "collector-background-start"; pid = $proc.Id; apiBaseUrl = $apiBaseUrl; deviceId = $deviceId; chromeUserDataDir = $chromeUserDataDir; chromeProfileDir = $chromeProfileDir; chromeProfileLabel = $chromeProfileLabel }
 				} catch {
 					Send-Json $ctx 500 @{ ok = $false; action = "collector-background-start"; error = ($_.Exception.Message) }
-				}
-				continue
-			}
-
-			if ($method -eq "POST" -and $path -eq "/self-update") {
-				try {
-					$body = Read-JsonBody $ctx
-					$installerUrl = Get-BodyStringValue $body "installerUrl" ""
-					$expectedVersion = Get-BodyStringValue $body "expectedVersion" ""
-					$result = Start-HostAgentSelfUpdate -InstallerUrl $installerUrl -ExpectedVersion $expectedVersion -port $Port -cdpPort $CdpPort
-					Send-Json $ctx 202 $result
-				} catch {
-					Send-Json $ctx 500 @{ ok = $false; action = "self-update"; error = ($_.Exception.Message) }
 				}
 				continue
 			}
