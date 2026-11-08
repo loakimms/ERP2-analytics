@@ -81,10 +81,17 @@
                               "Check NAS feature loss against the live NAS image before switching."
                           ],
     "holdPaths":  {
-                      "scripts/upload-nas-lock.ps1":  "Uploads the local docker/analytics.nas.master.lock to NAS without any check.",
-                      "scripts/cmd-analytics-nas-sync.ps1":  "Copies the whole source folder, including docker/*.lock and governance/CURRENT_PRODUCTION_BASELINE.json; the SMB mode mirrors (/MIR) and does not exclude env files.",
-                      "scripts/generate-analytics-nas-sync-files.ps1":  "Rewrites the local NAS lock copy from the local master lock.",
-                      "scripts/deploy-analytics-nas.ps1 without -CandidateLock":  "Deploys the local master tag to NAS."
+                      "scripts/upload-nas-lock.ps1":  "Guarded: always BLOCKED_NAS_LOCK_UPLOAD (was: uploaded the local NAS lock copy without any check).",
+                      "scripts/cmd-analytics-nas-sync.ps1":  "Guarded: BLOCKED_NAS_PROGRAM_SYNC by default; -CanonicalCommit sends only that canonical export, copy-only (no /MIR, no delete), without env, lock, baseline pointer, NAS compose or data folders.",
+                      "scripts/generate-analytics-nas-sync-files.ps1":  "Still HOLD: rewrites the local NAS lock copy and packs it into a zip for manual copying.",
+                      "scripts/deploy-analytics-nas.ps1 without -CandidateLock":  "Guarded: BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE unless -VerifyOnly."
                   },
+    "nasCandidateChecks":  [
+                               "sourceCommit on canonical/main (BLOCKED_NON_CANONICAL_SOURCE)",
+                               "snapshot source/api,web byte-equal to that commit, declared policy assets excepted (BLOCKED_CANDIDATE_SOURCE_NOT_CANONICAL)",
+                               "uploaded docker/analytics.nas.master.yml equals that commit (HOLD_NAS_COMPOSE_NOT_CANONICAL)",
+                               "candidate-identity.json policyAssets names the guide, equal to guideReleases.applied.nas, in snapshot and in the api image (HOLD_NAS_POLICY_ASSET_*)"
+                           ],
+    "runtimeRootOpsScriptsNotInCanonical":  "15 runtime-root ops files (scripts, compose, tools) used by local promotion differ from canonical/main and are mostly uncommitted; adopting them needs a separate decision.",
     "dataSync":  "Local and NAS databases need not be equal. Local-to-NAS transfer and backfill stay. NAS processing state and knowledge decisions are protected. Sync logic unchanged in this step."
 }

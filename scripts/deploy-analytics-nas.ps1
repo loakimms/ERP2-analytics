@@ -9,6 +9,8 @@
   - docker/analytics.nas.master.lock 을 master와 동일 태그로 갱신
   - SSH(scp)로 tar + nas lock 복사
   - SSH로 NAS에서 docker load → compose up (web/api) → 검증
+  - NAS 쓰기는 -CandidateLock 배포만 허용한다(없으면 BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE, -VerifyOnly는 허용).
+  - Candidate는 canonical/main 계보 커밋과 바이트가 같아야 하고, NAS compose와 NAS 승인 가이드를 확인한다.
 
 .EXAMPLE
   pwsh -NoProfile -File .\scripts\deploy-analytics-nas.ps1
@@ -34,6 +36,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+# Without a NAS candidate this script would overwrite the NAS lock with the local master tag (without reading the
+# live NAS lock) and could upload the local Firebase admin env. Only the candidate deploy may write to NAS.
+if (-not $CandidateLock -and -not $VerifyOnly) {
+  throw ('BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE: NAS writes require -CandidateLock docker/analytics.nas.candidate.lock ' +
+    '(live NAS lock check, DB backup, previous lock kept, rollback, NAS Firebase admin env kept). -VerifyOnly remains available.')
+}
+. (Join-Path (Split-Path -Parent $PSCommandPath) 'analytics_canonical_source_check.ps1')
 
 function Write-Info([string] $m) { Write-Host "[INFO] $m" -ForegroundColor Cyan }
 function Write-Step([string] $m) { Write-Host "==> $m" -ForegroundColor Cyan }
@@ -208,6 +218,7 @@ function Get-NasCandidateRelease([string] $RepoRoot, [string] $Tag) {
     runtimeTag = $Tag; snapshotRoot = $snapRoot; manifestEntries = $entries
     apiImageDigest = [string]$built.apiImageDigest; webImageDigest = [string]$built.webImageDigest
     baseRuntimeTag = [string]$ident.baseRuntimeTag
+    sourceCommit = [string]$ident.sourceCommit; policyAssets = (ConvertTo-PolicyAssetMap $ident)
   }
 }
 function Read-RemoteLockTag([string[]] $SshOpts, [string] $SshTarget, [string] $RemoteLock) {
@@ -324,6 +335,15 @@ try {
     (Get-ReleaseSnapshotFile $baseline 'source\web\src\modules\hostAgentRelease.ts') `
     (Get-ReleaseSnapshotFile $baseline 'source\web\public\nas\Install-Analytics-HostAgent.ps1')
   Write-Step ("Host Agent release verified: version {0}, manageNo {1}" -f $expectedAgent.version, $expectedAgent.manageNo)
+  if ($CandidateLock) {
+    $canon = Assert-CommitInCanonical $repoRoot $baseline.sourceCommit
+    $src = Assert-CandidateSourceMatchesCommit $repoRoot $baseline.snapshotRoot $baseline.sourceCommit $baseline.policyAssets
+    Write-Step ("Canonical source verified: {0} files = {1} on {2}" -f $src.Files, $canon.Commit.Substring(0, 12), $canon.Branch)
+    Assert-FileMatchesCommit $repoRoot $baseline.sourceCommit 'docker/analytics.nas.master.yml' $nasComposeLocal 'HOLD_NAS_COMPOSE_NOT_CANONICAL'
+    Write-Step 'NAS compose verified: docker/analytics.nas.master.yml = candidate source commit'
+    $guideSha = Assert-NasPolicyAssets $repoRoot $baseline.snapshotRoot $baseline.policyAssets "analytics-analytics-api:$tag"
+    Write-Step ("NAS policy asset verified: official_usage_guide_v2 {0} (snapshot, declaration, api image)" -f $guideSha.Substring(0, 12))
+  }
   $keyPath = Join-Path $env:USERPROFILE '.ssh\erp2_nas'
   # Windows/Cursor 환경에서 known_hosts 파일 쓰기/경고 출력이 섞이면 태그 파싱/명령 실패가 재발할 수 있어,
   # 아예 known_hosts 기록을 비활성화하고 로그 레벨을 낮춘다.
