@@ -7,6 +7,12 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# Despite the name, the steps below run docker load and force-recreate the NAS api/web from whatever lock is on
+# the NAS, with no candidate check, DB backup or rollback. NAS service changes go only through M2.
+throw ('BLOCKED_NAS_SERVICE_CHANGE_OUTSIDE_M2: this script loads images and recreates NAS containers. ' +
+  'Use scripts/deploy-analytics-nas.ps1 -CandidateLock docker/analytics.nas.candidate.lock -NasDbBackupPath <NAS backup> -VerifyOnly ' +
+  'to check, and the same command without -VerifyOnly for an approved deploy.')
+
 function Write-Info([string] $m) { Write-Host "[INFO] $m" -ForegroundColor Cyan }
 function Write-Step([string] $m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Assert-Ok([string] $what) { if ($LASTEXITCODE -ne 0) { throw "$what failed (exit=$LASTEXITCODE)" } }

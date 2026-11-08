@@ -89,8 +89,20 @@ function Get-TreeHashes([string] $Root) {
   return $map
 }
 
+# Only the official guide may be swapped, and only for a guide version recorded in guideReleases.versions.
+function Assert-PolicyAssetsAllowed([string] $RepoRoot, [hashtable] $PolicyAssets) {
+  if (-not $PolicyAssets -or $PolicyAssets.Count -eq 0) { return }
+  $versions = (Get-CanonicalSourceRecord $RepoRoot).guideReleases.versions
+  foreach ($k in @($PolicyAssets.Keys)) {
+    if ($k -ne $script:GuideRelPath) { throw "BLOCKED_POLICY_ASSET_NOT_ALLOWED: $k is not a swappable policy asset (only $script:GuideRelPath)" }
+    $sha = ([string]$PolicyAssets[$k]).ToLowerInvariant()
+    if (-not $sha -or -not $versions.PSObject.Properties[$sha]) { throw "BLOCKED_POLICY_ASSET_NOT_ALLOWED: $k sha256 '$sha' is not a recorded guide release" }
+  }
+}
+
 # PolicyAssets: @{ '<relative path>' = '<sha256>' } declared in candidate-identity.json policyAssets.
 function Assert-CandidateSourceMatchesCommit([string] $RepoRoot, [string] $SnapshotRoot, [string] $Commit, [hashtable] $PolicyAssets) {
+  Assert-PolicyAssetsAllowed $RepoRoot $PolicyAssets
   $source = Join-Path $SnapshotRoot 'source'
   if (-not (Test-Path -LiteralPath $source)) { throw "BLOCKED_CANDIDATE_SOURCE_NOT_CANONICAL: missing $source" }
   $export = Export-CommitTree $RepoRoot $Commit @('api', 'web')

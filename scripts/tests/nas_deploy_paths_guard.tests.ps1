@@ -128,14 +128,20 @@ try {
   $dry = Invoke-Case 'sync canonical DryRun' $sync ($nasArgs + $smbArgs + @('-CanonicalCommit', $canonicalTip, '-DryRun')) 'EXIT0'
   $script:results.Add([pscustomobject]@{ Case = 'DryRun lists protected, NAS unchanged'; Expect = 'same'; Exit = 0
       Pass = (((Get-TreeState $share) -eq $nasBefore) -and $dry -match 'not sent: docker/analytics.master.lock' -and $dry -match 'not sent: governance/CURRENT_PRODUCTION_BASELINE.json'); Evidence = (($dry -split "`n") | Where-Object { $_ -match 'Code files to send' }) -join '' })
-  $null = Invoke-Case 'sync canonical copy to fake NAS' $sync ($nasArgs + $smbArgs + @('-CanonicalCommit', $canonicalTip)) 'EXIT0'
+  # A canonical commit id does not approve a program-file transfer (SMB or SSH).
+  $null = Invoke-Case 'sync canonical transfer (SMB) held' $sync ($nasArgs + $smbArgs + @('-CanonicalCommit', $canonicalTip)) 'HOLD_NAS_PROGRAM_TRANSFER_NOT_APPROVED'
+  $null = Invoke-Case 'sync canonical transfer (SSH) held' $sync ($nasArgs + @('-CanonicalCommit', $canonicalTip, '-SyncViaSsh')) 'HOLD_NAS_PROGRAM_TRANSFER_NOT_APPROVED'
   $kept = $true; foreach ($p in $protectedNas) { if ((Get-FileHash (Join-Path $fakeNas $p)).Hash -ne $protectedHash[$p]) { $kept = $false } }
-  $script:results.Add([pscustomobject]@{ Case = 'NAS-only, env, lock, compose, pointer kept'; Expect = 'same'; Exit = 0; Pass = $kept; Evidence = ($protectedNas -join ',') })
-  $blob = (& git --git-dir=$gitCommon rev-parse "${canonicalTip}:api/main.py").Trim()
-  $copiedMain = Join-Path $fakeNas 'api\main.py'
-  $copied = if (Test-Path -LiteralPath $copiedMain) { (& git --git-dir=$gitCommon hash-object --no-filters $copiedMain).Trim() } else { 'missing' }
-  $leak = @(Get-ChildItem -LiteralPath $fakeNas -Recurse -File -Force | Where-Object { $_.Name -match '^env\.|\.lock$' -and $protectedNas -notcontains $_.FullName.Substring($fakeNas.Length + 1) })
-  $script:results.Add([pscustomobject]@{ Case = 'code copied = canonical, no env/lock sent'; Expect = 'same'; Exit = 0; Pass = ($blob -eq $copied -and $leak.Count -eq 0); Evidence = ("main.py {0}; extra env/lock files {1}" -f ($blob -eq $copied), $leak.Count) })
+  $script:results.Add([pscustomobject]@{ Case = 'fake NAS unchanged after transfer attempts'; Expect = 'same'; Exit = 0; Pass = ($kept -and ((Get-TreeState $share) -eq $nasBefore)); Evidence = ($protectedNas -join ',') })
+
+  # Other names for the same transfer: sync zip package and the after-copy script that recreates NAS containers.
+  $localNasLock = Join-Path $dockerDir 'analytics.nas.master.lock'
+  'ANALYTICS_IMAGE_TAG=analytics_20261106_092758' | Set-Content -LiteralPath $localNasLock -Encoding UTF8
+  $dockerBefore = Get-TreeState $dockerDir
+  $null = Invoke-Case 'sync zip package blocked' (Join-Path $T 'scripts\generate-analytics-nas-sync-files.ps1') @() 'BLOCKED_NAS_SYNC_PACKAGE'
+  $script:results.Add([pscustomobject]@{ Case = 'no NAS lock rewrite, no zip'; Expect = 'same'; Exit = 0; Pass = (((Get-TreeState $dockerDir) -eq $dockerBefore) -and -not (Test-Path -LiteralPath (Join-Path $T 'artifacts'))); Evidence = 'docker/, artifacts/' })
+  $null = Invoke-Case 'after-copy NAS recreate blocked' (Join-Path $T 'scripts\verify-analytics-nas-after-copy.ps1') $nasArgs 'BLOCKED_NAS_SERVICE_CHANGE_OUTSIDE_M2'
+  Remove-Item -LiteralPath $localNasLock -Force
 
   # --- Block 1/2: deploy entry
   $null = Invoke-Case 'deploy without candidate blocked' $deploy $nasArgs 'BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE'
@@ -161,9 +167,56 @@ try {
   Reset-NasSource
   Set-NasCandidate $NonCanonicalCommit ([pscustomobject]@{ $guideRel = $nasGuideSha })
   $null = Invoke-Case 'candidate from non-canonical commit' $deploy $candArgs 'BLOCKED_NON_CANONICAL_SOURCE'
+
+  # --- Block 4: only the official guide is swappable, and only to a recorded guide release
+  [IO.File]::WriteAllBytes($mainPy, $origMain + [Text.Encoding]::UTF8.GetBytes("`n# local edit`n"))
+  $editedMainSha = (Get-FileHash -LiteralPath $mainPy -Algorithm SHA256).Hash.ToLowerInvariant()
+  Set-NasCandidate $SourceCommit ([pscustomobject]@{ $guideRel = $nasGuideSha; 'api/main.py' = $editedMainSha })
+  $null = Invoke-Case 'non-guide file declared as policy asset' $deploy $candArgs 'BLOCKED_POLICY_ASSET_NOT_ALLOWED'
+  Reset-NasSource
+  [IO.File]::WriteAllBytes($guideFile, $origGuide + [Text.Encoding]::UTF8.GetBytes("`n"))
+  $unrecordedSha = (Get-FileHash -LiteralPath $guideFile -Algorithm SHA256).Hash.ToLowerInvariant()
+  Set-NasCandidate $SourceCommit ([pscustomobject]@{ $guideRel = $unrecordedSha })
+  $null = Invoke-Case 'unrecorded guide version declared' $deploy $candArgs 'BLOCKED_POLICY_ASSET_NOT_ALLOWED'
+  Reset-NasSource
+
   Set-NasCandidate $SourceCommit ([pscustomobject]@{ $guideRel = $localGuideSha })
   Copy-Item -LiteralPath (Join-Path $RuntimeRoot 'docker\analytics.nas.master.yml') -Destination $canonCompose -Force
   $null = Invoke-Case 'runtime-root NAS compose (not canonical)' $deploy $candArgs 'HOLD_NAS_COMPOSE_NOT_CANONICAL'
+
+  # --- Block 4: positive contract. Code = canonical commit, guide = NAS approved release, checked inside an api image.
+  # The throwaway image is the local api image with only the NAS approved guide replaced; it is removed afterwards.
+  Reset-NasSource
+  Copy-Item -LiteralPath $nasGuideCopy -Destination $guideFile -Force
+  $testImage = 'erp2-policy-contract-test-api:nas-guide'
+  $ctx = Join-Path $T 'policy_image'; New-Item -ItemType Directory -Path $ctx | Out-Null
+  Copy-Item -LiteralPath $nasGuideCopy -Destination (Join-Path $ctx 'official_usage_guide_v2.json')
+  "FROM analytics-analytics-api:$ImageTag`nCOPY official_usage_guide_v2.json /app/review_reply_knowledge_sources/official_usage_guide_v2.json`n" |
+    Set-Content -LiteralPath (Join-Path $ctx 'Dockerfile') -Encoding ascii -NoNewline
+  $null = & docker build -q --network none -t $testImage $ctx 2>&1
+  $built = ($LASTEXITCODE -eq 0)
+  $treeCmd = "cd /app && find . -type f ! -path './review_reply_knowledge_sources/official_usage_guide_v2.json' | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum"
+  try {
+    $env:GIT_DIR = $gitCommon
+    . (Join-Path $T 'scripts\analytics_canonical_source_check.ps1')
+    $map = @{ $guideRel = $nasGuideSha }
+    $codeOk = $false; $guideOk = $false; $err = ''
+    try {
+      $null = Assert-CandidateSourceMatchesCommit $T $nasCand $SourceCommit $map
+      $codeOk = $true
+      $guideOk = ((Assert-NasPolicyAssets $T $nasCand $map $testImage) -eq $nasGuideSha)
+    } catch { $err = $_.Exception.Message }
+    $script:results.Add([pscustomobject]@{ Case = 'contract: code = canonical, NAS guide declared'; Expect = 'PASS'; Exit = 0; Pass = ($built -and $codeOk); Evidence = if ($err) { $err } else { $SourceCommit.Substring(0, 12) } })
+    $script:results.Add([pscustomobject]@{ Case = 'contract: NAS guide verified inside api image'; Expect = 'PASS'; Exit = 0; Pass = ($built -and $guideOk); Evidence = $nasGuideSha.Substring(0, 16) })
+    $baseTree = (& docker run --rm --network none --entrypoint sh "analytics-analytics-api:$ImageTag" -c $treeCmd | Out-String).Trim()
+    $testTree = (& docker run --rm --network none --entrypoint sh $testImage -c $treeCmd | Out-String).Trim()
+    $script:results.Add([pscustomobject]@{ Case = 'contract: image differs only in guide'; Expect = 'same'; Exit = 0; Pass = ($built -and $baseTree -and $baseTree -eq $testTree); Evidence = $baseTree.Substring(0, [Math]::Min(16, $baseTree.Length)) })
+    $ident = Get-Content -LiteralPath (Join-Path $nasCand 'manifests\candidate-identity.json') -Raw | ConvertFrom-Json
+    $script:results.Add([pscustomobject]@{ Case = 'contract: guide choice keeps code lineage'; Expect = 'same'; Exit = 0; Pass = ([string]$ident.sourceCommit -eq $SourceCommit); Evidence = [string]$ident.sourceCommit })
+  } finally {
+    Remove-Item Env:\GIT_DIR -ErrorAction SilentlyContinue
+    if ($built) { $null = & docker image rm $testImage 2>&1 }
+  }
 
   $script:results.Add([pscustomobject]@{ Case = 'runtime root candidate unchanged'; Expect = 'same'; Exit = 0; Pass = ((Get-TreeState $srcCand) -eq $before); Evidence = $SourceCandidate })
 } finally {

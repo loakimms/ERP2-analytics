@@ -82,16 +82,50 @@
                           ],
     "holdPaths":  {
                       "scripts/upload-nas-lock.ps1":  "Guarded: always BLOCKED_NAS_LOCK_UPLOAD (was: uploaded the local NAS lock copy without any check).",
-                      "scripts/cmd-analytics-nas-sync.ps1":  "Guarded: BLOCKED_NAS_PROGRAM_SYNC by default; -CanonicalCommit sends only that canonical export, copy-only (no /MIR, no delete), without env, lock, baseline pointer, NAS compose or data folders.",
-                      "scripts/generate-analytics-nas-sync-files.ps1":  "Still HOLD: rewrites the local NAS lock copy and packs it into a zip for manual copying.",
+                      "scripts/cmd-analytics-nas-sync.ps1":  "Guarded: BLOCKED_NAS_PROGRAM_SYNC by default; -CanonicalCommit -DryRun only lists the canonical export and the protected files; any real transfer is HOLD_NAS_PROGRAM_TRANSFER_NOT_APPROVED (a commit id does not approve copying program files to NAS).",
+                      "scripts/generate-analytics-nas-sync-files.ps1":  "Guarded: always BLOCKED_NAS_SYNC_PACKAGE (was: rewrote the local NAS lock copy and zipped it with the NAS compose for manual copying).",
+                      "scripts/verify-analytics-nas-after-copy.ps1":  "Guarded: always BLOCKED_NAS_SERVICE_CHANGE_OUTSIDE_M2 (was: docker load and force-recreate of NAS api/web from the NAS lock, without candidate check, DB backup or rollback).",
                       "scripts/deploy-analytics-nas.ps1 without -CandidateLock":  "Guarded: BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE unless -VerifyOnly."
                   },
+    "nasServiceDeployPath":  "Approved NAS Candidate -> deploy-analytics-nas.ps1 -CandidateLock -VerifyOnly -> NAS DB backup -> M2 deploy -> verify or rollback. Program-file transfer to NAS is not a deploy path.",
     "nasCandidateChecks":  [
                                "sourceCommit on canonical/main (BLOCKED_NON_CANONICAL_SOURCE)",
-                               "snapshot source/api,web byte-equal to that commit, declared policy assets excepted (BLOCKED_CANDIDATE_SOURCE_NOT_CANONICAL)",
+                               "policyAssets may name only api/review_reply_knowledge_sources/official_usage_guide_v2.json with a sha256 listed in guideReleases.versions (BLOCKED_POLICY_ASSET_NOT_ALLOWED)",
+                               "snapshot source/api,web byte-equal to that commit, the declared guide excepted (BLOCKED_CANDIDATE_SOURCE_NOT_CANONICAL)",
                                "uploaded docker/analytics.nas.master.yml equals that commit (HOLD_NAS_COMPOSE_NOT_CANONICAL)",
                                "candidate-identity.json policyAssets names the guide, equal to guideReleases.applied.nas, in snapshot and in the api image (HOLD_NAS_POLICY_ASSET_*)"
                            ],
     "runtimeRootOpsScriptsNotInCanonical":  "15 runtime-root ops files (scripts, compose, tools) used by local promotion differ from canonical/main and are mostly uncommitted; adopting them needs a separate decision.",
+    "opsToolsIntegrationF":  {
+                                 "branch":  "integrate/ops-tools-f",
+                                 "adopted":  {
+                                                 "A_ops_forward_only_baseline_bfea223":  [
+                                                                                             "scripts/analytics_forward_only_guard.ps1",
+                                                                                             "scripts/analytics_rebuild_and_verify.ps1",
+                                                                                             "scripts/tests/analytics_forward_only_guard.tests.ps1"
+                                                                                         ],
+                                                 "B_startup_guard_STARTUP_GUARD_PRODUCTION_APPLIED_PASS_20261024":  [
+                                                                                                                         "scripts/analytics_startup_guard.ps1",
+                                                                                                                         "scripts/analytics_promote_or_rollback.ps1",
+                                                                                                                         "scripts/analytics_switch_to_candidate_and_verify.ps1",
+                                                                                                                         "scripts/analytics_up.ps1",
+                                                                                                                         "scripts/cmd-analytics-local.ps1"
+                                                                                                                     ],
+                                                 "C_loopback_E1_APPLIED_PASS_20261024":  [
+                                                                                             "docker/analytics.local.yml",
+                                                                                             "docker/analytics.master.yml",
+                                                                                             "scripts/verify_restore_backup.ps1"
+                                                                                         ],
+                                                 "C_host_agent_released_20261024-1930":  [
+                                                                                             "tools/host-agent.ps1 (agent embedded in web/public/nas/Install-Analytics-HostAgent.ps1)"
+                                                                                         ]
+                                             },
+                                 "notAdopted":  {
+                                                    "docker/analytics.nas.master.yml":  "HOLD_NAS_ACTUAL_STATE_UNVERIFIED: runtime root = canonical + ANALYTICS_RUNTIME_ROLE=nas + REVIEW_KNOWLEDGE_POLICY_WRITE_ENABLED default off (sha256 5835A7208D8C3599...). Same bytes as the 11/06 M2 archive copy for 092758. Adopt after a read-only NAS compare.",
+                                                    "tools/host-agent.ps1 (runtime root)":  "Two unreleased collectorToken lines on top of 20261024-1930 without a version bump; kept in the runtime root.",
+                                                    "scripts/verify-analytics-nas-after-copy.ps1 (runtime root)":  "Blocked in canonical instead (NAS service change outside M2).",
+                                                    "scripts/verify-analytics-host-agent-release.ps1":  "Read-only live NAS check whose only caller is the blocked after-copy script; source-side check exists as web/scripts/verify-host-agent-release.mjs."
+                                                }
+                             },
     "dataSync":  "Local and NAS databases need not be equal. Local-to-NAS transfer and backfill stay. NAS processing state and knowledge decisions are protected. Sync logic unchanged in this step."
 }

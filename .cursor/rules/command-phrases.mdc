@@ -22,6 +22,7 @@ ERP2-dev(회계/판매) 관련 실행은 이 워크스페이스에서 수행하�
   - 실행: `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\cmd-analytics-nas-sync.ps1`
   - (2026-11-08 추가) 인자 없이 실행하면 `BLOCKED_NAS_PROGRAM_SYNC`로 차단된다. 코드 동기화는 `-CanonicalCommit <canonical/main 계보 40자 커밋>`만 허용하고, 먼저 `-DryRun`으로 보낼 파일을 확인한다. env·lock·기준 포인터·NAS compose·데이터는 보내지 않고 NAS 파일은 지우지 않는다.
   - NAS 이미지·lock 배포는 이 문장으로 하지 않는다. `scripts/deploy-analytics-nas.ps1 -CandidateLock docker/analytics.nas.candidate.lock` (먼저 `-VerifyOnly`)만 사용하며 별도 승인 대상이다. `scripts/upload-nas-lock.ps1`은 `BLOCKED_NAS_LOCK_UPLOAD`로 차단된다.
+  - (2026-11-08 F 추가) `-CanonicalCommit`이 있어도 실제 전송은 `HOLD_NAS_PROGRAM_TRANSFER_NOT_APPROVED`로 보류되며 `-DryRun` 미리보기만 가능하다. `scripts/generate-analytics-nas-sync-files.ps1`(lock·compose ZIP)은 `BLOCKED_NAS_SYNC_PACKAGE`, `scripts/verify-analytics-nas-after-copy.ps1`(NAS 컨테이너 재생성)은 `BLOCKED_NAS_SERVICE_CHANGE_OUTSIDE_M2`로 차단된다. NAS 서비스 반영은 승인된 Candidate → `-VerifyOnly` → 백업 → M2 → 검증/롤백만 사용한다.
 
 ### 재빌드·재기동 (로컬 표준 흐름만)
 
