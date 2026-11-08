@@ -92,11 +92,25 @@ function Replace-InText([string] $text, [string] $old, [string] $new) {
   return $text.Replace($old, $new)
 }
 
-function Write-ComposeForVerify([string] $srcCompose, [string] $destCompose, [hashtable] $rep) {
+function Convert-ComposePortsForVerify([string] $Text, [System.Collections.IDictionary] $PortMap) {
+  $out = $Text
+  foreach ($prodPort in @($PortMap.Keys)) {
+    $verifyPort = [string]$PortMap[$prodPort]
+    $rx = '"(?<host>(?:127\.0\.0\.1|\[::1\]|0\.0\.0\.0):)?' + [regex]::Escape([string]$prodPort) + ':(?<cport>\d+)"'
+    $out = [regex]::Replace($out, $rx, { param($m) '"' + $m.Groups['host'].Value + $verifyPort + ':' + $m.Groups['cport'].Value + '"' })
+  }
+  $prodList = (@($PortMap.Keys) | ForEach-Object { [regex]::Escape([string]$_) }) -join '|'
+  $left = @([regex]::Matches($out, '"(?:[^"\s]*:)?(?:' + $prodList + '):\d+"') | ForEach-Object { $_.Value })
+  if ($left.Count -gt 0) { throw ('VERIFY_PORT_REWRITE_MISSED 운영 포트 치환 누락(검증 중단): ' + ($left -join ', ')) }
+  return $out
+}
+
+function Write-ComposeForVerify([string] $srcCompose, [string] $destCompose, [hashtable] $rep, [System.Collections.IDictionary] $portMap) {
   $t = Get-Content -LiteralPath $srcCompose -Raw
   foreach ($k in $rep.Keys) {
     $t = Replace-InText $t $k $rep[$k]
   }
+  $t = Convert-ComposePortsForVerify -Text $t -PortMap $portMap
   $t | Set-Content -Encoding UTF8 -LiteralPath $destCompose
 }
 
@@ -156,17 +170,19 @@ $rep = @{
   'container_name: analytics-master-db' = ('container_name: ' + $VerifyProjectName + '-db')
   'container_name: analytics-master-api' = ('container_name: ' + $VerifyProjectName + '-api')
   'container_name: analytics-master-web' = ('container_name: ' + $VerifyProjectName + '-web')
-  '"5442:5432"' = ('"' + $DbPort + ':5432"')
-  '"5189:8000"' = ('"' + $ApiPort + ':8000"')
-  '"5188:80"' = ('"' + $WebPort + ':80"')
-  '"19222:9222"' = ('"' + $ApiDebugPort + ':9222"')
   'PW_DEBUG_HOST_PORT: "19222"' = ('PW_DEBUG_HOST_PORT: "' + $ApiDebugPort + '"')
   'analytics-master_analytics-db-data' = $dbVol
   'analytics-master_analytics-browser-data' = $browserVol
 }
 
 Write-Info ('Write verify compose -> ' + $verifyCompose)
-Write-ComposeForVerify -srcCompose $metaCompose -destCompose $verifyCompose -rep $rep
+$portMap = [ordered]@{
+  '5442' = $DbPort
+  '5189' = $ApiPort
+  '5188' = $WebPort
+  '19222' = $ApiDebugPort
+}
+Write-ComposeForVerify -srcCompose $metaCompose -destCompose $verifyCompose -rep $rep -portMap $portMap
 
 $cleanupVols = @($dbVol, $browserVol)
 try {

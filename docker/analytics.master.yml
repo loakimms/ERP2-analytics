@@ -9,7 +9,8 @@ services:
       POSTGRES_PASSWORD: analytics_pw
       POSTGRES_DB: analytics
     ports:
-      - "5442:5432"
+      - "127.0.0.1:5442:5432"
+      - "[::1]:5442:5432"
     volumes:
       - analytics-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -78,8 +79,9 @@ services:
       CONTENT_ASSET_DIR: /data/content_assets
       GFA_WINDOWS_FONT_DIR: /host_windows_fonts
     ports:
-      - "5189:8000"
-      - "19222:9222"
+      - "127.0.0.1:5189:8000"
+      - "[::1]:5189:8000"
+      - "127.0.0.1:19222:9222"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -97,7 +99,8 @@ services:
       analytics-api:
         condition: service_started
     ports:
-      - "5188:80"
+      - "127.0.0.1:5188:80"
+      - "[::1]:5188:80"
 
 volumes:
   analytics-db-data:
