@@ -22,3 +22,5 @@ web/public/nas/Start-Analytics-HostChrome.ps1 text eol=lf
 api/review_reply_knowledge_sources/official_usage_guide_v2.json text eol=crlf
 api/review_reply_knowledge_sources/analysis_labels_v1.json text eol=crlf
 api/review_reply_knowledge_sources/evidence_analysis_snapshot_v1.json text eol=crlf
+# Guide release copies are named by their raw-byte SHA-256 prefix; never convert them.
+governance/guide_releases/** -text

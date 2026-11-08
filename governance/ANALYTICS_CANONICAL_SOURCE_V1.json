@@ -1,0 +1,90 @@
+{
+    "record":  "ANALYTICS_CANONICAL_SOURCE_V1",
+    "decision":  "CANONICAL_SOURCE_ESTABLISHED_LOCAL_ONLY",
+    "decidedAt":  "2026-11-08",
+    "canonical":  {
+                      "branch":  "canonical/main",
+                      "baseCommit":  "2daa17a669de3e7b8626a4e7a560ec0e49cb26cb",
+                      "lineage":  "209afcf (cursor/review-ai-menu-sync-nas-promotion) -> a88dac2 unify -> 2de4572 -> b5823cb -> 2daa17a",
+                      "rule":  "All new code, UI, menu and rule development starts from canonical/main. Local, NAS and personal lineages are not developed independently any more."
+                  },
+    "releaseSourceTags":  {
+                              "source/analytics_20261107_123750":  {
+                                                                       "commit":  "2daa17a669de3e7b8626a4e7a560ec0e49cb26cb",
+                                                                       "candidateSnapshot":  "releases/_candidates/analytics_20261107_122021",
+                                                                       "sourceManifestSha256":  "8986e090370d92a335dcba4733f2f257db3fadfe0b4ffe1dc2247d3a32135317",
+                                                                       "environment":  "local"
+                                                                   }
+                          },
+    "preservedBranches":  {
+                              "integrate/unified-source-20261106":  "2daa17a, kept unchanged",
+                              "cursor/review-ai-menu-sync-nas-promotion":  "209afcf, checked out in the runtime root with uncommitted work; not moved"
+                          },
+    "notReconciled":  {
+                          "main":  "f9e69d5; 5932e5c rewrote scripts/deploy-analytics-nas.ps1 (scp -O). canonical/main carries the later M2 version, which also uses scp -O. Merge only with approval.",
+                          "ops/forward-only-baseline":  "bfea223 dry-run fixture fix for analytics_forward_only_guard.ps1 plus tests; not in canonical/main. Merge only with approval.",
+                          "runtimeRootUncommitted":  "Classified in the private ledger (stage D). Not merged automatically."
+                      },
+    "buildEntry":  {
+                       "script":  "scripts/analytics_rebuild_and_verify.ps1 (run from the runtime root D:\\dev\\ERP2-analytics)",
+                       "candidateSource":  "git -c core.autocrlf=false archive <approved canonical/main commit> api web -> releases/_candidates/<tag>/source",
+                       "byteCheck":  "Compare the exported bytes with .gitattributes expectations and the previous release before building.",
+                       "forbidden":  "Building from any developer worktree (BLOCKED_DIRECT_WORKTREE_BUILD)."
+                   },
+    "runtimeStateFiles":  {
+                              "files":  [
+                                            "docker/analytics.master.lock",
+                                            "docker/analytics.candidate.lock",
+                                            "docker/analytics.nas.master.lock",
+                                            "docker/analytics.nas.candidate.lock",
+                                            "governance/CURRENT_PRODUCTION_BASELINE.json"
+                                        ],
+                              "authority":  "The files in the runtime root, written only by the standard build/promote/deploy scripts.",
+                              "inSourceCommits":  "Values tracked in canonical/main are historical and are not the runtime state. Source commits must not change these files.",
+                              "nasLiveLock":  "The NAS's own docker/analytics.nas.master.lock is the only NAS state. The local copy of docker/analytics.nas.master.lock is not NAS state."
+                          },
+    "guideReleases":  {
+                          "file":  "api/review_reply_knowledge_sources/official_usage_guide_v2.json",
+                          "versions":  {
+                                           "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106":  {
+                                                                                                                      "copy":  "governance/guide_releases/official_usage_guide_v2/06061354ddb3e18e.json",
+                                                                                                                      "basis":  "2026-10-21 guide (writing standards with 14 rules)"
+                                                                                                                  },
+                                           "07d7c52f980abaf23716c71bf326ea5f4ac76d40b4a4c085b906b2d49deba393":  {
+                                                                                                                      "copy":  "governance/guide_releases/official_usage_guide_v2/07d7c52f980abaf2.json",
+                                                                                                                      "basis":  "2026-11-03 change (writing standards with 19 rules, one extra source); equals canonical/main api file"
+                                                                                                                  }
+                                       },
+                          "applied":  {
+                                          "local":  {
+                                                        "sha256":  "07d7c52f980abaf23716c71bf326ea5f4ac76d40b4a4c085b906b2d49deba393",
+                                                        "runtimeTag":  "analytics_20261107_123750"
+                                                    },
+                                          "nas":  {
+                                                      "sha256":  "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106",
+                                                      "runtimeTag":  "analytics_20261106_092758",
+                                                      "lastConfirmed":  "2026-11-06",
+                                                      "currentState":  "UNVERIFIED_NAS_UNREACHABLE"
+                                                  }
+                                      },
+                          "pendingDecision":  "Applying the 2026-11-03 change on NAS needs an owner decision. Until then a NAS candidate must ship the NAS applied guide bytes, proven by hash inside the built image."
+                      },
+    "nasDeployContract":  [
+                              "Use an approved release built from canonical/main.",
+                              "Keep the code behaviour verified locally.",
+                              "Keep the P0 safety gate already applied on NAS (replay 873 rows, 0 differing).",
+                              "Keep the latest review UI and the knowledge management screens.",
+                              "Ship the NAS applied guide unless the owner approves a guide change.",
+                              "Never overwrite NAS review/Q&A processing state or AI knowledge decisions, approvals and evidence.",
+                              "Keep M2: DB backup, VerifyOnly, rollback, Firebase admin env protection.",
+                              "Read the live NAS lock first; never replace it with a local copy.",
+                              "Check NAS feature loss against the live NAS image before switching."
+                          ],
+    "holdPaths":  {
+                      "scripts/upload-nas-lock.ps1":  "Uploads the local docker/analytics.nas.master.lock to NAS without any check.",
+                      "scripts/cmd-analytics-nas-sync.ps1":  "Copies the whole source folder, including docker/*.lock and governance/CURRENT_PRODUCTION_BASELINE.json; the SMB mode mirrors (/MIR) and does not exclude env files.",
+                      "scripts/generate-analytics-nas-sync-files.ps1":  "Rewrites the local NAS lock copy from the local master lock.",
+                      "scripts/deploy-analytics-nas.ps1 without -CandidateLock":  "Deploys the local master tag to NAS."
+                  },
+    "dataSync":  "Local and NAS databases need not be equal. Local-to-NAS transfer and backfill stay. NAS processing state and knowledge decisions are protected. Sync logic unchanged in this step."
+}
