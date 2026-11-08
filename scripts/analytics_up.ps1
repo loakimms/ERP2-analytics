@@ -1,13 +1,14 @@
 param(
   [ValidateSet('local')]
-  [string] $Target = 'local'
+  [string] $Target = 'local',
+
+  [switch] $ApplyConfigChange
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Write-Info([string] $msg) { Write-Host ("[INFO] " + $msg) -ForegroundColor Cyan }
-function Assert-LastExitOk([string] $what) { if ($LASTEXITCODE -ne 0) { throw ($what + " failed (exit=" + $LASTEXITCODE + ")") } }
 
 function Get-RepoRoot {
   $sd = Split-Path -Parent $PSCommandPath
@@ -28,36 +29,15 @@ $repoRoot = Get-RepoRoot
 Set-Location -Path $repoRoot | Out-Null
 Assert-CanonicalRoot -RepoRoot $repoRoot
 
+. (Join-Path $repoRoot 'scripts\analytics_forward_only_guard.ps1')
+. (Join-Path $repoRoot 'scripts\analytics_startup_guard.ps1')
+
 $projectName = 'analytics_master'
-$composeFile = 'docker\\analytics.master.yml'
-$masterLock = 'docker\\analytics.master.lock'
-$envLocal = Join-Path $repoRoot 'docker\\env.analytics.local'
+$composeFile = 'docker\analytics.master.yml'
+$masterLock = 'docker\analytics.master.lock'
 
-# Firebase Admin SDK(사용자관리 전체 목록) env - 없으면 ADMIN_TEST_MODE에서 본인만 표시
-$firebaseAdminCandidates = @(
-  (Join-Path $repoRoot 'docker\\env.firebase.admin.local'),
-  (Join-Path $repoRoot 'env.firebase-admin.local'),
-  'C:\dev\ERP2-dev\env.firebase-admin.local',
-  'C:\dev\ERP2-dev\docker\.env.api.local'
-)
-$firebaseAdminEnv = $null
-foreach ($p in $firebaseAdminCandidates) {
-  if ($p -and (Test-Path -LiteralPath $p)) { $firebaseAdminEnv = $p; break }
-}
+Write-Info 'Up analytics-db, then analytics-web/analytics-api (no build, force-recreate app)'
+Invoke-AnalyticsProductionRestart -RepoRoot $repoRoot -ProjectName $projectName -ComposeRelPath $composeFile -LockRelPath $masterLock -ForceRecreateApp -ApplyConfigChange:$ApplyConfigChange
 
-# 로컬 env: ADMIN_TEST_MODE 등 / Firebase Admin(전체 사용자 목록용)
-$envFileArgs = @('--env-file', $masterLock)
-if (Test-Path -LiteralPath $envLocal) { $envFileArgs += '--env-file', $envLocal }
-if ($firebaseAdminEnv) { $envFileArgs += '--env-file', $firebaseAdminEnv }
-
-Write-Info 'Up analytics-db'
-docker compose -p $projectName -f $composeFile @envFileArgs up -d analytics-db --pull never --remove-orphans
-Assert-LastExitOk 'docker compose up (db)'
-
-Write-Info 'Up analytics-web/analytics-api (no build)'
-docker compose -p $projectName -f $composeFile @envFileArgs up -d --no-deps --force-recreate analytics-web analytics-api --pull never --remove-orphans
-Assert-LastExitOk 'docker compose up (web/api)'
-
-docker compose -p $projectName -f $composeFile @envFileArgs ps
+& docker compose -p $projectName -f (Join-Path $repoRoot $composeFile) @(Get-AnalyticsComposeEnvArgs (Get-AnalyticsProductionEnvFiles -RepoRoot $repoRoot -LockRelPath $masterLock)) ps
 Write-Info 'DONE'
-

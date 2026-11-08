@@ -278,24 +278,12 @@ $projectName = 'analytics_master'
 $composeFile = 'docker\\analytics.master.yml'
 $masterLock = 'docker\\analytics.master.lock'
 $candidateLock = 'docker\\analytics.candidate.lock'
-$envLocal = Join-Path $repoRoot 'docker\\env.analytics.local'
+. (Join-Path $repoRoot 'scripts\analytics_startup_guard.ps1')
+$composeFull = Join-Path $repoRoot $composeFile
 
-# Firebase Admin SDK env (전체 사용자 목록용)
-$firebaseAdminCandidates = @(
-  (Join-Path $repoRoot 'docker\\env.firebase.admin.local'),
-  (Join-Path $repoRoot 'env.firebase-admin.local'),
-  'C:\dev\ERP2-dev\env.firebase-admin.local',
-  'C:\dev\ERP2-dev\docker\.env.api.local'
-)
-$firebaseAdminEnv = $null
-foreach ($p in $firebaseAdminCandidates) {
-  if ($p -and (Test-Path -LiteralPath $p)) { $firebaseAdminEnv = $p; break }
-}
-
-# 로컬 env: ADMIN_TEST_MODE 등 / Firebase Admin
-$envFileArgs = @('--env-file', $masterLock)
-if (Test-Path -LiteralPath $envLocal) { $envFileArgs += '--env-file', $envLocal }
-if ($firebaseAdminEnv) { $envFileArgs += '--env-file', $firebaseAdminEnv }
+# 운영 env 3종(master lock, env.analytics.local, env.firebase.admin.local) 필수
+$masterEnvFiles = Get-AnalyticsProductionEnvFiles -RepoRoot $repoRoot -LockRelPath 'docker\analytics.master.lock'
+$envFileArgs = Get-AnalyticsComposeEnvArgs $masterEnvFiles
 
 if ([string]::IsNullOrWhiteSpace($BackupDir)) { $BackupDir = (Join-Path $repoRoot '_backups') }
 
@@ -331,7 +319,17 @@ if ($Result -eq 'PASS') {
   $script:BuildTime = Read-LockValue $candidateLock 'ANALYTICS_BUILD_TIME'
   $script:GitSha = Read-LockValue $candidateLock 'ANALYTICS_GIT_SHA'
   $firebaseProjectId = Read-LockValue $candidateLock 'FIREBASE_PROJECT_ID'
+  $promoteEnvFiles = Get-AnalyticsProductionEnvFiles -RepoRoot $repoRoot -LockRelPath 'docker\analytics.candidate.lock'
+  Assert-NoShellComposeOverride -ComposePath $composeFull -EnvFiles $promoteEnvFiles -ExpectedImageTag $tag
+  $masterLockBefore = Get-Content -LiteralPath $masterLock -Raw -Encoding UTF8
   Update-LockTag -LockPath $masterLock -Tag $tag -BuildTime $script:BuildTime -GitSha $script:GitSha -FirebaseProjectId $firebaseProjectId
+  try {
+    $renderedCfg = Get-AnalyticsRenderedConfig -ProjectName $projectName -ComposePath $composeFull -EnvFiles $masterEnvFiles
+    Assert-RenderedImageTag -Config $renderedCfg -ExpectedTag $tag
+  } catch {
+    Set-Content -LiteralPath $masterLock -Value $masterLockBefore -NoNewline -Encoding UTF8
+    throw
+  }
 
   # NAS-mode(local docker simulation)도 동일 태그로 수집/검증할 수 있도록 master lock을 동기화한다.
   # - 로컬(master) 스택 동작에는 영향 없음 (analytics_nas는 별도 compose/포트 사용)
@@ -349,6 +347,7 @@ if ($Result -eq 'PASS') {
 
   docker compose -p $projectName -f $composeFile @envFileArgs up -d --no-deps --force-recreate analytics-web analytics-api --pull never --remove-orphans
   Assert-LastExitOk 'docker compose up (promote web/api)'
+  Assert-AnalyticsPostStartImage -Config $renderedCfg -ExpectedTag $tag
 
   Write-Info 'Auto backup disabled: skip docker save/manifest/restore generation'
 
@@ -382,12 +381,16 @@ if ($Result -eq 'PASS') {
 # FAIL: rollback to master.lock
 $tag = Read-LockTag $masterLock
 Write-Warn ("ROLLBACK to master (tag=" + $tag + ")")
+Assert-NoShellComposeOverride -ComposePath $composeFull -EnvFiles $masterEnvFiles -ExpectedImageTag $tag
+$renderedCfg = Get-AnalyticsRenderedConfig -ProjectName $projectName -ComposePath $composeFull -EnvFiles $masterEnvFiles
+Assert-RenderedImageTag -Config $renderedCfg -ExpectedTag $tag
 Write-Info 'Ensure: analytics-db up (do NOT recreate)'
 docker compose -p $projectName -f $composeFile @envFileArgs up -d analytics-db --pull never --remove-orphans
 Assert-LastExitOk 'docker compose up (db)'
 
 docker compose -p $projectName -f $composeFile @envFileArgs up -d --no-deps --force-recreate analytics-web analytics-api --pull never --remove-orphans
 Assert-LastExitOk 'docker compose up (rollback web/api)'
+Assert-AnalyticsPostStartImage -Config $renderedCfg -ExpectedTag $tag
 Write-Info 'Done.'
 exit 0
 

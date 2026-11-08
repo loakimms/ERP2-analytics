@@ -38,30 +38,22 @@ Assert-CanonicalRoot -RepoRoot $repoRoot
 $projectName = 'analytics_master'
 $composeFile = 'docker\\analytics.master.yml'
 $candidateLock = 'docker\\analytics.candidate.lock'
-$envLocal = Join-Path $repoRoot 'docker\\env.analytics.local'
+. (Join-Path $repoRoot 'scripts\analytics_startup_guard.ps1')
+$composeFull = Join-Path $repoRoot $composeFile
 
-# Firebase Admin SDK env (전체 사용자 목록용)
-$firebaseAdminCandidates = @(
-  (Join-Path $repoRoot 'docker\\env.firebase.admin.local'),
-  (Join-Path $repoRoot 'env.firebase-admin.local'),
-  'C:\dev\ERP2-dev\env.firebase-admin.local',
-  'C:\dev\ERP2-dev\docker\.env.api.local'
-)
-$firebaseAdminEnv = $null
-foreach ($p in $firebaseAdminCandidates) {
-  if ($p -and (Test-Path -LiteralPath $p)) { $firebaseAdminEnv = $p; break }
-}
-
-# 로컬 env: ADMIN_TEST_MODE 등 / Firebase Admin
-$envFileArgs = @('--env-file', $candidateLock)
-if (Test-Path -LiteralPath $envLocal) { $envFileArgs += '--env-file', $envLocal }
-if ($firebaseAdminEnv) { $envFileArgs += '--env-file', $firebaseAdminEnv }
+# 운영 env 3종(candidate lock, env.analytics.local, env.firebase.admin.local) 필수
+$candidateEnvFiles = Get-AnalyticsProductionEnvFiles -RepoRoot $repoRoot -LockRelPath 'docker\analytics.candidate.lock'
+$envFileArgs = Get-AnalyticsComposeEnvArgs $candidateEnvFiles
 
 $webUrl = 'http://localhost:5188'
 $apiUrl = 'http://localhost:5189'
 $dbContainerName = 'analytics-master-db'
 
 $tag = Read-LockTag $candidateLock
+Assert-NoShellComposeOverride -ComposePath $composeFull -EnvFiles $candidateEnvFiles -ExpectedImageTag $tag
+$renderedCfg = Get-AnalyticsRenderedConfig -ProjectName $projectName -ComposePath $composeFull -EnvFiles $candidateEnvFiles
+Assert-RenderedImageTag -Config $renderedCfg -ExpectedTag $tag
+Assert-AnalyticsImageDigests -Tag $tag -WebDigest '' -ApiDigest ''
 Write-Info ("Switch stack to candidate tag=" + $tag)
 
 Write-Info 'Ensure: analytics-db up (do NOT recreate)'
