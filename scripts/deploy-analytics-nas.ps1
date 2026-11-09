@@ -53,6 +53,10 @@ if (-not $CandidateLock -and -not $LocalRelease -and -not $VerifyOnly) {
     '(live NAS lock check, DB backup, previous lock kept, rollback, NAS Firebase admin env kept). -VerifyOnly remains available.')
 }
 if ($CandidateLock -and $LocalRelease) { throw 'BLOCKED_NAS_DEPLOY_MODE_CONFLICT: use either -LocalRelease or -CandidateLock' }
+# Code fingerprints (transition records, release records) are pwsh 7 values; Windows PowerShell 5.1 sorts paths differently.
+if ($LocalRelease -and $PSVersionTable.PSVersion.Major -lt 7) {
+  throw "BLOCKED_NAS_DEPLOY_REQUIRES_PWSH7: run with pwsh (PowerShell 7), not Windows PowerShell $($PSVersionTable.PSVersion)"
+}
 . (Join-Path (Split-Path -Parent $PSCommandPath) 'analytics_canonical_source_check.ps1')
 . (Join-Path (Split-Path -Parent $PSCommandPath) 'analytics_nas_image_release.ps1')
 

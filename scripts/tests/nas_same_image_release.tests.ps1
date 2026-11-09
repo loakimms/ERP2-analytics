@@ -154,6 +154,11 @@ try {
   $arch = Get-DockerSaveIdentity $tar
   Expect-Ok 'archive: config digest, layers and platform = local images' { Assert-ArchiveMatchesLocalImages $arch @('erp2-sameimage-test-a:t1', 'erp2-sameimage-test-b:t1') } { param($r) $r['erp2-sameimage-test-a:t1'].ConfigDigest -match '^sha256:[0-9a-f]{64}$' }
   $exp = Assert-ArchiveMatchesLocalImages $arch @('erp2-sameimage-test-a:t1', 'erp2-sameimage-test-b:t1')
+  $libPath = Join-Path $branchRoot 'scripts\analytics_nas_image_release.ps1'
+  $summary = ($exp.Keys | Sort-Object | ForEach-Object { $_ + '=' + $exp[$_].ConfigDigest + '/' + @($exp[$_].Layers).Count }) -join ';'
+  $ps51 = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ("& { . '$libPath'; `$a = Get-DockerSaveIdentity '$tar'; `$e = Assert-ArchiveMatchesLocalImages `$a @('erp2-sameimage-test-a:t1', 'erp2-sameimage-test-b:t1'); " +
+      "(`$e.Keys | Sort-Object | ForEach-Object { `$_ + '=' + `$e[`$_].ConfigDigest + '/' + @(`$e[`$_].Layers).Count }) -join ';' }") 2>&1 | Out-String).Trim()
+  Add-Result 'Windows PowerShell 5.1 reads the same image identity as pwsh 7' ($ps51 -eq $summary) ("{0} layers" -f (($summary -split ';' | ForEach-Object { ($_ -split '/')[-1] }) -join '+'))
   $la = Get-LocalImageEvidence 'erp2-sameimage-test-a:t1'
   Add-Result 'identifier kinds differ locally (Id = list digest, archive = config digest)' ($la.Id -ne $exp['erp2-sameimage-test-a:t1'].ConfigDigest) "local $($la.Id.Substring(7, 12)) / config $($exp['erp2-sameimage-test-a:t1'].ConfigDigest.Substring(7, 12))"
   Expect-Throw 'archive: unexpected extra image' { Assert-ArchiveMatchesLocalImages $arch @('erp2-sameimage-test-a:t1') } 'HOLD_NAS_IMAGE_ARCHIVE_MISMATCH'
@@ -319,6 +324,9 @@ exit 0
   $pj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ptr -Encoding UTF8
   Invoke-Deploy 'deploy: local image is not the promoted image' $la 'Image differs from release baseline|HOLD_NAS_LOCAL_VERIFICATION_MISSING'
   [IO.File]::WriteAllBytes($ptr, $ptrOrig)
+  $env:GIT_DIR = $gitCommon
+  try { $o51 = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $deploy @la 2>&1 | Out-String } finally { Remove-Item Env:\GIT_DIR -ErrorAction SilentlyContinue }
+  Add-Result 'deploy: -LocalRelease under Windows PowerShell 5.1 refused (fingerprints are pwsh 7 values)' ($o51 -match 'BLOCKED_NAS_DEPLOY_REQUIRES_PWSH7') 'BLOCKED_NAS_DEPLOY_REQUIRES_PWSH7'
   Invoke-Deploy 'deploy: candidate path still requires a candidate lock' @('-NasHost', '127.0.0.1') 'BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE'
 
   # ============ 8. optional: real NAS Docker/Compose rehearsal (temp folder, isolated containers, removed) ============

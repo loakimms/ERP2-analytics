@@ -27,6 +27,12 @@ function Format-RemoteShellScript([string] $Command) {
   return (($Command -replace "`r", '') + "`nexit `$?`n")
 }
 
+# Windows PowerShell 5.1 emits a JSON array from ConvertFrom-Json as one object; enumerate it explicitly.
+function ConvertFrom-JsonList([string] $Json) {
+  $v = ConvertFrom-Json -InputObject $Json
+  return @(foreach ($x in $v) { $x })
+}
+
 function Invoke-NasRun([scriptblock] $Run, [string] $Command, [string] $Label) {
   $r = & $Run ($Command -replace "`r", '')
   if ($null -eq $r -or $r.Exit -ne 0) { throw ("HOLD_NAS_REMOTE_READ_FAILED: {0} (exit {1})" -f $Label, $(if ($r) { $r.Exit } else { 'none' })) }
@@ -45,7 +51,7 @@ function Get-DockerSaveIdentity([string] $TarPath) {
     $mPath = Join-Path $dir 'manifest.json'
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $mPath)) { throw "HOLD_NAS_IMAGE_ARCHIVE_UNREADABLE: manifest.json not in $TarPath" }
     $images = @{}
-    foreach ($e in @(Get-Content -LiteralPath $mPath -Raw | ConvertFrom-Json)) {
+    foreach ($e in (ConvertFrom-JsonList (Get-Content -LiteralPath $mPath -Raw))) {
       $cfgRel = [string]$e.Config
       if ($cfgRel -notmatch '([0-9a-f]{64})(\.json)?$') { throw "HOLD_NAS_IMAGE_ARCHIVE_UNREADABLE: config entry '$cfgRel'" }
       $cfgHex = $Matches[1]
@@ -67,7 +73,7 @@ function Get-DockerSaveIdentity([string] $TarPath) {
 function Get-LocalImageEvidence([string] $Image) {
   $line = ((& docker image inspect --format '{{.Id}}|{{.Os}}/{{.Architecture}}|{{json .RootFS.Layers}}' $Image 2>$null) | Out-String).Trim()
   if ($LASTEXITCODE -ne 0 -or $line -notmatch '^(sha256:[0-9a-f]{64})\|([^|]+)\|(\[.*\])$') { throw "HOLD_NAS_LOCAL_IMAGE_UNREADABLE: $Image" }
-  return [pscustomobject]@{ Id = $Matches[1]; Platform = $Matches[2]; Layers = @($Matches[3] | ConvertFrom-Json | ForEach-Object { [string]$_ }) }
+  return [pscustomobject]@{ Id = $Matches[1]; Platform = $Matches[2]; Layers = @(ConvertFrom-JsonList $Matches[3] | ForEach-Object { [string]$_ }) }
 }
 
 function Test-SameSequence($A, $B) {
@@ -100,7 +106,7 @@ function Get-NasImageEvidence([scriptblock] $Run, [string] $DockerExe, [string[]
   foreach ($l in (Invoke-NasRun $Run $cmd 'image inspect')) {
     if ($l -match '^IMG (\S+) MISSING$') { $map[$Matches[1]] = $null }
     elseif ($l -match '^IMG (\S+) (sha256:[0-9a-f]{64})\|([^|]+)\|(\[.*\])$') {
-      $map[$Matches[1]] = [pscustomobject]@{ Id = $Matches[2]; Platform = $Matches[3]; Layers = @($Matches[4] | ConvertFrom-Json | ForEach-Object { [string]$_ }) }
+      $map[$Matches[1]] = [pscustomobject]@{ Id = $Matches[2]; Platform = $Matches[3]; Layers = @(ConvertFrom-JsonList $Matches[4] | ForEach-Object { [string]$_ }) }
     }
   }
   foreach ($i in $Images) { if (-not $map.ContainsKey($i)) { throw "HOLD_NAS_REMOTE_READ_FAILED: no image evidence for $i" } }
