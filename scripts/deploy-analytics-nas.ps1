@@ -11,6 +11,8 @@
   - SSH로 NAS에서 docker load → compose up (web/api) → 검증
   - NAS 쓰기는 -CandidateLock 배포만 허용한다(없으면 BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE, -VerifyOnly는 허용).
   - Candidate는 canonical/main 계보 커밋과 바이트가 같아야 하고, NAS compose와 NAS 승인 가이드를 확인한다.
+  - Candidate 프로그램 코드는 로컬에서 검증·승격되어 실행 중인 운영 코드와 같아야 한다
+    (HOLD_NAS_LOCAL_VERIFICATION_MISSING / HOLD_NAS_CODE_NOT_LOCALLY_VERIFIED, 우회 옵션 없음).
 
 .EXAMPLE
   pwsh -NoProfile -File .\scripts\deploy-analytics-nas.ps1
@@ -343,6 +345,9 @@ try {
     Write-Step 'NAS compose verified: docker/analytics.nas.master.yml = candidate source commit'
     $guideSha = Assert-NasPolicyAssets $repoRoot $baseline.snapshotRoot $baseline.policyAssets "analytics-analytics-api:$tag"
     Write-Step ("NAS policy asset verified: official_usage_guide_v2 {0} (snapshot, declaration, api image)" -f $guideSha.Substring(0, 12))
+    $verified = Assert-NasCandidateLocallyVerified $repoRoot $baseline.snapshotRoot
+    Write-Step ("Local verification: CODE MATCH {0} ({1} files) = local production {2} (promoted {3}, running)" -f `
+        $verified.Candidate.Fingerprint.Substring(0, 16), $verified.Candidate.FileCount, $verified.Local.RuntimeTag, $verified.Local.FrozenAt)
   }
   $keyPath = Join-Path $env:USERPROFILE '.ssh\erp2_nas'
   # Windows/Cursor 환경에서 known_hosts 파일 쓰기/경고 출력이 섞이면 태그 파싱/명령 실패가 재발할 수 있어,

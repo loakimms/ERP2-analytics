@@ -7,6 +7,7 @@
   - Candidate source 가 그 커밋의 api/web 바이트와 같은지 확인한다(선언된 정책 자산만 예외).
   - NAS Candidate 의 공식 가이드가 NAS 승인 버전인지 snapshot·이미지 양쪽에서 확인한다.
   - NAS 로 보내면 안 되는 경로(env·lock·기준 포인터·NAS compose·데이터)를 한 곳에서 정의한다.
+  - 프로그램 코드 지문(가이드·빌드 기록 제외)과 로컬 검증·승격·실행 기록을 확인한다(NAS 배포 전 CODE MATCH + LOCAL VERIFIED).
 #>
 
 $script:CanonicalSourceRecordRel = 'governance\ANALYTICS_CANONICAL_SOURCE_V1.json'
@@ -163,6 +164,120 @@ function Assert-NasPolicyAssets([string] $RepoRoot, [string] $SnapshotRoot, [has
   if ($LASTEXITCODE -ne 0 -or $line -notmatch '^([0-9a-f]{64})\s') { throw "HOLD_NAS_POLICY_ASSET_IMAGE_UNREADABLE: $ApiImage $script:ImageGuidePath" }
   if ($Matches[1] -ne $approved) { throw ("HOLD_NAS_POLICY_ASSET_IMAGE_MISMATCH: {0} guide {1}, NAS approved guide {2}" -f $ApiImage, $Matches[1], $approved) }
   return $approved
+}
+
+# Program code of a release snapshot = every build input under docker/ and source/, except the declared policy asset
+# (the official guide). manifests/ holds build records only. Bytes are compared as-is, so an EOL-only edit is a change.
+$script:CodeScopePattern = '^(docker|source)/'
+$script:CodeExcludedPaths = @('source/' + $script:GuideRelPath)
+
+function Get-SnapshotCodeIdentity([string] $SnapshotRoot) {
+  $manifestPath = Join-Path $SnapshotRoot 'manifests\source-manifest.json'
+  $shaPath = Join-Path $SnapshotRoot 'manifests\source-manifest.sha256'
+  if (-not (Test-Path -LiteralPath $manifestPath) -or -not (Test-Path -LiteralPath $shaPath)) { throw "CODE_IDENTITY_UNAVAILABLE: source manifest missing in $SnapshotRoot" }
+  if ((Get-Sha256Hex $manifestPath) -ne ((Get-Content -LiteralPath $shaPath -Raw) + '').Trim().ToLowerInvariant()) {
+    throw "CODE_IDENTITY_UNAVAILABLE: source manifest does not match its .sha256 in $SnapshotRoot"
+  }
+  $listed = @{}
+  foreach ($f in (Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json).files) {
+    $p = ([string]$f.relativePath).Replace('\', '/')
+    if ($p -match $script:CodeScopePattern) { $listed[$p] = ([string]$f.sha256).ToLowerInvariant() }
+  }
+  $onDisk = @{}
+  $prefix = (Resolve-Path -LiteralPath $SnapshotRoot).Path.TrimEnd('\') + '\'
+  foreach ($dir in @('docker', 'source')) {
+    $d = Join-Path $SnapshotRoot $dir
+    if (-not (Test-Path -LiteralPath $d)) { continue }
+    foreach ($f in (Get-ChildItem -LiteralPath $d -Recurse -File -Force)) { $onDisk[$f.FullName.Substring($prefix.Length).Replace('\', '/')] = Get-Sha256Hex $f.FullName }
+  }
+  $problems = New-Object System.Collections.Generic.List[string]
+  foreach ($k in $listed.Keys) {
+    if (-not $onDisk.ContainsKey($k)) { $problems.Add("missing $k") } elseif ($onDisk[$k] -ne $listed[$k]) { $problems.Add("differs from manifest $k") }
+  }
+  foreach ($k in $onDisk.Keys) { if (-not $listed.ContainsKey($k)) { $problems.Add("not in manifest $k") } }
+  if ($listed.Count -eq 0) { $problems.Add('no docker/ or source/ entries') }
+  if ($problems.Count -gt 0) {
+    throw ("CODE_IDENTITY_UNAVAILABLE: {0} snapshot file(s) do not match the manifest in {1}: {2}" -f $problems.Count, $SnapshotRoot, (($problems | Select-Object -First 5) -join '; '))
+  }
+  $files = @{}
+  foreach ($k in $listed.Keys) { if ($script:CodeExcludedPaths -notcontains $k) { $files[$k] = $listed[$k] } }
+  $lines = [string]::Join('', ($files.Keys | Sort-Object -CaseSensitive | ForEach-Object { "$_`t$($files[$_])`n" }))
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $fp = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($lines)))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+  return @{ Fingerprint = $fp; Files = $files; FileCount = $files.Count; Excluded = @($script:CodeExcludedPaths | Where-Object { $listed.ContainsKey($_) }); SnapshotRoot = $SnapshotRoot }
+}
+
+function Test-EolOnlyDifference([string] $PathA, [string] $PathB) {
+  if (-not (Test-Path -LiteralPath $PathA) -or -not (Test-Path -LiteralPath $PathB)) { return $false }
+  $a = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($PathA)).Replace("`r`n", "`n")
+  $b = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($PathB)).Replace("`r`n", "`n")
+  return ($a -ceq $b)
+}
+
+# A file whose only change is CRLF/LF is still reported as a difference; EolOnly just labels it.
+function Compare-SnapshotCode($A, $B) {
+  $diffs = New-Object System.Collections.Generic.List[object]
+  foreach ($k in ($A.Files.Keys | Sort-Object -CaseSensitive)) {
+    if (-not $B.Files.ContainsKey($k)) { $diffs.Add([pscustomobject]@{ Path = $k; Kind = 'only_first'; EolOnly = $false }); continue }
+    if ($A.Files[$k] -eq $B.Files[$k]) { continue }
+    $eol = Test-EolOnlyDifference (Join-Path $A.SnapshotRoot $k) (Join-Path $B.SnapshotRoot $k)
+    $diffs.Add([pscustomobject]@{ Path = $k; Kind = 'differs'; EolOnly = $eol })
+  }
+  foreach ($k in ($B.Files.Keys | Sort-Object -CaseSensitive)) { if (-not $A.Files.ContainsKey($k)) { $diffs.Add([pscustomobject]@{ Path = $k; Kind = 'only_second'; EolOnly = $false }) } }
+  return @{ Match = ($diffs.Count -eq 0 -and $A.Fingerprint -eq $B.Fingerprint); Differences = $diffs }
+}
+
+function Get-JsonText($Object, [string] $Name) {
+  if ($null -eq $Object) { return '' }
+  $p = $Object.PSObject.Properties[$Name]
+  if (-not $p -or $null -eq $p.Value) { return '' }
+  if ($p.Value -is [datetime]) { return $p.Value.ToString('yyyy-MM-ddTHH:mm:ss') }
+  return [string]$p.Value
+}
+
+# Local production that went through build -> verify -> promote -> baseline freeze and is the one running now.
+function Get-LocalVerifiedRelease([string] $RepoRoot) {
+  $code = 'HOLD_NAS_LOCAL_VERIFICATION_MISSING'
+  $pointer = Join-Path $RepoRoot 'governance\CURRENT_PRODUCTION_BASELINE.json'
+  if (-not (Test-Path -LiteralPath $pointer)) { throw "${code}: $pointer missing" }
+  $raw = Get-Content -LiteralPath $pointer -Raw -Encoding UTF8 | ConvertFrom-Json
+  $gov = @{}
+  foreach ($n in @('status', 'runtimeTag', 'frozenAt', 'sourceSnapshot', 'sourceManifest', 'sourceManifestSha256', 'apiImageDigest', 'webImageDigest')) { $gov[$n] = Get-JsonText $raw $n }
+  $tag = $gov.runtimeTag
+  if ($gov.status -ne 'CANONICAL_PRODUCTION_BASELINE' -or $tag -notmatch '^analytics_[0-9]{8}_[0-9]{6}$' -or -not $gov.frozenAt -or -not $gov.sourceSnapshot -or -not $gov.sourceManifest) {
+    throw "${code}: CURRENT_PRODUCTION_BASELINE is not a frozen promotion record (status/runtimeTag/frozenAt)"
+  }
+  $lock = Join-Path $RepoRoot 'docker\analytics.master.lock'
+  $lockTag = if (Test-Path -LiteralPath $lock) { ((Get-Content -LiteralPath $lock | Where-Object { $_ -match '^\s*ANALYTICS_IMAGE_TAG\s*=' } | Select-Object -First 1) -split '=', 2)[1] } else { '' }
+  if ("$lockTag".Trim() -ne $tag) { throw "${code}: master lock tag '$("$lockTag".Trim())' differs from promoted baseline $tag" }
+  $snap = Join-Path $RepoRoot $gov.sourceSnapshot
+  $manifest = Join-Path $RepoRoot $gov.sourceManifest
+  if (-not (Test-Path -LiteralPath $manifest) -or (Get-Sha256Hex $manifest) -ne $gov.sourceManifestSha256.ToLowerInvariant()) {
+    throw "${code}: promoted source manifest missing or hash differs ($manifest)"
+  }
+  $builtPath = Join-Path $snap 'manifests\build-output-identity.json'
+  $built = if (Test-Path -LiteralPath $builtPath) { Get-Content -LiteralPath $builtPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+  if ((Get-JsonText $built 'candidateTag') -ne $tag) { throw "${code}: build record of $snap does not name $tag" }
+  foreach ($s in @(@('api', $gov.apiImageDigest), @('web', $gov.webImageDigest))) {
+    $id = ((& docker image inspect --format '{{.Id}}' "analytics-analytics-$($s[0]):$tag" 2>$null) | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $s[1] -or $id -ne $s[1]) { throw "${code}: local image analytics-analytics-$($s[0]):$tag is not the promoted digest" }
+    $run = ((& docker inspect --format '{{.Image}} {{.State.Running}}' "analytics-master-$($s[0])" 2>$null) | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $run -ne "$($s[1]) true") { throw "${code}: analytics-master-$($s[0]) is not running the promoted image $tag" }
+  }
+  try { $identity = Get-SnapshotCodeIdentity $snap } catch { throw "${code}: $($_.Exception.Message)" }
+  return @{ RuntimeTag = $tag; SnapshotRoot = $snap; FrozenAt = $gov.frozenAt; ApiImageDigest = $gov.apiImageDigest; WebImageDigest = $gov.webImageDigest; Code = $identity }
+}
+
+# NAS may only receive program code that is the code of the verified, promoted and running local production.
+function Assert-NasCandidateLocallyVerified([string] $RepoRoot, [string] $CandidateSnapshotRoot) {
+  $local = Get-LocalVerifiedRelease $RepoRoot
+  try { $cand = Get-SnapshotCodeIdentity $CandidateSnapshotRoot } catch { throw "HOLD_NAS_CODE_NOT_LOCALLY_VERIFIED: candidate code identity unavailable ($($_.Exception.Message))" }
+  $cmp = Compare-SnapshotCode $local.Code $cand
+  if (-not $cmp.Match) {
+    $head = ($cmp.Differences | Select-Object -First 5 | ForEach-Object { "$($_.Kind) $($_.Path)$(if ($_.EolOnly) { ' (EOL only)' })" }) -join '; '
+    throw ("HOLD_NAS_CODE_NOT_LOCALLY_VERIFIED: {0} program file(s) differ from local production {1}: {2}" -f $cmp.Differences.Count, $local.RuntimeTag, $head)
+  }
+  return @{ Local = $local; Candidate = $cand }
 }
 
 function ConvertTo-PolicyAssetMap($Identity) {

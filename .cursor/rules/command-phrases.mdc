@@ -24,6 +24,21 @@ ERP2-dev(회계/판매) 관련 실행은 이 워크스페이스에서 수행하�
   - NAS 이미지·lock 배포는 이 문장으로 하지 않는다. `scripts/deploy-analytics-nas.ps1 -CandidateLock docker/analytics.nas.candidate.lock` (먼저 `-VerifyOnly`)만 사용하며 별도 승인 대상이다. `scripts/upload-nas-lock.ps1`은 `BLOCKED_NAS_LOCK_UPLOAD`로 차단된다.
   - (2026-11-08 F 추가) `-CanonicalCommit`이 있어도 실제 전송은 `HOLD_NAS_PROGRAM_TRANSFER_NOT_APPROVED`로 보류되며 `-DryRun` 미리보기만 가능하다. `scripts/generate-analytics-nas-sync-files.ps1`(lock·compose ZIP)은 `BLOCKED_NAS_SYNC_PACKAGE`, `scripts/verify-analytics-nas-after-copy.ps1`(NAS 컨테이너 재생성)은 `BLOCKED_NAS_SERVICE_CHANGE_OUTSIDE_M2`로 차단된다. NAS 서비스 반영은 승인된 Candidate → `-VerifyOnly` → 백업 → M2 → 검증/롤백만 사용한다.
 
+- **"analytics 로컬 NAS 비교해줘"** (2026-11-09 추가)
+  - 실행: `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\analytics_compare_local_nas.ps1`
+  - 읽기 전용(로컬 docker 읽기, NAS SSH 읽기). 운영 서비스·lock·NAS 파일을 바꾸지 않는다.
+  - 결과는 독립 판정 3개 + 종합: `CODE MATCH/MISMATCH/UNKNOWN`(가이드·`manifests/` 빌드 기록만 제외한 프로그램 코드), `POLICY MATCH/DIFFERENT/UNKNOWN`(실행 중 공식 가이드), `IMAGE MATCH/DIFFERENT/UNKNOWN`(실행 이미지 내용 층), `FULL MATCH / NOT FULL MATCH / UNKNOWN`. 근거가 없으면 MATCH로 추정하지 않는다. DB 데이터 동일성은 비교 대상이 아니다.
+
+### 로컬 → NAS 표준 개발·배포 순서 (2026-11-09 추가, 개발 PC 중심 운영 복원)
+
+1. 프로그램 개발은 공식 Canonical Git(`canonical/main`)에서 한다. NAS 전용 코드 계보를 따로 만들지 않는다.
+2. 로컬 표준 빌드·검증: `scripts/analytics_rebuild_and_verify.ps1` (CandidateSnapshot 필수).
+3. 로컬 운영 승격: PASS 시 승격 + `governance/CURRENT_PRODUCTION_BASELINE.json` 고정(freeze).
+4. 같은 코드의 NAS 승인 정책 Candidate 생성: `scripts/analytics_assemble_nas_candidate.ps1` → `scripts/analytics_build_candidate.ps1 -Target nas` (NAS 승인 가이드 유지, 로컬 가이드 자동 적용 금지).
+5. 배포 전 확인: `deploy-analytics-nas.ps1`가 CODE MATCH(Candidate 코드 = 로컬 운영 코드)와 LOCAL VERIFIED(승격 기록·master lock·실행 중 이미지 일치)를 확인한다. 실패 시 `HOLD_NAS_CODE_NOT_LOCALLY_VERIFIED` / `HOLD_NAS_LOCAL_VERIFICATION_MISSING`, NAS 승인 가이드 불일치 시 `HOLD_NAS_POLICY_ASSET_UNAPPROVED`. 우회 옵션은 없다.
+6. NAS DB 백업 → `-VerifyOnly` → M2 배포(`-CandidateLock docker/analytics.nas.candidate.lock -NasDbBackupPath <NAS 백업>`) → 검증/롤백.
+7. 배포 후 "analytics 로컬 NAS 비교해줘"로 CODE·POLICY·IMAGE 판정을 확인한다.
+
 ### 재빌드·재기동 (로컬 표준 흐름만)
 
 - **"재빌드 해줘" / "재기동 해줘" / "재빌드, 재기동 해줘"**
