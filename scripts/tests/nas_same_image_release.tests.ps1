@@ -203,7 +203,7 @@ if ($cmd -match '^rm -f') { Remove-Item -Force -ErrorAction SilentlyContinue (Ma
 exit 0
 '@ | Set-Content -LiteralPath $fake -Encoding UTF8
   $fakeCmd = Join-Path $T 'fake.cmd'
-  "@pwsh -NoProfile -ExecutionPolicy Bypass -File `"$fake`" %*" | Set-Content -LiteralPath $fakeCmd -Encoding ascii
+  '@pwsh -NoProfile -ExecutionPolicy Bypass -File "%~dp0fake_remote.ps1" %*' | Set-Content -LiteralPath $fakeCmd -Encoding ascii
   $env:FAKE_NAS_ROOT = $fakeNas
   $env:FAKE_CORRUPT = '0'
   Expect-Ok 'transfer: size and sha256 verified on the receiving side' { Send-FileViaSshBinary -LocalPath $tar -RemotePath '/v/docker_images/images.tar' -Label 'tar' -SshOpts @('-o', 'BatchMode=yes') -SshTarget 'u@h' -SshExe $fakeCmd -ScpExe $fakeCmd } { param($r) $r.Verified -and (Test-Path (Join-Path $fakeNas 'v\docker_images\images.tar')) -and $r.Sha256 -eq $arch.Sha256 }
@@ -302,7 +302,7 @@ exit 0
     if (-not $ok) { Write-Host ("--- {0} (exit {1}):`n{2}" -f $Case, $code, ((($out -split "`n") | Select-Object -Last 12) -join "`n")) }
   }
   Invoke-Deploy 'deploy: -LocalRelease with -CandidateLock refused' @('-NasHost', '127.0.0.1', '-LocalRelease', '-CandidateLock', 'docker/analytics.nas.candidate.lock') 'BLOCKED_NAS_DEPLOY_MODE_CONFLICT'
-  Invoke-Deploy 'deploy: verified local release reaches the NAS read' $la 'HOLD_NAS_BASELINE_UNCONFIRMED' 'LOCAL VERIFIED .*NAS guide mount: /volume1/projects/ERP2-Dev/ERP2-analytics/policy/official_usage_guide_v2.json'
+  Invoke-Deploy 'deploy: verified local release reaches the NAS read' $la 'HOLD_NAS_BASELINE_UNCONFIRMED' '(?s)LOCAL VERIFIED .*NAS guide mount: /volume1/projects/ERP2-Dev/ERP2-analytics/policy/official_usage_guide_v2.json'
   [IO.File]::WriteAllText((Join-Path $D 'docker\analytics.nas.master.yml'), $oldCompose)
   Invoke-Deploy 'deploy: compose without guide mount refused' $la 'HOLD_NAS_COMPOSE_NOT_CANONICAL|HOLD_NAS_GUIDE_MOUNT_REQUIRED'
   Copy-Item -LiteralPath $branchComposePath -Destination (Join-Path $D 'docker\analytics.nas.master.yml') -Force
