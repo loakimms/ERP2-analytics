@@ -14,7 +14,9 @@
 param(
   [string] $RuntimeRoot = 'D:\dev\ERP2-analytics',
   [string] $NasBaseTag = 'analytics_20261106_092758',
-  [string] $CandidateTag = 'analytics_20991231_000001'
+  [string] $CandidateTag = 'analytics_20991231_000001',
+  # A branch outside canonical/main (main carries the older NAS deploy script).
+  [string] $NonCanonicalBranch = 'main'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +26,9 @@ $branchRoot = (Resolve-Path (Join-Path (Split-Path -Parent $PSCommandPath) '..\.
 $gitCommon = (& git -C $branchRoot rev-parse --path-format=absolute --git-common-dir).Trim()
 $branch = (& git -C $branchRoot rev-parse --abbrev-ref HEAD).Trim()
 $commit = (& git -C $branchRoot rev-parse HEAD).Trim()
+$nonCanonicalCommit = (& git -C $branchRoot rev-parse $NonCanonicalBranch).Trim()
+$null = & git -C $branchRoot merge-base --is-ancestor $commit canonical/main 2>$null
+$commitOnCanonical = ($LASTEXITCODE -eq 0)
 $results = New-Object System.Collections.Generic.List[object]
 
 function Get-TreeState([string] $Root) {
@@ -80,11 +85,12 @@ try {
   $buildArgs = @('-Target', 'nas', '-DryRun', '-CandidateSnapshot', $cand, '-NasBaseRuntimeTag', $NasBaseTag, '-NasBaseManifestSha256', $baseSha)
 
   # --- commit must already be on the official branch
-  $null = Invoke-Case 'assemble from a commit not yet on canonical/main' $assemble $asmArgs 'BLOCKED_NON_CANONICAL_SOURCE'
+  $null = Invoke-Case 'assemble from a commit not on canonical/main' $assemble @('-CanonicalCommit', $nonCanonicalCommit, '-NasBaseRuntimeTag', $NasBaseTag, '-CandidateTag', $CandidateTag) 'BLOCKED_NON_CANONICAL_SOURCE'
   Add-Result 'no partial candidate left' (-not (Test-Path -LiteralPath $cand)) $CandidateTag
 
-  # --- positive path (official branch name set to this branch in the test root only)
-  Set-RecordBranch $T $branch
+  # --- positive path. Before this branch is merged, the test root alone names it as the official branch.
+  if (-not $commitOnCanonical) { Set-RecordBranch $T $branch }
+  Add-Result 'assembled commit lineage' $true $(if ($commitOnCanonical) { 'on canonical/main' } else { "on $branch (test root only)" })
   $null = Invoke-Case 'assemble canonical commit + NAS guide' $assemble $asmArgs 'EXIT0 NAS candidate assembled'
   $ident = Get-Content -LiteralPath (Join-Path $cand 'manifests\candidate-identity.json') -Raw | ConvertFrom-Json
   $appr = Get-Content -LiteralPath (Join-Path $cand 'manifests\approved-change-manifest.json') -Raw | ConvertFrom-Json
