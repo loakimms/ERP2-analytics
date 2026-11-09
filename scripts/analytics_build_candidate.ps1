@@ -190,10 +190,20 @@ function Assert-NasCandidatePreflight {
       throw ('BUILD_BLOCKED: approved entry does not match the candidate file: ' + $rel)
     }
   }
+  # A NAS base file may be absent only when the manifest approves that exact base file as deleted.
   foreach ($rel in $base.Keys) {
-    if (-not $seen.ContainsKey($rel)) { throw ('BUILD_BLOCKED: file deleted from the NAS base: ' + $rel) }
+    if ($seen.ContainsKey($rel)) { continue }
+    $entry = $approved[$rel]
+    if (-not $entry -or [string]$entry.classification -ne 'APPROVED_DELETED' -or ([string]$entry.baseSha256).ToLowerInvariant() -ne $base[$rel]) {
+      throw ('BUILD_BLOCKED: file deleted from the NAS base: ' + $rel)
+    }
   }
   foreach ($rel in $approved.Keys) {
+    if ([string]$approved[$rel].classification -eq 'APPROVED_DELETED') {
+      if ($seen.ContainsKey($rel)) { throw ('BUILD_BLOCKED: approved deletion still present in the candidate: ' + $rel) }
+      if (-not $base.ContainsKey($rel)) { throw ('BUILD_BLOCKED: approved deletion is not a NAS base file: ' + $rel) }
+      continue
+    }
     if (-not $seen.ContainsKey($rel)) { throw ('BUILD_BLOCKED: approved entry missing from the candidate: ' + $rel) }
   }
   return $nasBaseline

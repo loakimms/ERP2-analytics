@@ -88,6 +88,7 @@
                       "scripts/deploy-analytics-nas.ps1 without -CandidateLock":  "Guarded: BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE unless -VerifyOnly."
                   },
     "nasServiceDeployPath":  "Approved NAS Candidate -> deploy-analytics-nas.ps1 -CandidateLock -VerifyOnly -> NAS DB backup -> M2 deploy -> verify or rollback. Program-file transfer to NAS is not a deploy path.",
+    "nasCandidateAssembly":  "scripts/analytics_assemble_nas_candidate.ps1 -CanonicalCommit <commit on canonical/main> -NasBaseRuntimeTag <live NAS lock tag>: source = commit export, guide = guideReleases.applied.nas, approved-change-manifest lists every diff vs the NAS base (removals as APPROVED_DELETED with baseSha256), identity records sourceCommit and policyAssets. Then analytics_build_candidate.ps1 -Target nas.",
     "nasCandidateChecks":  [
                                "sourceCommit on canonical/main (BLOCKED_NON_CANONICAL_SOURCE)",
                                "policyAssets may name only api/review_reply_knowledge_sources/official_usage_guide_v2.json with a sha256 listed in guideReleases.versions (BLOCKED_POLICY_ASSET_NOT_ALLOWED)",
@@ -121,7 +122,7 @@
                                                                                          ]
                                              },
                                  "notAdopted":  {
-                                                    "docker/analytics.nas.master.yml":  "HOLD_NAS_ACTUAL_STATE_UNVERIFIED: runtime root = canonical + ANALYTICS_RUNTIME_ROLE=nas + REVIEW_KNOWLEDGE_POLICY_WRITE_ENABLED default off (sha256 5835A7208D8C3599...). Same bytes as the 11/06 M2 archive copy for 092758. Adopt after a read-only NAS compare.",
+                                                    "docker/analytics.nas.master.yml":  "Adopted 2026-11-09 after the read-only NAS check: NAS file sha256 5835a7208d8c3599... = runtime root file (ANALYTICS_RUNTIME_ROLE=nas, REVIEW_KNOWLEDGE_POLICY_WRITE_ENABLED default 0).",
                                                     "tools/host-agent.ps1 (runtime root)":  "Two unreleased collectorToken lines on top of 20261024-1930 without a version bump; kept in the runtime root.",
                                                     "scripts/verify-analytics-nas-after-copy.ps1 (runtime root)":  "Blocked in canonical instead (NAS service change outside M2).",
                                                     "scripts/verify-analytics-host-agent-release.ps1":  "Read-only live NAS check whose only caller is the blocked after-copy script; source-side check exists as web/scripts/verify-host-agent-release.mjs."

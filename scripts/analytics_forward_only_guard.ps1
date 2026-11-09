@@ -125,7 +125,7 @@ function Assert-ApprovedChangeManifestSafe {
   foreach ($f in $files) {
     $cls = [string]$f.classification
     if ($cls -eq 'UNEXPECTED') { $unexpected += 1 }
-    elseif ($cls -notin @('BASELINE_UNCHANGED', 'APPROVED_NEW', 'APPROVED_MODIFIED')) {
+    elseif ($cls -notin @('BASELINE_UNCHANGED', 'APPROVED_NEW', 'APPROVED_MODIFIED', 'APPROVED_DELETED')) {
       throw ("FAIL_UNEXPECTED_CANDIDATE_DIFF_NOT_BLOCKED: unknown classification=" + $cls)
     }
   }
