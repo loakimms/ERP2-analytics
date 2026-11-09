@@ -139,6 +139,24 @@ try {
   Expect-Throw 'transition: NAS runs different (newer) code = regression' { Assert-NasReleaseTransition $R $newerTag $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_CODE_REGRESSION'
   Write-Transition 'analytics_20261111_000001' $LocalTag $targetCode.Fingerprint
   Expect-Throw 'transition: NAS release without record' { Assert-NasReleaseTransition $R 'analytics_20261111_000001' $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_CODE_UNPROVEN'
+  # Inactive draft of the 111605 -> 123750 transition: never read by the deploy, refused if copied without approval.
+  $draftPath = Join-Path $branchRoot "governance\nas_image_transition_drafts\${NasTag}__$LocalTag.draft.json"
+  if (Test-Path -LiteralPath $draftPath) {
+    $draft = Get-Content -LiteralPath $draftPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Add-Result 'draft: inactive, no approver, code = target code (pwsh 7)' ($draft.status -eq 'DRAFT_INACTIVE' -and -not $draft.approvedBy -and -not $draft.approvedAt -and $draft.codeFingerprint -eq $targetCode.Fingerprint) $draft.status
+    $imgOk = $true
+    foreach ($side in @(@('from', $NasTag), @('to', $LocalTag))) { foreach ($k in 'api', 'web') {
+        $d = $draft.evidence.images.($side[0]).$k
+        if ($d.image -ne "analytics-analytics-${k}:$($side[1])" -or (Get-LocalImageEvidence $d.image).Id -ne $d.localImageId) { $imgOk = $false } } }
+    Add-Result 'draft: image ids = local images' $imgOk '4 images'
+    Remove-Item -LiteralPath $marker -Force
+    Remove-Item -LiteralPath (Join-Path $R "governance\nas_image_transitions\${NasTag}__$LocalTag.json") -Force
+    New-Item -ItemType Directory -Force -Path (Join-Path $R 'governance\nas_image_transition_drafts') | Out-Null
+    Copy-Item -LiteralPath $draftPath -Destination (Join-Path $R 'governance\nas_image_transition_drafts')
+    Expect-Throw 'draft location is not read by the deploy' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_RELEASE_ORDER_REVERSED'
+    Copy-Item -LiteralPath $draftPath -Destination (Join-Path $R "governance\nas_image_transitions\${NasTag}__$LocalTag.json")
+    Expect-Throw 'draft copied to the active location without approval refused' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_RECORD_INVALID'
+  }
   Add-Result 'release record found by build tag (folder name differs)' ((Find-ReleaseSnapshotByTag (Join-Path $RuntimeRoot '.') $LocalTag) -like "*\$LocalSnapshot") $LocalSnapshot
 
   # ============ 3. contract: rollback steps keep image, lock and compose together ============
