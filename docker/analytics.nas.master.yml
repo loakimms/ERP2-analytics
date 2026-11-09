@@ -59,6 +59,14 @@ services:
       - analytics-content-images:/data/content_generated_images
       - analytics-content-assets:/data/content_assets
       - ../calibration:/calibration:ro
+      # NAS approved official guide (governance guideReleases.applied.nas), never the guide inside the image.
+      # deploy-analytics-nas.ps1 checks the file before start and the mount inside the container after start.
+      - type: bind
+        source: ../policy/official_usage_guide_v2.json
+        target: /app/review_reply_knowledge_sources/official_usage_guide_v2.json
+        read_only: true
+        bind:
+          create_host_path: false
 
   analytics-web:
     image: analytics-analytics-web:${ANALYTICS_IMAGE_TAG:?ANALYTICS_IMAGE_TAG is required (use docker/analytics.*.lock with --env-file)}

@@ -5,7 +5,7 @@
 .DESCRIPTION
   - CODE  : 실행 중인 이미지가 어느 릴리스 스냅샷에서 빌드됐는지 증명한 뒤, 그 스냅샷의 프로그램 코드 지문을 비교한다.
             제외: 공식 가이드 파일(정책 자산)과 manifests/ 빌드 기록. 줄바꿈만 다른 파일도 차이로 본다.
-  - POLICY: 실행 중인 api 컨테이너 안의 공식 가이드 SHA-256 을 비교한다.
+  - POLICY: 실행 중인 api 컨테이너 안의 공식 가이드 SHA-256 을 비교한다(NAS 가이드가 이미지 내장인지 읽기 전용 연결 파일인지 함께 표시).
   - IMAGE : 실행 중인 api/web 이미지의 내용 층(RootFS layers)을 비교한다(Docker 엔진이 달라도 같은 값).
   - 근거를 확인하지 못하면 MATCH 로 추정하지 않고 UNKNOWN 으로 표시한다. DB 데이터 동일성은 비교하지 않는다.
   - 로컬은 docker 읽기 명령만, NAS 는 SSH 읽기 명령만 사용한다. 운영 서비스·lock·NAS 파일을 바꾸지 않는다.
@@ -25,6 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path (Split-Path -Parent $PSCommandPath) 'analytics_canonical_source_check.ps1')
+. (Join-Path (Split-Path -Parent $PSCommandPath) 'analytics_nas_image_release.ps1')
 
 if (-not $RepoRoot) { $RepoRoot = (Resolve-Path (Join-Path (Split-Path -Parent $PSCommandPath) '..')).Path }
 $guideImagePath = '/app/review_reply_knowledge_sources/official_usage_guide_v2.json'
@@ -65,7 +66,7 @@ try {
 } catch { $local.CodeNote = $_.Exception.Message }
 
 # --- NAS (read-only)
-$nas = @{ Reachable = $false; Lock = ''; Api = @{ Tag = ''; ImageId = ''; Running = $false; Layers = @() }; Web = @{ Tag = ''; ImageId = ''; Running = $false; Layers = @() }; Guide = ''; Code = $null; CodeNote = '' }
+$nas = @{ Reachable = $false; Lock = ''; Api = @{ Tag = ''; ImageId = ''; Running = $false; Layers = @() }; Web = @{ Tag = ''; ImageId = ''; Running = $false; Layers = @() }; Guide = ''; GuideMount = ''; Code = $null; CodeNote = '' }
 $remote = @'
 D=/usr/local/bin/docker
 P='__NAS_PATH__'
@@ -76,6 +77,7 @@ for s in api web; do
   if [ -n "$id" ]; then echo "LAYERS_$s=$($D image inspect -f '{{json .RootFS.Layers}}' "$id" 2>/dev/null)"; fi
 done
 echo "GUIDE=$($D exec analytics-nas-api sha256sum /app/review_reply_knowledge_sources/official_usage_guide_v2.json 2>/dev/null | cut -c1-64)"
+echo "GUIDEMNT=$($D inspect -f '{{range .Mounts}}{{if eq .Destination "/app/review_reply_knowledge_sources/official_usage_guide_v2.json"}}{{.Type}} rw={{.RW}}{{end}}{{end}}' analytics-nas-api 2>/dev/null)"
 echo END
 '@
 $remote = ($remote.Replace('__NAS_PATH__', $NasPath)) -replace "`r", ''
@@ -93,22 +95,23 @@ if ($out -contains 'END') {
     }
     elseif ($l -match '^LAYERS_(api|web)=(\[.*\])$') { $t = if ($Matches[1] -eq 'api') { $nas.Api } else { $nas.Web }; $t.Layers = @($Matches[2] | ConvertFrom-Json) }
     elseif ($l -match '^GUIDE=([0-9a-f]{64})$') { $nas.Guide = $Matches[1] }
+    elseif ($l -match '^GUIDEMNT=(.*)$') { $nas.GuideMount = $Matches[1].Trim() }
   }
 }
-# The NAS runs a build of releases/_candidates/<tag> only if its image layers equal the recorded build output.
+# The NAS runs a build of the release snapshot whose build record names its tag only if its image layers equal that build output.
 if (-not $nas.Reachable) { $nas.CodeNote = "NAS 연결 실패 ($NasHost)" }
 elseif (-not $nas.Api.Running -or -not $nas.Web.Running -or $nas.Api.Tag -ne $nas.Lock -or $nas.Web.Tag -ne $nas.Lock) { $nas.CodeNote = "NAS 컨테이너 태그가 NAS lock($($nas.Lock))과 다르거나 실행 중이 아님" }
 else {
-  $snap = Join-Path $RepoRoot "releases\_candidates\$($nas.Lock)"
-  $builtPath = Join-Path $snap 'manifests\build-output-identity.json'
-  if (-not (Test-Path -LiteralPath $builtPath)) { $nas.CodeNote = "NAS 실행 태그의 릴리스 스냅샷 기록 없음: $snap" }
+  $snap = Find-ReleaseSnapshotByTag $RepoRoot $nas.Lock
+  $builtPath = if ($snap) { Join-Path $snap 'manifests\build-output-identity.json' } else { '' }
+  if (-not $snap) { $nas.CodeNote = "NAS 실행 태그 $($nas.Lock)의 빌드 기록을 가진 릴리스 스냅샷이 없음(또는 여러 개)" }
   else {
     $built = Get-Content -LiteralPath $builtPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $apiOk = Test-SameList (Get-LocalImageLayers (Get-JsonText $built 'apiImageDigest')) $nas.Api.Layers
     $webOk = Test-SameList (Get-LocalImageLayers (Get-JsonText $built 'webImageDigest')) $nas.Web.Layers
     if ((Get-JsonText $built 'candidateTag') -ne $nas.Lock -or -not $apiOk -or -not $webOk) { $nas.CodeNote = "NAS 실행 이미지가 $($nas.Lock) 빌드 기록과 같다는 것을 증명하지 못함" }
     else {
-      try { $nas.Code = Get-SnapshotCodeIdentity $snap; $nas.CodeNote = "snapshot $($nas.Lock), image layers = build record" } catch { $nas.CodeNote = $_.Exception.Message }
+      try { $nas.Code = Get-SnapshotCodeIdentity $snap; $nas.CodeNote = "snapshot $(Split-Path -Leaf $snap), image layers = build record" } catch { $nas.CodeNote = $_.Exception.Message }
     }
   }
 }
@@ -139,6 +142,7 @@ Write-Host ("               로컬 근거: {0}" -f $local.CodeNote)
 Write-Host ("               NAS 근거 : {0}" -f $nas.CodeNote)
 foreach ($d in ($diffs | Select-Object -First 20)) { Write-Host ("               차이 {0} {1}{2}" -f $d.Kind, $d.Path, $(if ($d.EolOnly) { ' (줄바꿈만 다름)' } else { '' })) }
 Write-Host ("[POLICY {0}] 공식 가이드 로컬 {1} {2} / NAS {3} {4}" -f $policy, (Short $local.Guide), (Get-GuideLabel $local.Guide), (Short $nas.Guide), (Get-GuideLabel $nas.Guide))
+Write-Host ("               NAS 가이드 적용 방식: {0}" -f $(if (-not $nas.Reachable) { '-' } elseif ($nas.GuideMount -eq 'bind rw=false') { 'NAS 승인 파일 읽기 전용 연결' } elseif ($nas.GuideMount) { "연결 이상($($nas.GuideMount))" } else { '이미지 내장 파일' }))
 Write-Host ("[IMAGE  {0}] api {1}, web {2} (로컬 api {3} web {4} / NAS api {5} web {6})" -f $image, (LayerDiff $local.Api.Layers $nas.Api.Layers), (LayerDiff $local.Web.Layers $nas.Web.Layers), (Short $local.Api.ImageId 12), (Short $local.Web.ImageId 12), (Short $nas.Api.ImageId 12), (Short $nas.Web.ImageId 12))
 Write-Host ("[종합   {0}]" -f $full)
 
@@ -146,7 +150,7 @@ if ($OutJson) {
   $result = [ordered]@{
     comparedAt = (Get-Date).ToString('s'); code = $code; policy = $policy; image = $image; overall = $full
     local = [ordered]@{ runtimeTag = $local.Release; apiTag = $local.Api.Tag; webTag = $local.Web.Tag; codeFingerprint = $(if ($local.Code) { $local.Code.Fingerprint } else { '' }); codeFiles = $(if ($local.Code) { $local.Code.FileCount } else { 0 }); codeNote = $local.CodeNote; guideSha256 = $local.Guide; apiLayers = @($local.Api.Layers); webLayers = @($local.Web.Layers) }
-    nas = [ordered]@{ reachable = $nas.Reachable; lockTag = $nas.Lock; apiTag = $nas.Api.Tag; webTag = $nas.Web.Tag; codeFingerprint = $(if ($nas.Code) { $nas.Code.Fingerprint } else { '' }); codeFiles = $(if ($nas.Code) { $nas.Code.FileCount } else { 0 }); codeNote = $nas.CodeNote; guideSha256 = $nas.Guide; apiLayers = @($nas.Api.Layers); webLayers = @($nas.Web.Layers) }
+    nas = [ordered]@{ reachable = $nas.Reachable; lockTag = $nas.Lock; apiTag = $nas.Api.Tag; webTag = $nas.Web.Tag; codeFingerprint = $(if ($nas.Code) { $nas.Code.Fingerprint } else { '' }); codeFiles = $(if ($nas.Code) { $nas.Code.FileCount } else { 0 }); codeNote = $nas.CodeNote; guideSha256 = $nas.Guide; guideMount = $nas.GuideMount; apiLayers = @($nas.Api.Layers); webLayers = @($nas.Web.Layers) }
     codeExcluded = @($script:CodeExcludedPaths + 'manifests/'); codeDifferences = @($diffs | ForEach-Object { [ordered]@{ path = $_.Path; kind = $_.Kind; eolOnly = $_.EolOnly } })
   }
   [IO.File]::WriteAllText($OutJson, ($result | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))

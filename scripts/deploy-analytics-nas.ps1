@@ -13,6 +13,11 @@
   - Candidate는 canonical/main 계보 커밋과 바이트가 같아야 하고, NAS compose와 NAS 승인 가이드를 확인한다.
   - Candidate 프로그램 코드는 로컬에서 검증·승격되어 실행 중인 운영 코드와 같아야 한다
     (HOLD_NAS_LOCAL_VERIFICATION_MISSING / HOLD_NAS_CODE_NOT_LOCALLY_VERIFIED, 우회 옵션 없음).
+  - 표준 경로 -LocalRelease: 로컬에서 검증·승격·실행 중인 이미지 자체(같은 태그)를 NAS로 보낸다(NAS 별도 이미지 없음).
+    save 파일 설정 지문·층 = 로컬 이미지, 전송 파일 SHA-256, load 후 NAS 이미지, 실행 컨테이너 이미지를 각각 확인한다.
+    NAS 공식 가이드는 NAS 승인 파일을 읽기 전용으로 연결하고(시작 전 파일·지문, 시작 후 연결·컨테이너 안 지문),
+    NAS 릴리스보다 오래된 태그로의 전환은 승인된 1회용 전환 기록 + 코드 동일 증명이 있을 때만 허용한다.
+    실패 시 이전 이미지·lock·compose를 한 단위로 되돌린다.
 
 .EXAMPLE
   pwsh -NoProfile -File .\scripts\deploy-analytics-nas.ps1
@@ -32,7 +37,9 @@ param(
   # 지정하면 master lock·CURRENT 대신 이 Candidate를 배포한다. 로컬 lock·포인터는 바꾸지 않고, Firebase 관리자 env는 업로드하지 않으며,
   # NAS 실제 lock이 Candidate 기준선과 같을 때만 진행하고, 재기동 후 검증 실패 시 이전 NAS lock으로 되돌린다.
   [string] $CandidateLock = '',
-  # CandidateLock 배포의 사전 조건: 배포 직전에 만든 NAS DB 백업 파일(NAS 경로, 비어 있으면 HOLD)
+  # 로컬 운영 릴리스(CURRENT_PRODUCTION_BASELINE = master lock = 실행 중인 이미지)를 그대로 NAS에 배포한다.
+  [switch] $LocalRelease,
+  # CandidateLock / LocalRelease 배포의 사전 조건: 배포 직전에 만든 NAS DB 백업 파일(NAS 경로, 비어 있으면 HOLD)
   [string] $NasDbBackupPath = ''
 )
 
@@ -41,11 +48,13 @@ Set-StrictMode -Version Latest
 
 # Without a NAS candidate this script would overwrite the NAS lock with the local master tag (without reading the
 # live NAS lock) and could upload the local Firebase admin env. Only the candidate deploy may write to NAS.
-if (-not $CandidateLock -and -not $VerifyOnly) {
-  throw ('BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE: NAS writes require -CandidateLock docker/analytics.nas.candidate.lock ' +
+if (-not $CandidateLock -and -not $LocalRelease -and -not $VerifyOnly) {
+  throw ('BLOCKED_NAS_DEPLOY_WITHOUT_CANDIDATE: NAS writes require -LocalRelease or -CandidateLock docker/analytics.nas.candidate.lock ' +
     '(live NAS lock check, DB backup, previous lock kept, rollback, NAS Firebase admin env kept). -VerifyOnly remains available.')
 }
+if ($CandidateLock -and $LocalRelease) { throw 'BLOCKED_NAS_DEPLOY_MODE_CONFLICT: use either -LocalRelease or -CandidateLock' }
 . (Join-Path (Split-Path -Parent $PSCommandPath) 'analytics_canonical_source_check.ps1')
+. (Join-Path (Split-Path -Parent $PSCommandPath) 'analytics_nas_image_release.ps1')
 
 function Write-Info([string] $m) { Write-Host "[INFO] $m" -ForegroundColor Cyan }
 function Write-Step([string] $m) { Write-Host "==> $m" -ForegroundColor Cyan }
@@ -247,17 +256,53 @@ function Assert-NasCandidateRemoteState($Release, [string[]] $SshOpts, [string] 
   Write-Step ("NAS state verified: lock {0} = candidate base, rollback images present, NAS Firebase admin env kept, DB backup present" -f $live)
   return $live
 }
+# Remote reads through one ssh session: the script goes to 'sh -s' on stdin, so no shell quoting is involved.
+function New-SshRunner([string[]] $SshOpts, [string] $SshTarget) {
+  return {
+    param([string] $Command)
+    $o = ((($Command -replace "`r", '') + "`n") | & ssh.exe @SshOpts $SshTarget 'sh -s' 2>$null) | Out-String
+    @{ Exit = $LASTEXITCODE; Out = $o }
+  }.GetNewClosure()
+}
+# Read-only: release order, rollback images, NAS Firebase admin env, DB backup, NAS approved guide file, and that the
+# target tag is either absent on the NAS or already the very same image. Nothing on the NAS is changed here.
+function Assert-NasLocalReleaseRemoteState([string] $RepoRoot, $Release, [scriptblock] $Run, [string[]] $SshOpts, [string] $SshTarget, [string] $NasPath, [string] $DbBackupPath) {
+  $d = '/usr/local/bin/docker'
+  $live = Read-RemoteLockTag $SshOpts $SshTarget "$NasPath/docker/analytics.nas.master.lock"
+  $transition = Assert-NasReleaseTransition $RepoRoot $live $Release.runtimeTag $Release.code
+  if ($transition.Kind -eq 'SAME') { return [pscustomobject]@{ Live = $live; Transition = $transition } }
+  & ssh.exe @SshOpts $SshTarget "$d image inspect analytics-analytics-api:$live analytics-analytics-web:$live >/dev/null" 2>$null
+  if ($LASTEXITCODE -ne 0) { throw "HOLD_NAS_ROLLBACK_IMAGE_MISSING: analytics-analytics-{api,web}:$live not on NAS" }
+  & ssh.exe @SshOpts $SshTarget "test -s '$NasPath/docker/env.firebase.admin.local'" 2>$null
+  if ($LASTEXITCODE -ne 0) { throw 'HOLD_NAS_FIREBASE_ADMIN_ENV_MISSING: NAS env.firebase.admin.local is required (never uploaded from local)' }
+  if (-not $DbBackupPath -or $DbBackupPath -notmatch '^/[A-Za-z0-9._/@+-]+$') { throw 'HOLD_NAS_DB_BACKUP_REQUIRED: -NasDbBackupPath (NAS path) is required' }
+  & ssh.exe @SshOpts $SshTarget "test -s '$DbBackupPath'" 2>$null
+  if ($LASTEXITCODE -ne 0) { throw "HOLD_NAS_DB_BACKUP_REQUIRED: backup file missing or empty: $DbBackupPath" }
+  $null = Assert-NasGuideFile $Run $Release.guideSource $Release.nasGuideSha
+  if ($transition.Kind -eq 'APPROVED_TRANSITION') {
+    $liveImages = @("analytics-analytics-api:$live", "analytics-analytics-web:$live")
+    $exp = @{}
+    foreach ($i in $liveImages) {
+      try { $l = Get-LocalImageEvidence $i } catch { throw "HOLD_NAS_TRANSITION_CODE_UNPROVEN: local build of $i missing" }
+      $exp[$i] = [pscustomobject]@{ ConfigDigest = ''; Layers = $l.Layers; Platform = $l.Platform }
+    }
+    Assert-NasImagesMatch (Get-NasImageEvidence $Run $d $liveImages) $exp 'HOLD_NAS_TRANSITION_CODE_UNPROVEN'
+  }
+  $targetImages = @("analytics-analytics-api:$($Release.runtimeTag)", "analytics-analytics-web:$($Release.runtimeTag)")
+  $exp = @{}
+  foreach ($i in $targetImages) { $l = Get-LocalImageEvidence $i; $exp[$i] = [pscustomobject]@{ ConfigDigest = ''; Layers = $l.Layers; Platform = $l.Platform } }
+  Assert-NasImagesMatch (Get-NasImageEvidence $Run $d $targetImages) $exp 'HOLD_NAS_SAME_TAG_DIFFERENT_IMAGE' -AllowMissing
+  Write-Step ("NAS state verified: lock {0} -> {1} ({2}), rollback images present, NAS Firebase admin env kept, DB backup present, NAS guide {3}" -f `
+      $live, $Release.runtimeTag, $transition.Kind, $Release.nasGuideSha.Substring(0, 12))
+  return [pscustomobject]@{ Live = $live; Transition = $transition }
+}
 # Before any container was recreated only the NAS lock is restored; afterwards api/web are recreated on the previous tag.
-function Invoke-NasRollback([string[]] $SshOpts, [string] $SshTarget, [string] $NasPath, [string] $PrevTag, [string] $ComposeEnvFiles, [bool] $Recreate) {
-  Write-Step "ROLLBACK: restore NAS lock $PrevTag (recreate api/web: $Recreate)"
-  $compose = "cd $NasPath && docker compose -p analytics_nas -f docker/analytics.nas.master.yml $ComposeEnvFiles"
-  $null = Invoke-RemoteStep -Label 'rollback: restore lock' -TimeoutSec 60 -SshOpts $SshOpts -SshTarget $SshTarget `
-    -Command "bash -lc 'cd $NasPath && cp docker/analytics.nas.master.lock.prev-$PrevTag docker/analytics.nas.master.lock'"
-  if (-not $Recreate) { Write-Step "ROLLBACK done: NAS lock restored to $PrevTag, containers were not touched"; return }
-  $null = Invoke-RemoteStep -Label 'rollback: api' -TimeoutSec 300 -SshOpts $SshOpts -SshTarget $SshTarget `
-    -Command "bash -lc '$compose up -d --no-deps --force-recreate analytics-api --pull never'"
-  $null = Invoke-RemoteStep -Label 'rollback: web' -TimeoutSec 300 -SshOpts $SshOpts -SshTarget $SshTarget `
-    -Command "bash -lc '$compose up -d --no-deps --force-recreate analytics-web --pull never'"
+function Invoke-NasRollback([string[]] $SshOpts, [string] $SshTarget, [string] $NasPath, [string] $PrevTag, [string] $ComposeEnvFiles, [bool] $Recreate, [bool] $RestoreCompose) {
+  Write-Step "ROLLBACK: restore NAS lock $PrevTag (compose: $RestoreCompose, recreate api/web: $Recreate)"
+  foreach ($s in (Get-NasRollbackSteps -NasPath $NasPath -PrevTag $PrevTag -ComposeEnvFiles $ComposeEnvFiles -Recreate $Recreate -RestoreCompose $RestoreCompose)) {
+    $null = Invoke-RemoteStep -Label $s.Label -TimeoutSec 300 -SshOpts $SshOpts -SshTarget $SshTarget -Command "bash -lc '$($s.Command)'"
+  }
+  if (-not $Recreate) { Write-Step "ROLLBACK done: NAS lock$(if ($RestoreCompose) { ' and compose' }) restored to $PrevTag, containers were not touched"; return }
   $v = & ssh.exe @SshOpts $SshTarget "bash -lc 'for i in `$(seq 1 30); do curl -sS --max-time 3 http://127.0.0.1:6189/api/version 2>/dev/null && exit 0; sleep 2; done; exit 1'" | Out-String
   if ($v -notmatch [regex]::Escape($PrevTag)) { throw "ROLLBACK_UNVERIFIED: api/version does not report $PrevTag" }
   Write-Step "ROLLBACK verified: NAS api imageTag $PrevTag"
@@ -325,7 +370,7 @@ try {
     Write-Step ("NAS candidate: tag {0}, base {1} (local master lock and CURRENT pointer untouched)" -f $tag, $baseline.baseRuntimeTag)
   } else {
     $baseline = Get-ReleaseBaseline $repoRoot
-    if ($baseline.runtimeTag -ne $tag) { throw ("master lock tag differs from release baseline: lock={0} baseline={1}" -f $tag, $baseline.runtimeTag) }
+    if ($baseline.runtimeTag -ne $tag) { throw ("{0}master lock tag differs from release baseline: lock={1} baseline={2}" -f $(if ($LocalRelease) { 'HOLD_NAS_LOCAL_VERIFICATION_MISSING: ' } else { '' }), $tag, $baseline.runtimeTag) }
   }
   foreach ($img in @(@("analytics-analytics-api:$tag", $baseline.apiImageDigest), @("analytics-analytics-web:$tag", $baseline.webImageDigest))) {
     $id = ((& docker image inspect --format '{{.Id}}' $img[0]) | Out-String).Trim()
@@ -349,6 +394,34 @@ try {
     Write-Step ("Local verification: CODE MATCH {0} ({1} files) = local production {2} (promoted {3}, running)" -f `
         $verified.Candidate.Fingerprint.Substring(0, 16), $verified.Candidate.FileCount, $verified.Local.RuntimeTag, $verified.Local.FrozenAt)
   }
+  if ($LocalRelease) {
+    $local = Get-LocalVerifiedRelease $repoRoot
+    if ($local.RuntimeTag -ne $tag) { throw "HOLD_NAS_LOCAL_VERIFICATION_MISSING: master lock $tag is not the promoted local production $($local.RuntimeTag)" }
+    $identPath = Join-Path $local.SnapshotRoot 'manifests\candidate-identity.json'
+    if (-not (Test-Path -LiteralPath $identPath)) { throw "HOLD_NAS_LOCAL_VERIFICATION_MISSING: $identPath missing" }
+    $sourceCommit = [string](Get-Content -LiteralPath $identPath -Raw -Encoding UTF8 | ConvertFrom-Json).sourceCommit
+    $canon = Assert-CommitInCanonical $repoRoot $sourceCommit
+    $src = Assert-CandidateSourceMatchesCommit $repoRoot $local.SnapshotRoot $sourceCommit @{}
+    Write-Step ("Canonical source verified: {0} files = {1} on {2}" -f $src.Files, $sourceCommit.Substring(0, 12), $canon.Branch)
+    Assert-FileMatchesCommit $repoRoot $canon.Tip 'docker/analytics.nas.master.yml' $nasComposeLocal 'HOLD_NAS_COMPOSE_NOT_CANONICAL'
+    Write-Step ("NAS compose verified: docker/analytics.nas.master.yml = {0} tip {1}" -f $canon.Branch, $canon.Tip.Substring(0, 12))
+    $baseline.code = $local.Code
+    Write-Step ("Local verification: LOCAL VERIFIED {0} (promoted {1}, running), code {2} ({3} files)" -f $tag, $local.FrozenAt, $local.Code.Fingerprint.Substring(0, 16), $local.Code.FileCount)
+  }
+  # The NAS approved guide is a read-only file next to the image whenever the NAS compose mounts it.
+  $guideSource = ''; $nasGuideSha = ''
+  if ($CandidateLock -or $LocalRelease) {
+    $guideMount = Get-NasGuideMountSpec (Get-Content -LiteralPath $nasComposeLocal -Raw)
+    if ($LocalRelease -and -not $guideMount.Present) {
+      throw 'HOLD_NAS_GUIDE_MOUNT_REQUIRED: the local image carries the local guide; docker/analytics.nas.master.yml must mount the NAS approved guide read-only'
+    }
+    if ($guideMount.Present) {
+      $nasGuideSha = Get-ApprovedGuideSha $repoRoot 'nas'
+      $guideSource = Resolve-NasGuideSource $NasPath $guideMount.Source
+      $baseline.guideSource = $guideSource; $baseline.nasGuideSha = $nasGuideSha
+      Write-Step ("NAS guide mount: {0} -> {1} (read-only, approved {2})" -f $guideSource, $script:NasGuideMountTarget, $nasGuideSha.Substring(0, 12))
+    }
+  }
   $keyPath = Join-Path $env:USERPROFILE '.ssh\erp2_nas'
   # Windows/Cursor 환경에서 known_hosts 파일 쓰기/경고 출력이 섞이면 태그 파싱/명령 실패가 재발할 수 있어,
   # 아예 known_hosts 기록을 비활성화하고 로그 레벨을 낮춘다.
@@ -364,9 +437,17 @@ try {
   )
   if (Test-Path -LiteralPath $keyPath) { $sshOpts = @('-i', $keyPath) + $sshOpts }
   $sshTarget = "${NasUser}@${NasHost}"
+  $run = New-SshRunner $sshOpts $sshTarget
 
   if ($VerifyOnly) {
-    if ($CandidateLock) { $null = Assert-NasCandidateRemoteState $baseline $sshOpts $sshTarget $NasPath $NasDbBackupPath }
+    if ($CandidateLock) {
+      $null = Assert-NasCandidateRemoteState $baseline $sshOpts $sshTarget $NasPath $NasDbBackupPath
+      if ($guideSource) { $null = Assert-NasGuideFile $run $guideSource $nasGuideSha }
+    }
+    if ($LocalRelease) {
+      $state = Assert-NasLocalReleaseRemoteState $repoRoot $baseline $run $sshOpts $sshTarget $NasPath $NasDbBackupPath
+      if ($state.Transition.Kind -eq 'SAME') { Write-Info "VerifyOnly: NAS lock already names $tag" }
+    }
     Write-Info 'VerifyOnly: no lock update, no NAS write'
     return
   }
@@ -375,6 +456,11 @@ try {
   if ($CandidateLock) {
     $nasLock = $sourceLock
     Write-Step 'NAS lock source: candidate lock (local analytics.nas.master.lock untouched)'
+  } elseif ($LocalRelease) {
+    $nasLock = Join-Path ([IO.Path]::GetTempPath()) ('analytics.nas.master.lock.' + [guid]::NewGuid().ToString('N'))
+    Copy-Item -LiteralPath $masterLock -Destination $nasLock
+    $script:TempNasLock = $nasLock
+    Write-Step 'NAS lock source: copy of the local master lock (same tag; local lock files untouched)'
   } else {
     $masterContent = Get-Content -LiteralPath $masterLock -Raw
     Set-Content -LiteralPath $nasLock -Value $masterContent -Encoding UTF8 -NoNewline
@@ -397,10 +483,11 @@ try {
   $apiImage = "analytics-analytics-api:$tag"
 
   # 2) 이미지 생성 (docker save)
-  $tarName = "analytics_images_$safeTag.tar"
+  # A local release is always saved fresh under a unique name: an old archive can never stand in for the verified image.
+  $tarName = if ($LocalRelease) { "analytics_images_{0}.{1}.tar" -f $safeTag, (Get-Date -Format 'yyyyMMdd_HHmmss') } else { "analytics_images_$safeTag.tar" }
   $tarLocal = Join-Path $repoRoot $tarName
   $shouldSave = $true
-  if (-not $ForceSave) {
+  if (-not $ForceSave -and -not $LocalRelease) {
     try {
       if (Test-Path -LiteralPath $tarLocal) {
         $len = (Get-Item -LiteralPath $tarLocal).Length
@@ -418,6 +505,13 @@ try {
   }
   if (-not (Test-Path -LiteralPath $tarLocal) -or (Get-Item -LiteralPath $tarLocal).Length -lt 50MB) {
     throw "docker save output missing or too small: $tarLocal"
+  }
+  $expectedImages = $null
+  if ($LocalRelease) {
+    $archive = Get-DockerSaveIdentity $tarLocal
+    $expectedImages = Assert-ArchiveMatchesLocalImages $archive @($apiImage, $webImage)
+    Write-Step ("Image archive verified: sha256 {0}, api config {1}, web config {2} (layers = local images)" -f `
+        $archive.Sha256.Substring(0, 16), $expectedImages[$apiImage].ConfigDigest.Substring(7, 12), $expectedImages[$webImage].ConfigDigest.Substring(7, 12))
   }
 
   # 3) SSH로 NAS 복사 (NAS 접근: ssh -o BatchMode=yes admin2@192.168.0.50)
@@ -437,6 +531,13 @@ try {
   Write-Step "NAS deploy lock acquired: $deployLock"
   $prevNasTag = ''
   if ($CandidateLock) { $prevNasTag = Assert-NasCandidateRemoteState $baseline $sshOpts $sshTarget $NasPath $NasDbBackupPath }
+  $state = $null
+  if ($LocalRelease) {
+    $state = Assert-NasLocalReleaseRemoteState $repoRoot $baseline $run $sshOpts $sshTarget $NasPath $NasDbBackupPath
+    if ($state.Transition.Kind -eq 'SAME') { Write-Info "NAS lock already names ${tag}: nothing deployed (use the compare tool to check the running images)"; return }
+    $prevNasTag = $state.Live
+    Assert-NasImagesMatch (Get-NasImageEvidence $run '/usr/local/bin/docker' @($apiImage, $webImage)) $expectedImages 'HOLD_NAS_SAME_TAG_DIFFERENT_IMAGE' -AllowMissing
+  }
 
   # scp 업로드가 NAS 설정/권한에 의해 차단되는 경우가 있어(실제로 "Permission denied" 발생),
   # ssh + stdin 스트림으로 파일을 업로드한다.
@@ -450,17 +551,20 @@ try {
   $localAdminEnv = Join-Path $repoRoot 'docker\env.firebase.admin.local'
   $remoteAdminEnv = "$NasPath/docker/env.firebase.admin.local"
 
-  $null = Send-FileViaSshBinary -LocalPath $tarLocal -RemotePath $remoteTar -Label 'tar' -SshOpts $sshOpts -SshTarget $sshTarget -Method $TransferMethod
-  if ($CandidateLock) {
-    & ssh.exe @sshOpts $sshTarget "cp '$remoteLock' '$remoteLock.prev-$prevNasTag'" 2>$null
-    Assert-Ok 'SSH keep previous NAS lock'
+  $tarUpload = Send-FileViaSshBinary -LocalPath $tarLocal -RemotePath $remoteTar -Label 'tar' -SshOpts $sshOpts -SshTarget $sshTarget -Method $TransferMethod
+  if ($LocalRelease -and $tarUpload.Sha256 -ne $archive.Sha256) { throw "HOLD_NAS_IMAGE_ARCHIVE_MISMATCH: uploaded $($tarUpload.Sha256), verified archive $($archive.Sha256)" }
+  if ($CandidateLock -or $LocalRelease) {
+    # Previous lock and compose are kept together: a rollback restores the image with the compose (and guide handling) it ran with.
+    & ssh.exe @sshOpts $sshTarget "cp '$remoteLock' '$remoteLock.prev-$prevNasTag' && cp '$remoteCompose' '$remoteCompose.prev-$prevNasTag'" 2>$null
+    Assert-Ok 'SSH keep previous NAS lock and compose'
+    $script:NasComposeBackedUp = $true
     $script:NasRollbackTag = $prevNasTag
   }
   $null = Send-FileViaSshBinary -LocalPath $nasLock -RemotePath $remoteLock -Label 'lock' -SshOpts $sshOpts -SshTarget $sshTarget -Method $TransferMethod
   $null = Send-FileViaSshBinary -LocalPath $nasComposeLocal -RemotePath $remoteCompose -Label 'compose' -SshOpts $sshOpts -SshTarget $sshTarget -Method $TransferMethod
   $composeEnvFiles = "--env-file docker/analytics.nas.master.lock"
-  if ($CandidateLock) {
-    Write-Step 'Firebase admin env: NAS file kept as-is (candidate deploy never uploads the local file)'
+  if ($CandidateLock -or $LocalRelease) {
+    Write-Step 'Firebase admin env: NAS file kept as-is (candidate and local release deploys never upload the local file)'
     $composeEnvFiles = "$composeEnvFiles --env-file docker/env.firebase.admin.local"
   } elseif (Test-Path -LiteralPath $localAdminEnv) {
     # Same content modulo BOM/CRLF/trailing blanks: keep the NAS (LF) file byte-for-byte instead of overwriting it.
@@ -487,6 +591,12 @@ try {
 
   $null = Invoke-RemoteStep -Label 'docker load' -TimeoutSec 900 -SshOpts $sshOpts -SshTarget $sshTarget `
     -Command "bash -lc 'docker load -i $remoteTar'"
+  if ($LocalRelease) {
+    Assert-NasImagesMatch (Get-NasImageEvidence $run '/usr/local/bin/docker' @($apiImage, $webImage)) $expectedImages 'HOLD_NAS_LOADED_IMAGE_MISMATCH'
+    Write-Step 'NAS images verified after load: image Id = archive config digest, layers and platform = local images'
+  }
+  # Last check before any container is recreated: the approved guide file is still in place.
+  if ($guideSource) { $null = Assert-NasGuideFile $run $guideSource $nasGuideSha; Write-Step "NAS guide file verified before start: $guideSource" }
   $null = Invoke-RemoteStep -Label 'ensure external DB volume' -TimeoutSec 60 -SshOpts $sshOpts -SshTarget $sshTarget `
     -Command "bash -lc 'docker volume inspect analytics_analytics-db-data >/dev/null 2>&1 || docker volume create analytics_analytics-db-data >/dev/null'"
   $script:NasContainersTouched = $true
@@ -507,6 +617,11 @@ try {
     Write-Info "  API ready before web start: $apiWarmupTag"
     if ($apiWarmupTag -ne $tag) { throw "NAS api imageTag mismatch before web start: expected=$tag actual=$apiWarmupTag" }
   } else { throw "Could not parse api/version before web start" }
+  if ($guideSource) {
+    $null = Assert-NasApiGuideMounted $run '/usr/local/bin/docker' 'analytics-nas-api' $guideSource $nasGuideSha
+    Write-Step "NAS api guide verified: read-only bind from $guideSource, container reads $($nasGuideSha.Substring(0, 12))"
+  }
+  if ($LocalRelease) { Assert-NasContainersRunImages $run '/usr/local/bin/docker' @{ 'analytics-nas-api' = $apiImage } $expectedImages }
 
   $null = Invoke-RemoteStep -Label 'compose up web (force-recreate)' -TimeoutSec 300 -SshOpts $sshOpts -SshTarget $sshTarget `
     -Command "bash -lc 'cd $NasPath && docker compose -p analytics_nas -f docker/analytics.nas.master.yml $composeEnvFiles up -d --no-deps --force-recreate analytics-web --pull never --remove-orphans'"
@@ -538,6 +653,10 @@ try {
     Write-Info "  API imageTag: $apiTag"
     if ($apiTag -ne $tag) { throw "NAS api imageTag mismatch: expected=$tag actual=$apiTag" }
   } else { throw "Could not parse api/version" }
+  if ($LocalRelease) {
+    Assert-NasContainersRunImages $run '/usr/local/bin/docker' @{ 'analytics-nas-api' = $apiImage; 'analytics-nas-web' = $webImage } $expectedImages
+    Write-Step 'NAS running containers verified: api/web run the verified local images'
+  }
 
   Write-Info "Done. NAS Web: http://${NasHost}:6188  API: http://${NasHost}:6189  tag=$tag"
   if ($CandidateLock) {
@@ -547,17 +666,44 @@ try {
       Set-Content -Encoding UTF8 -LiteralPath (Join-Path $baseline.snapshotRoot 'manifests\nas-deploy-record.json')
     Write-Step "NAS deploy record: releases/_candidates/$tag/manifests/nas-deploy-record.json"
   }
+  if ($LocalRelease) {
+    $script:NasRollbackTag = ''
+    $recDir = Join-Path $repoRoot $script:NasDeployRecordDir
+    New-Item -ItemType Directory -Force -Path $recDir | Out-Null
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $recPath = Join-Path $recDir "${tag}__$stamp.json"
+    [ordered]@{
+      runtimeTag = $tag; previousNasTag = $prevNasTag; deployedAt = (Get-Date).ToString('s'); transition = $state.Transition.Kind
+      transitionRecord = $(if ($state.Transition.Kind -eq 'APPROVED_TRANSITION') { (Split-Path -Leaf $state.Transition.RecordPath) } else { '' })
+      sourceCommit = $sourceCommit; codeFingerprint = $local.Code.Fingerprint; localFrozenAt = $local.FrozenAt
+      imageArchive = [ordered]@{ name = $tarName; sha256 = $archive.Sha256; bytes = $archive.Bytes }
+      images = [ordered]@{
+        api = [ordered]@{ image = $apiImage; localId = $expectedImages[$apiImage].LocalId; configDigest = $expectedImages[$apiImage].ConfigDigest; layers = @($expectedImages[$apiImage].Layers).Count }
+        web = [ordered]@{ image = $webImage; localId = $expectedImages[$webImage].LocalId; configDigest = $expectedImages[$webImage].ConfigDigest; layers = @($expectedImages[$webImage].Layers).Count }
+      }
+      nasGuide = [ordered]@{ sha256 = $nasGuideSha; source = $guideSource; target = $script:NasGuideMountTarget; readOnly = $true }
+      nasDbBackup = $NasDbBackupPath; firebaseAdminEnv = 'NAS_FILE_KEPT'; apiImageTag = $apiTag; webImageTag = $webTag
+    } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $recPath
+    if ($state.Transition.Kind -eq 'APPROVED_TRANSITION') {
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $state.Transition.MarkerPath) | Out-Null
+      [ordered]@{ usedAt = (Get-Date).ToString('s'); deployRecord = (Split-Path -Leaf $recPath) } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $state.Transition.MarkerPath
+    }
+    Write-Step "NAS deploy record: $($script:NasDeployRecordDir)\$(Split-Path -Leaf $recPath)"
+  }
 }
 catch {
   $rollbackTag = Get-Variable -Name NasRollbackTag -Scope Script -ValueOnly -ErrorAction SilentlyContinue
   if ($rollbackTag -and -not $script:RemoteStateUnknown) {
     $recreated = [bool](Get-Variable -Name NasContainersTouched -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
-    try { Invoke-NasRollback $sshOpts $sshTarget $NasPath $rollbackTag $composeEnvFiles $recreated }
+    $restoreCompose = [bool](Get-Variable -Name NasComposeBackedUp -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
+    try { Invoke-NasRollback $sshOpts $sshTarget $NasPath $rollbackTag $composeEnvFiles $recreated $restoreCompose }
     catch { $script:RemoteStateUnknown = $true; Write-Info ("ROLLBACK failed, NAS deploy lock kept: " + $_.Exception.Message) }
   }
   throw
 }
 finally {
+  $tempLock = Get-Variable -Name TempNasLock -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+  if ($tempLock) { Remove-Item -LiteralPath $tempLock -Force -ErrorAction SilentlyContinue }
   $heldLock = Get-Variable -Name deployLock -ValueOnly -ErrorAction SilentlyContinue
   if ((Get-Variable -Name DeployLockHeld -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -and $heldLock) {
     if ($script:RemoteStateUnknown) {
