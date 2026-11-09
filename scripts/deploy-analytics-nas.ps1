@@ -258,9 +258,10 @@ function Assert-NasCandidateRemoteState($Release, [string[]] $SshOpts, [string] 
 }
 # Remote reads through one ssh session: the script goes to 'sh -s' on stdin, so no shell quoting is involved.
 function New-SshRunner([string[]] $SshOpts, [string] $SshTarget) {
+  $Format = ${function:Format-RemoteShellScript}
   return {
     param([string] $Command)
-    $o = ((($Command -replace "`r", '') + "`n") | & ssh.exe @SshOpts $SshTarget 'sh -s' 2>$null) | Out-String
+    $o = (& $Format $Command | & ssh.exe @SshOpts $SshTarget 'sh -s' 2>$null) | Out-String
     @{ Exit = $LASTEXITCODE; Out = $o }
   }.GetNewClosure()
 }

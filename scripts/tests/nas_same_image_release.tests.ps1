@@ -22,7 +22,7 @@ param(
   [switch] $NasRehearsal,
   [string] $NasHost = '192.168.0.50',
   [string] $NasUser = 'admin2',
-  [string] $NasRehearsalParent = '/volume1/projects/ERP2-Dev'
+  [string] $NasRehearsalParent = '/tmp'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,7 +66,7 @@ function Set-RecordBranch([string] $Root, [string] $Name) {
 $env:MSYS_NO_PATHCONV = '1'
 $bashRun = {
   param([string] $Command)
-  $o = ((($Command -replace "`r", '') + "`n") | & $BashExe -s 2>&1) | Out-String
+  $o = ((Format-RemoteShellScript $Command) | & $BashExe -s 2>&1) | Out-String
   @{ Exit = $LASTEXITCODE; Out = $o }
 }
 
@@ -326,8 +326,13 @@ exit 0
     $sshOpts = @('-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'GlobalKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=15')
     $key = Join-Path $env:USERPROFILE '.ssh\erp2_nas'; if (Test-Path -LiteralPath $key) { $sshOpts = @('-i', $key) + $sshOpts }
     $nasTarget = "${NasUser}@${NasHost}"
-    $nasRun = { param([string] $Command) $o = ((($Command -replace "`r", '') + "`n") | & ssh.exe @sshOpts $nasTarget 'sh -s' 2>&1) | Out-String; @{ Exit = $LASTEXITCODE; Out = $o } }
+    $nasRun = { param([string] $Command) $o = ((Format-RemoteShellScript $Command) | & ssh.exe @sshOpts $nasTarget 'sh -s' 2>&1) | Out-String; @{ Exit = $LASTEXITCODE; Out = $o } }
     $dk = '/usr/local/bin/docker'
+    $def = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-SshRunner' }, $true)
+    . ([scriptblock]::Create($def.Extent.Text))
+    $deployRun = New-SshRunner $sshOpts $nasTarget
+    $ex = @((& $deployRun 'true').Exit, (& $deployRun 'false').Exit, (& $deployRun "echo ok").Out.Trim())
+    Add-Result 'NAS: deploy runner returns the real exit status (0 / 1) and output' ($ex[0] -eq 0 -and $ex[1] -eq 1 -and $ex[2] -eq 'ok') ($ex -join ' / ')
     $NR = "$NasRehearsalParent/_rehearsal_same_image_" + $rehearsalProject.Substring(13)
     $liveBefore = (Invoke-NasRun $nasRun "$dk inspect --format '{{.Name}} {{.Image}} {{.State.StartedAt}}' analytics-nas-api analytics-nas-web analytics-nas-db" 'live') -join ' | '
     $dummy = "{`"rehearsal`":`"$rehearsalProject`"}`n"

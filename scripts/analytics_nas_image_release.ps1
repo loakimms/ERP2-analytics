@@ -21,6 +21,12 @@ function Get-HexSha256([string] $Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+# PowerShell appends CRLF to text piped into a native command; 'sh -s' would run the stray CR as a command (exit 127).
+# The script exits with the status of the last real command before that line is read.
+function Format-RemoteShellScript([string] $Command) {
+  return (($Command -replace "`r", '') + "`nexit `$?`n")
+}
+
 function Invoke-NasRun([scriptblock] $Run, [string] $Command, [string] $Label) {
   $r = & $Run ($Command -replace "`r", '')
   if ($null -eq $r -or $r.Exit -ne 0) { throw ("HOLD_NAS_REMOTE_READ_FAILED: {0} (exit {1})" -f $Label, $(if ($r) { $r.Exit } else { 'none' })) }
