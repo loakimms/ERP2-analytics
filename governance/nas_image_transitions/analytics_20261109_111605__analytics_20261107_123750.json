@@ -1,0 +1,61 @@
+{
+    "fromTag":  "analytics_20261109_111605",
+    "toTag":  "analytics_20261107_123750",
+    "codeFingerprint":  "a7cb4ac24e0c6e3df9cf006ffa9993aff895135ab71eb5e852312a622e1dfe6a",
+    "approvalEvidence":  "책임자 실행 지시: \u0027ERP2-Analytics — NAS 동일 이미지 증명 배포 1회 실행 지시 / NAS 배포 진행 및 반복 승인 절차 종료\u0027 (2026-11-10 17:34 KST, Cursor 대화 9fa9e36a-5907-4c21-a6f6-e73ae66d2523)",
+    "reason":  "Restore the standard release path: the image verified and promoted locally is sent to the NAS as-is (no NAS rebuild). Same program code as the NAS release; only the build tag date is older.",
+    "evidence":  {
+                     "codeFingerprintMethod":  "Get-SnapshotCodeIdentity under pwsh 7 (705 files, guide and manifests excluded)",
+                     "fromSnapshot":  "releases/_candidates/analytics_20261109_111605",
+                     "toSnapshot":  "releases/_candidates/analytics_20261107_122021",
+                     "sameCode":  "both snapshots = a7cb4ac24e0c6e3df9cf006ffa9993aff895135ab71eb5e852312a622e1dfe6a",
+                     "isolatedProof":  "api /app 302 files (NAS guide mounted), pip 74, Python 3.10.12, dpkg 509 identical; web 91 files, differences only version.json and the zip timestamps of Analytics-NAS-Host-bundle.zip (10 entries identical)",
+                     "images":  {
+                                    "from":  {
+                                                 "api":  {
+                                                             "image":  "analytics-analytics-api:analytics_20261109_111605",
+                                                             "nasImageId":  "sha256:60ed1804ca92ef22525662c3fa6732ab5b18fde2dfda9624bb050e5a0a870f64",
+                                                             "localImageId":  "sha256:3af65dee1141de062edd7aba7fd616a7c517b5e6e0beda6f50e77ad2311b9f6f",
+                                                             "layerCount":  9,
+                                                             "layerListSha256":  "0912231a26caf9a8702a997f06b5b395d51c8fcd186de2ef2d6df98f6a394eda"
+                                                         },
+                                                 "web":  {
+                                                             "image":  "analytics-analytics-web:analytics_20261109_111605",
+                                                             "nasImageId":  "sha256:fea4db23a8ead75b2f8ae4a48919be5849f3e40cbc692e9c9e4fcef8d736249c",
+                                                             "localImageId":  "sha256:e78a2a0606618082b5f76f316152d11e13230e1822b4802b4ac619192d43cf8a",
+                                                             "layerCount":  10,
+                                                             "layerListSha256":  "d07ba1f3590788d0a489f783de07447c9592cb28f960c7f5d3de5c8cf5b71682"
+                                                         }
+                                             },
+                                    "to":  {
+                                               "api":  {
+                                                           "image":  "analytics-analytics-api:analytics_20261107_123750",
+                                                           "nasImageId":  "sha256:53175d1f1abff4229baad6bd2a87a25f93f84263c3ad98af1fc3171886e40c20",
+                                                           "localImageId":  "sha256:ec8563146a7095b48a63b04f297a8744c298ca00b49e0adf2d01aaf057b5f54f",
+                                                           "layerCount":  9,
+                                                           "layerListSha256":  "23226579f2da83f509b63ad4f5309b351c37fdb909a77711cc43d9d8db389225"
+                                                       },
+                                               "web":  {
+                                                           "image":  "analytics-analytics-web:analytics_20261107_123750",
+                                                           "nasImageId":  "sha256:0679e85661ebb2c0251af7e2e295ca20a903b52b3bea51af40bdd8f47790d9b6",
+                                                           "localImageId":  "sha256:78f4a45044897b6791c1ef7e59fff6440737e9967162db6146789aa1866a433c",
+                                                           "layerCount":  10,
+                                                           "layerListSha256":  "45a9a2f67e80131e696950750950b6973a024a0c7b535b4c94d1d2668d46ec15"
+                                                       }
+                                           },
+                                    "identifierNote":  "nasImageId = config digest in the docker save archive = NAS Docker 24 image Id; localImageId = local Docker 29 (containerd) image Id. Compare only same kinds."
+                                },
+                     "nasGuide":  {
+                                      "sha256":  "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106",
+                                      "bytes":  130297,
+                                      "source":  "governance/guide_releases/official_usage_guide_v2/06061354ddb3e18e.json",
+                                      "nasPath":  "\u003cNAS project\u003e/policy/official_usage_guide_v2.json",
+                                      "mount":  "analytics-api, bind, read-only, create_host_path false"
+                                  }
+                 },
+    "singleUse":  {
+                      "marker":  "releases/_nas_deploys/transitions-used/analytics_20261109_111605__analytics_20261107_123750.json",
+                      "rule":  "written after a successful deploy; any later use is refused with HOLD_NAS_TRANSITION_ALREADY_USED"
+                  },
+    "forwardOnlyKept":  "Only this exact from/to pair with equal code is allowed; every other older target stays HOLD_NAS_RELEASE_ORDER_REVERSED."
+}
