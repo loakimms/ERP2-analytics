@@ -117,9 +117,10 @@ try {
   $b.candidateTag = $newerTag
   $b | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $newer 'manifests\build-output-identity.json') -Encoding UTF8
 
-  function Write-Transition([string] $From, [string] $To, [string] $Fp, [string[]] $Drop = @()) {
-    $o = [ordered]@{ fromTag = $From; toTag = $To; codeFingerprint = $Fp; approvedBy = 'test-approver'; approvedAt = '2026-11-09T17:00:00'; reason = 'test' }
+  function Write-Transition([string] $From, [string] $To, [string] $Fp, [string[]] $Drop = @(), [hashtable] $Set = @{}) {
+    $o = [ordered]@{ fromTag = $From; toTag = $To; codeFingerprint = $Fp; reason = 'test'; approvalEvidence = 'test: owner deploy instruction' }
     foreach ($d in $Drop) { $o.Remove($d) }
+    foreach ($k in $Set.Keys) { $o[$k] = $Set[$k] }
     $o | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $R "governance\nas_image_transitions\${From}__$To.json") -Encoding UTF8
   }
   Expect-Ok 'order: newer target = forward' { Assert-NasReleaseTransition $R 'analytics_20261101_000000' $LocalTag $targetCode } { param($r) $r.Kind -eq 'FORWARD' }
@@ -127,8 +128,12 @@ try {
   Expect-Throw 'order: older target without approval held' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_RELEASE_ORDER_REVERSED'
   Write-Transition $NasTag $LocalTag ('0' * 64)
   Expect-Throw 'transition: approved code differs from target' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_RECORD_INVALID'
-  Write-Transition $NasTag $LocalTag $targetCode.Fingerprint @('approvedBy')
-  Expect-Throw 'transition: record without approver' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_RECORD_INVALID'
+  Write-Transition $NasTag $LocalTag $targetCode.Fingerprint @('approvalEvidence')
+  Expect-Throw 'transition: record without approval evidence' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_RECORD_INVALID'
+  Write-Transition $NasTag $LocalTag $targetCode.Fingerprint -Set @{ approvalEvidence = '   ' }
+  Expect-Throw 'transition: blank approval evidence' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_RECORD_INVALID'
+  Write-Transition $NasTag $LocalTag $targetCode.Fingerprint -Set @{ status = 'DRAFT_INACTIVE' }
+  Expect-Throw 'transition: record still marked as draft' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } 'HOLD_NAS_TRANSITION_RECORD_INVALID'
   Write-Transition $NasTag $LocalTag $targetCode.Fingerprint
   Expect-Ok 'transition: approved, NAS code = target code' { Assert-NasReleaseTransition $R $NasTag $LocalTag $targetCode } { param($r) $r.Kind -eq 'APPROVED_TRANSITION' }
   $marker = Join-Path $R "releases\_nas_deploys\transitions-used\${NasTag}__$LocalTag.json"
@@ -143,7 +148,7 @@ try {
   $draftPath = Join-Path $branchRoot "governance\nas_image_transition_drafts\${NasTag}__$LocalTag.draft.json"
   if (Test-Path -LiteralPath $draftPath) {
     $draft = Get-Content -LiteralPath $draftPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    Add-Result 'draft: inactive, no approver, code = target code (pwsh 7)' ($draft.status -eq 'DRAFT_INACTIVE' -and -not $draft.approvedBy -and -not $draft.approvedAt -and $draft.codeFingerprint -eq $targetCode.Fingerprint) $draft.status
+    Add-Result 'draft: inactive, no approval evidence, no personal fields, code = target code (pwsh 7)' ($draft.status -eq 'DRAFT_INACTIVE' -and -not $draft.approvalEvidence -and -not $draft.PSObject.Properties['approvedBy'] -and -not $draft.PSObject.Properties['approvedAt'] -and $draft.codeFingerprint -eq $targetCode.Fingerprint) $draft.status
     $imgOk = $true
     foreach ($side in @(@('from', $NasTag), @('to', $LocalTag))) { foreach ($k in 'api', 'web') {
         $d = $draft.evidence.images.($side[0]).$k

@@ -2,14 +2,13 @@
   "status": "DRAFT_INACTIVE",
   "activation": {
     "activeLocation": "governance/nas_image_transitions/analytics_20261109_111605__analytics_20261107_123750.json",
-    "rule": "This draft is not read by deploy-analytics-nas.ps1. Activation = a separate approval together with the NAS proof deploy: copy to activeLocation, fill approvedBy/approvedAt from the approval, drop this draft-only block, commit to canonical/main.",
-    "inactiveWhileDraft": "approvedBy and approvedAt are empty; a copy in activeLocation is refused with HOLD_NAS_TRANSITION_RECORD_INVALID."
+    "rule": "This draft is not read by deploy-analytics-nas.ps1. Activation happens only after the owner's actual deploy instruction for this exact transition: copy to activeLocation, drop status and this draft-only block, set approvalEvidence to a reference to that instruction (no names, titles or invented times), commit to canonical/main. The time of use is recorded by the deploy (single-use marker and deploy record).",
+    "inactiveWhileDraft": "status is DRAFT_INACTIVE and approvalEvidence is empty; a copy in activeLocation is refused with HOLD_NAS_TRANSITION_RECORD_INVALID."
   },
   "fromTag": "analytics_20261109_111605",
   "toTag": "analytics_20261107_123750",
   "codeFingerprint": "a7cb4ac24e0c6e3df9cf006ffa9993aff895135ab71eb5e852312a622e1dfe6a",
-  "approvedBy": "",
-  "approvedAt": "",
+  "approvalEvidence": "",
   "reason": "Restore the standard release path: the image verified and promoted locally is sent to the NAS as-is (no NAS rebuild). Same program code as the NAS release; only the build tag date is older.",
   "evidence": {
     "codeFingerprintMethod": "Get-SnapshotCodeIdentity under pwsh 7 (705 files, guide and manifests excluded)",

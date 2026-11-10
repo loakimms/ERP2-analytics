@@ -680,6 +680,8 @@ try {
     [ordered]@{
       runtimeTag = $tag; previousNasTag = $prevNasTag; deployedAt = (Get-Date).ToString('s'); transition = $state.Transition.Kind
       transitionRecord = $(if ($state.Transition.Kind -eq 'APPROVED_TRANSITION') { (Split-Path -Leaf $state.Transition.RecordPath) } else { '' })
+      transitionReason = $(if ($state.Transition.Kind -eq 'APPROVED_TRANSITION') { [string]$state.Transition.Record.reason } else { '' })
+      transitionApprovalEvidence = $(if ($state.Transition.Kind -eq 'APPROVED_TRANSITION') { [string]$state.Transition.Record.approvalEvidence } else { '' })
       sourceCommit = $sourceCommit; codeFingerprint = $local.Code.Fingerprint; localFrozenAt = $local.FrozenAt
       imageArchive = [ordered]@{ name = $tarName; sha256 = $archive.Sha256; bytes = $archive.Bytes }
       images = [ordered]@{
@@ -691,7 +693,8 @@ try {
     } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $recPath
     if ($state.Transition.Kind -eq 'APPROVED_TRANSITION') {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $state.Transition.MarkerPath) | Out-Null
-      [ordered]@{ usedAt = (Get-Date).ToString('s'); deployRecord = (Split-Path -Leaf $recPath) } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $state.Transition.MarkerPath
+      [ordered]@{ usedAt = (Get-Date).ToString('s'); deployRecord = (Split-Path -Leaf $recPath); approvalEvidence = [string]$state.Transition.Record.approvalEvidence } |
+        ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $state.Transition.MarkerPath
     }
     Write-Step "NAS deploy record: $($script:NasDeployRecordDir)\$(Split-Path -Leaf $recPath)"
   }

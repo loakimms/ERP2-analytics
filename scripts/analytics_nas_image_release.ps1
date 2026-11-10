@@ -212,8 +212,11 @@ function Assert-NasReleaseTransition([string] $RepoRoot, [string] $LiveTag, [str
     throw "HOLD_NAS_RELEASE_ORDER_REVERSED: $TargetTag is older than the NAS release $LiveTag; an approved transition record $script:NasImageTransitionDir\$name is required"
   }
   $rec = Get-Content -LiteralPath $recPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  foreach ($k in @('fromTag', 'toTag', 'codeFingerprint', 'approvedBy', 'approvedAt', 'reason')) {
-    if (-not $rec.PSObject.Properties[$k] -or -not [string]$rec.$k) { throw "HOLD_NAS_TRANSITION_RECORD_INVALID: $name has no $k" }
+  # approvalEvidence points to the owner's real deploy instruction; no personal data, never a default value.
+  # The time of use is written by the deploy itself (single-use marker and deploy record).
+  if ($rec.PSObject.Properties['status'] -and [string]$rec.status -eq 'DRAFT_INACTIVE') { throw "HOLD_NAS_TRANSITION_RECORD_INVALID: $name is an inactive draft" }
+  foreach ($k in @('fromTag', 'toTag', 'codeFingerprint', 'reason', 'approvalEvidence')) {
+    if (-not $rec.PSObject.Properties[$k] -or -not ([string]$rec.$k).Trim()) { throw "HOLD_NAS_TRANSITION_RECORD_INVALID: $name has no $k" }
   }
   if ([string]$rec.fromTag -ne $LiveTag -or [string]$rec.toTag -ne $TargetTag) { throw "HOLD_NAS_TRANSITION_RECORD_INVALID: $name names $($rec.fromTag) -> $($rec.toTag)" }
   if ([string]$rec.codeFingerprint -ne $TargetCode.Fingerprint) { throw "HOLD_NAS_TRANSITION_RECORD_INVALID: approved code $($rec.codeFingerprint) differs from $TargetTag code $($TargetCode.Fingerprint)" }
