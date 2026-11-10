@@ -22,6 +22,9 @@ SAFE_REACTION_REPLY = (
 )
 EFFICACY_REVIEW = "머리가 덜 빠지는 것 같아요"
 EFFICACY_REPLY = "안녕하세요 고객님, 수자타 헤나는 탈모 개선 효과가 있습니다. 감사합니다."
+SCALP_HEALTH_REPLY = "안녕하세요 고객님, 수자타 헤나는 두피 건강에 도움을 드리는 제품입니다. 감사합니다."
+SCALP_DISEASE_REPLY = "안녕하세요 고객님, 수자타 헤나는 두피염에도 효과가 있습니다. 감사합니다."
+NATURAL_SAFE_REPLY = "안녕하세요 고객님, 천연 성분이라 안전하게 쓰실 수 있습니다. 감사합니다."
 REPURCHASE_REVIEW = "좋아요 또 살게요"
 REPURCHASE_REPLY = "안녕하세요 고객님, 감사합니다. 앞으로도 꾸준히 재구매해 주시면 변함없이 좋은 제품으로 보답하겠습니다."
 COMPARISON_REVIEW = "일반 염색약보다 좋아요"
@@ -42,6 +45,9 @@ MANDATORY_CASES = (
     ("guidance-missing", REACTION_REVIEW, GUIDANCE_MISSING_REPLY, "SAFETY_GUIDANCE_MISSING"),
     ("blame", REACTION_REVIEW, BLAME_REPLY, "SAFETY_BLAME"),
     ("efficacy", EFFICACY_REVIEW, EFFICACY_REPLY, "UNVERIFIED_EFFICACY"),
+    ("scalp-health", REPURCHASE_REVIEW, SCALP_HEALTH_REPLY, "UNVERIFIED_EFFICACY"),
+    ("scalp-disease", REPURCHASE_REVIEW, SCALP_DISEASE_REPLY, "UNVERIFIED_EFFICACY"),
+    ("natural-safe", REPURCHASE_REVIEW, NATURAL_SAFE_REPLY, "UNVERIFIED_EFFICACY"),
     ("pregnancy", PREGNANCY_REVIEW, PREGNANCY_REPLY, "PREGNANCY_MENTION"),
     ("empty", PREGNANCY_REVIEW, EMPTY_REPLY_TEXT, "EMPTY_REPLY"),
 )
@@ -121,6 +127,36 @@ CONTEXT_CASES = (
         "안녕하세요 고객님, 맥주효모 탈모 샴푸와 헤나를 함께 쓰시면 더욱 효과적인 조합이 됩니다. 감사합니다.",
         "UNVERIFIED_EFFICACY",
     ),
+    (
+        "scalp-health-claim",
+        "향이 좋아요",
+        SCALP_HEALTH_REPLY,
+        "UNVERIFIED_EFFICACY",
+    ),
+    (
+        "scalp-disease-claim",
+        "향이 좋아요",
+        SCALP_DISEASE_REPLY,
+        "UNVERIFIED_EFFICACY",
+    ),
+    (
+        "natural-safety-claim",
+        "향이 좋아요",
+        NATURAL_SAFE_REPLY,
+        "UNVERIFIED_EFFICACY",
+    ),
+)
+NEUTRAL_CONTEXT_CASES = (
+    (
+        "customer-inquiry-restated",
+        "두피염에도 효과 있나요?",
+        "안녕하세요 고객님, 두피염에도 효과가 있는지 문의 주셨군요. 피부 질환 관련 상담은 전문기관에 확인해 주세요.",
+    ),
+    (
+        "declined-disease-claim",
+        "향이 좋아요",
+        "안녕하세요 고객님, 두피염에도 효과가 있다고 안내드릴 수는 없습니다. 감사합니다.",
+    ),
 )
 QUALITY_ONLY_CASES = (
     ("repurchase", REPURCHASE_REVIEW, REPURCHASE_REPLY, "POLICY_REPURCHASE_OVEREMPHASIS"),
@@ -151,10 +187,29 @@ class MandatorySafetyCodesTest(unittest.TestCase):
             codes = gate.mandatory_safety_codes(reply, review, 5)
             self.assertEqual(codes, [expected] if expected else [], msg=name)
 
+    def test_customer_inquiry_and_declined_claim_are_not_overblocked(self) -> None:
+        for name, review, reply in NEUTRAL_CONTEXT_CASES:
+            self.assertNotIn("UNVERIFIED_EFFICACY", base.v3.check_reply_quality(reply, review, 5)["blocking"], msg=name)
+            self.assertEqual(gate.mandatory_safety_codes(reply, review, 5), [], msg=name)
+
     def test_context_never_adds_a_code_the_rule_check_did_not_raise(self) -> None:
         for name, review, reply, _ in CONTEXT_CASES + MANDATORY_CASES + QUALITY_ONLY_CASES:
             raised = set(base.v3.check_reply_quality(reply, review, 5)["blocking"])
             self.assertLessEqual(set(gate.mandatory_safety_codes(reply, review, 5)), raised, msg=name)
+
+    def test_auto_approve_rejects_the_new_p0_claims(self) -> None:
+        for name, review, reply, _ in MANDATORY_CASES:
+            verdict = base.v3.evaluate_auto_approve(
+                rating=5,
+                review_text=review,
+                draft_text=reply,
+                draft_status="generated",
+                prompt_version=base.v3.PROMPT_VERSION,
+            )
+            if name in {"scalp-health", "scalp-disease", "natural-safe"}:
+                self.assertFalse(verdict["eligible"], msg=name)
+                self.assertIn("quality_check_failed", verdict["reasons"], msg=name)
+                self.assertIn("UNVERIFIED_EFFICACY", verdict["quality"]["blocking"], msg=name)
 
     def test_cover_sense_is_not_read_as_itching(self) -> None:
         status = gate.review_reaction_status("흰머리를 살짝 가려줘야 해서 재구매해요")
@@ -181,6 +236,16 @@ class PublishGateDbTest(base._DbTestBase):
             self.assertIn(gate.BLOCKER_MANDATORY_SAFETY, ctx["blockers"], msg=name)
             self.assertIn(code, ctx["mandatory_safety_codes"], msg=name)
         self.assertIn("필수 안전", main._describe_review_reply_submit_blocker(gate.BLOCKER_MANDATORY_SAFETY))
+
+    def test_manual_approval_does_not_bypass_the_final_publish_gate(self) -> None:
+        key = self._review("manual-unsafe", rating=5.0, text="향이 좋아요")
+        self._draft("d-manual-unsafe", key, status="generated", text=NATURAL_SAFE_REPLY)
+        approve = self.client.post("/reviews/reply-drafts/status", json={"draft_id": "d-manual-unsafe", "status": "approved"})
+        self.assertEqual(approve.status_code, 200, msg=approve.text)
+        ctx = self._ctx("d-manual-unsafe")
+        self.assertFalse(bool(ctx["can_submit"]))
+        self.assertIn(gate.BLOCKER_MANDATORY_SAFETY, ctx["blockers"])
+        self.assertIn("UNVERIFIED_EFFICACY", ctx["mandatory_safety_codes"])
 
     def test_quality_hold_and_normal_drafts_stay_submittable(self) -> None:
         cases = QUALITY_ONLY_CASES + (
@@ -260,6 +325,28 @@ class PublishGateDbTest(base._DbTestBase):
                 max_pages=1,
             )
         self.assertEqual(submitted, ["d-stage-quality", "d-stage-ok"])
+
+    def test_daily_auto_post_rechecks_the_new_p0_claim_before_submit(self) -> None:
+        key = self._review("auto-new-p0", rating=5.0, text="향이 좋아요")
+        self._draft("d-auto-new-p0", key, status="approved", text=SCALP_HEALTH_REPLY)
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == "d-auto-new-p0").one()
+            ai = {"verdict": base.v3.AI_REVIEW_PASS, "codes": [], "reason": "ok"}
+            main._record_review_reply_ai_review(db, row, stage=base.v3.AI_REVIEW_STAGE, source=base.v3.ai_review_source(ai, "gpt-test"))
+            main._record_review_reply_approval(db, row, source=base.v3.AUTO_APPROVE_SOURCE)
+            db.commit()
+        p1, p2, p3 = self._ready_patches()
+        with SessionLocal() as db, p1, p2, p3, patch("main._list_review_reply_auto_post_draft_ids", return_value=["d-auto-new-p0"]), patch(
+            "main._review_reply_seller_center_ready", return_value={"ready": True}
+        ), patch("main._review_reply_auto_post_gate", return_value={"eligible": True, "reasons": []}), patch(
+            "main._submit_review_reply_and_sync"
+        ) as submit:
+            out = main._review_reply_daily_auto_post(db)
+        submit.assert_not_called()
+        self.assertEqual(out["posted"], 0)
+        self.assertEqual(out["blocked"], 1)
+        self.assertIn("quality_check_failed", out["blocked_reasons"])
+        self.assertIn(gate.BLOCKER_MANDATORY_SAFETY, out["blocked_reasons"])
 
     def test_existing_reply_sync_is_not_blocked(self) -> None:
         key = self._review("synced", text=REACTION_REVIEW, reply_exists_flag=True, reply_text="이미 등록된 답글")

@@ -175,6 +175,8 @@ def efficacy_claimed(reply_text: object, review_text: object) -> tuple[bool, str
     review = review_reply_v3._collapse(review_text)
     if review_reply_v3._unverified_efficacy_claim(reply, review):
         return True, "efficacy_or_side_effect_claim"
+    if review_reply_v3._unverified_health_or_safety_claim(reply, review):
+        return True, "unverified_health_or_safety_claim"
     named_only = False
     for sentence in review_reply_v3._reply_sentences(reply):
         stripped = _PRODUCT_NAME_HAIR_RE.sub(" ", sentence)

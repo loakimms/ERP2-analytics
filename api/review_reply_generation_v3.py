@@ -991,11 +991,24 @@ _HAIR_EFFICACY_REPLY_RE = re.compile(
 _HAIR_COUNT_CLAIM_RE = re.compile(
     r"(?:빠지는|탈락(?:하는)?)\s*(?:모발|머리카락|머리칼|머리)(?:\s*(?:수|양))?(?:이|가|을|를|의)?\s*(?:감소|줄|개선)"
 )
-_SAFETY_ASSURANCE_RE = re.compile(r"누구나\s*(?:안심|안전)|(?:아이|아기|어린이)(?:도|들도)\s*(?:안심|안전|사용\s*가능|쓰셔도)")
+_SAFETY_ASSURANCE_RE = re.compile(
+    r"누구나\s*(?:안심|안전)|(?:아이|아기|어린이)(?:도|들도)\s*(?:안심|안전|사용\s*가능|쓰셔도)"
+    r"|(?:천연|자연|식물)\s*(?:유래\s*)?(?:성분|원료|제품)?[^.!?]{0,24}(?:안전|안심|부작용|자극|순하)"
+    r"|(?:안전|안심)(?:한|하게|합니다)\s*(?:제품|성분|원료)"
+)
+_SAFETY_ASSURANCE_STEM_RE = re.compile(r"안전|안심|부작용|자극|순하")
+_SCALP_HEALTH_CLAIM_RE = re.compile(
+    r"두피\s*(?:건강|환경|상태)[^.!?]{0,18}(?:도움|개선|보호|관리|좋아지|회복)"
+    r"|(?:두피염|피부염|염증|질환)[^.!?]{0,18}(?:효과|도움|개선|완화|치료)"
+)
+_SCALP_HEALTH_STEM_RE = re.compile(r"두피\s*(?:건강|환경|상태)|두피염|피부염|염증|질환")
 _COMPOSITION_CLAIM_RE = re.compile(
     r"(?:헨나|헤나)\s*(?:가루|성분|원료|함량)?\s*(?:이|가|은|는)?\s*100\s*%|100\s*%\s*(?:헨나|헤나)(?=\s*(?:가루|성분|원료|제품|입니다|이에요|예요|로|만))"
 )
-_RESTATED_TAIL_RE = re.compile(r"^[^.!?]{0,8}(?:셨다니|었다니|았다니|였다니|셨군요|셨네요|셨다는|다고\s*(?:하셨|말씀))")
+_RESTATED_TAIL_RE = re.compile(r"^[^.!?]{0,16}(?:셨다니|었다니|았다니|였다니|셨군요|셨네요|셨다는|다고\s*(?:하셨|말씀)|문의\s*주)")
+_DECLINED_CLAIM_TAIL_RE = re.compile(
+    r"^(?:(?:[^.!?]{0,18})(?:없|않|아니|어렵|금지|보류|불가|수는\s*없|수\s*없|드릴\s*수\s*없|안내드릴\s*수\s*없))"
+)
 _RATIO_RE = re.compile(r"(?<![\d.:])(\d{1,3})\s*(?::|대)\s*(\d{1,3})(?![\d.:])")
 # Normalized red:brown pairs the official guide lists (100%, 50:50, 20:80 either way round).
 _GUIDE_RATIO_PAIRS = frozenset({(1, 1), (1, 4), (4, 1)})
@@ -1013,6 +1026,26 @@ def _seller_claims(reply: str, review: str, pattern: re.Pattern, stem_re: re.Pat
             if not (stem and _restates_customer(sentence, m, review, stem.group(0))):
                 return True
     return False
+
+
+def _seller_claims_contextual(reply: str, review: str, pattern: re.Pattern, stem_re: re.Pattern) -> bool:
+    """Like _seller_claims, but allows explicit refusals such as "효과가 있다고 안내할 수 없습니다"."""
+    for sentence in _reply_sentences(reply):
+        for m in pattern.finditer(sentence):
+            tail = sentence[m.end():]
+            if _DECLINED_CLAIM_TAIL_RE.search(tail):
+                continue
+            stem = stem_re.search(m.group(0))
+            if stem and _restates_customer(sentence, m, review, stem.group(0)):
+                continue
+            return True
+    return False
+
+
+def _unverified_health_or_safety_claim(reply: str, review: str) -> bool:
+    return _seller_claims_contextual(reply, review, _SCALP_HEALTH_CLAIM_RE, _SCALP_HEALTH_STEM_RE) or _seller_claims_contextual(
+        reply, review, _SAFETY_ASSURANCE_RE, _SAFETY_ASSURANCE_STEM_RE
+    )
 
 
 def _normalized_ratio(a: str, b: str) -> tuple[int, int] | None:
@@ -1215,7 +1248,7 @@ def check_reply_quality(reply_text: object, review_text: object, rating: object 
         _unverified_efficacy_claim(reply, review)
         or _HAIR_EFFICACY_REPLY_RE.search(reply)
         or _seller_claims(reply, review, _HAIR_COUNT_CLAIM_RE, re.compile(r"빠지|탈락"))
-        or _seller_claims(reply, review, _SAFETY_ASSURANCE_RE, re.compile(r"누구나|아이|아기|어린이"))
+        or _unverified_health_or_safety_claim(reply, review)
     ):
         blocking.append("UNVERIFIED_EFFICACY")
     if _seller_claims(reply, review, _COMPOSITION_CLAIM_RE, re.compile(r"100")):
