@@ -342,10 +342,10 @@ $buildIdentity = @{
 if ($Target -eq 'nas') {
   $buildIdentity.lineage = 'nas'
   $buildIdentity.lock = 'docker/analytics.nas.candidate.lock'
-  foreach ($img in @(@('apiImageDigest', "analytics-analytics-api:$tag"), @('webImageDigest', "analytics-analytics-web:$tag"))) {
-    $buildIdentity[$img[0]] = ((& docker image inspect --format '{{.Id}}' $img[1]) | Out-String).Trim()
-    Assert-LastExitOk ('docker image inspect ' + $img[1])
-  }
+}
+foreach ($img in @(@('apiImageDigest', "analytics-analytics-api:$tag"), @('webImageDigest', "analytics-analytics-web:$tag"))) {
+  $buildIdentity[$img[0]] = ((& docker image inspect --format '{{.Id}}' $img[1]) | Out-String).Trim()
+  Assert-LastExitOk ('docker image inspect ' + $img[1])
 }
 $buildIdentity | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $identOut
 
