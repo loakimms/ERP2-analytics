@@ -266,7 +266,17 @@ if ($CandidateTag) {
 $buildTime = (Get-Date).ToString('s')
 
 $gitSha = ''
-try { $gitSha = ((git -C $AnalyticsRoot rev-parse --short HEAD) | Out-String).Trim() } catch { $gitSha = '' }
+try {
+  $identityPath = Join-Path $CandidateSnapshot 'manifests\candidate-identity.json'
+  if (Test-Path -LiteralPath $identityPath) {
+    $identity = Get-Content -LiteralPath $identityPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $sourceCommit = ([string]$identity.sourceCommit).Trim()
+    if ($sourceCommit.Length -ge 7) { $gitSha = $sourceCommit.Substring(0, 7) }
+  }
+} catch { $gitSha = '' }
+if (-not $gitSha) {
+  try { $gitSha = ((git -C $AnalyticsRoot rev-parse --short HEAD) | Out-String).Trim() } catch { $gitSha = '' }
+}
 
 $candidateLock = 'docker\\analytics.candidate.lock'
 $candidateLockArchive = ("docker\\analytics.candidate.{0}.lock" -f $tag)
