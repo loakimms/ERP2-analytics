@@ -1,6 +1,7 @@
 import io
 import unittest
 import zipfile
+from datetime import timedelta
 from unittest.mock import patch
 from xml.sax.saxutils import escape
 
@@ -128,16 +129,86 @@ class PurchaseQueryParseTest(unittest.TestCase):
 
 
 class PurchaseQueryCollectionMappingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        from db import NaverSmartstoreSearchQueryDaily, SessionLocal, init_db
+
+        init_db()
+        with SessionLocal() as db:
+            db.query(NaverSmartstoreSearchQueryDaily).delete()
+            db.commit()
+
+    def tearDown(self) -> None:
+        from db import NaverSmartstoreSearchQueryDaily, SessionLocal
+
+        with SessionLocal() as db:
+            db.query(NaverSmartstoreSearchQueryDaily).delete()
+            db.commit()
+
     def test_purchase_keywords_task_uses_search_query_contract(self) -> None:
         from datetime import date
         import main
 
         self.assertEqual(main._page_metrics_task_id_for_mode("purchase_search_query_cdp"), "purchase_keywords")
         self.assertIn("naver_smartstore_search_query_daily", main.COLLECTION_TASK_REGISTRY["purchase_keywords"]["target_tables"])
+        self.assertEqual(main.COLLECTION_TABLE_DATE_COLUMNS["naver_smartstore_search_query_daily"], "date")
         url = main._purchase_keywords_cdp_url(date(2026, 11, 9))  # type: ignore[attr-defined]
         self.assertIn("store-analytics/query", url)
         self.assertIn("analyticsQueryDateFrom=2026-11-09", url)
         self.assertIn("analyticsQueryDateTo=2026-11-09", url)
+
+    def test_pending_summary_reports_empty_query_table_as_missing_dates(self) -> None:
+        import main
+        from db import SessionLocal
+
+        target = main._today_kst() - timedelta(days=1)
+        expected_from = target - timedelta(days=119)
+        with SessionLocal() as db:
+            pending = main._collection_pending_summary(db, "purchase_keywords")
+
+        self.assertTrue(pending["has_pending"])
+        self.assertEqual(pending["missing_date_count"], 120)
+        self.assertEqual(pending["missing_segments"], [[expected_from.isoformat(), target.isoformat()]])
+        self.assertIn("naver_smartstore_search_query_daily", pending["missing_dates_by_table"])
+        self.assertNotIn("collection_errors", pending)
+
+    def test_pending_summary_counts_saved_daily_total_without_query_detail_double_counting(self) -> None:
+        import main
+        from db import NaverSmartstoreSearchQueryDaily, SessionLocal
+
+        target = main._today_kst() - timedelta(days=1)
+        first_day = target - timedelta(days=119)
+        with SessionLocal() as db:
+            db.add(
+                NaverSmartstoreSearchQueryDaily(
+                    date=first_day,
+                    row_type="DAILY_TOTAL",
+                    path_level1="전체",
+                    search_keyword="전체",
+                    source="smartstore_query_cdp",
+                    visit_count=0,
+                    payment_count=0,
+                    sales_amount_gross=0,
+                )
+            )
+            db.commit()
+            pending = main._collection_pending_summary(db, "purchase_keywords")
+
+        self.assertTrue(pending["has_pending"])
+        self.assertEqual(pending["missing_date_count"], 119)
+        self.assertEqual(pending["missing_segments"], [[(first_day + timedelta(days=1)).isoformat(), target.isoformat()]])
+
+    def test_pending_summary_reports_calculation_error_instead_of_zero_missing(self) -> None:
+        import main
+        from db import SessionLocal
+
+        with SessionLocal() as db:
+            with patch("main._collection_table_missing_dates", side_effect=RuntimeError("boom")):
+                pending = main._collection_pending_summary(db, "purchase_keywords")
+
+        self.assertTrue(pending["has_pending"])
+        self.assertEqual(pending["missing_date_count"], 0)
+        self.assertEqual(pending["collection_status"], "error")
+        self.assertIn("naver_smartstore_search_query_daily", pending["collection_errors"])
 
 
 class PurchaseQueryUploadApiTest(unittest.TestCase):
@@ -229,4 +300,3 @@ class PurchaseQueryUploadApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

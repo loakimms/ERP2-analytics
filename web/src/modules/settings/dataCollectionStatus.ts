@@ -360,6 +360,7 @@ export type TaskStateInput = {
 	resultTone: StateTone;
 	resultTitle: string;
 	hasPendingCollection?: boolean;
+	hasCollectionError?: boolean;
 };
 
 export type TaskState = { state: UnifiedState; reason: string };
@@ -377,6 +378,7 @@ export function deriveTaskState(input: TaskStateInput): TaskState {
 	if (!recovered && (input.resultTone === 'warn' || input.resultTone === 'danger')) return { state: 'attention', reason: input.resultTitle };
 	// 중단된 실행은 끝까지 수집하지 않았으므로 같은 날 이전 성공이 있어도 '오늘 완료'로 세지 않는다.
 	if (status === 'CANCELLED') return { state: 'attention', reason: '최근 실행 사용자 중단' };
+	if (input.hasCollectionError) return { state: 'attention', reason: '수집현황 계산 오류' };
 	if (input.hasPendingCollection) return { state: 'attention', reason: '추가 수집 필요' };
 	if (!input.hasLatest) return { state: 'idle', reason: '오늘 실행 기록 없음' };
 	if (recovered) return { state: 'idle', reason: '재수집으로 복구됨' };

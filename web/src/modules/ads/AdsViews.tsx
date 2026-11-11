@@ -44,7 +44,7 @@ import {
 import { AdsDateControls, loadAdsDateState, saveAdsDateState, type AdsDateState } from './AdsDateControls';
 import { aggregateByKey, calcMetricDeltas, computeMetrics, type MetricComputed, type MetricTotals } from './adsMetrics';
 import { computeAdsCampaignAgg, computeAdsKeywordsUnifiedAgg, type AdsCampaignAggResult, type AggTermRow, type CampaignKindKey } from './adsAgg';
-import { defaultYesterdayRange, normalizeRange, shiftRange, toYmd } from './dateRangeUtils';
+import { defaultYesterdayRange, normalizeRange, resolveCompareRange, shiftRange, toYmd } from './dateRangeUtils';
 import { AdsTable, type AdsLeftColumnKey, type AdsMetricColumnKey, type AdsRow } from './AdsTables';
 import { adsJobCache, type JobState } from './adsJobCache';
 import { chunkYmdRange, groupContiguousDates } from './adsRangeChunking';
@@ -117,11 +117,28 @@ function normalizeAdsEntityKeyPart(value: unknown): string {
 	return String(value ?? '').trim().replace(/^#+/, '').trim();
 }
 
+function addYmdDays(ymd: string, days: number): string {
+	const d = new Date(`${ymd}T00:00:00`);
+	if (!Number.isFinite(d.getTime())) return ymd;
+	d.setDate(d.getDate() + days);
+	return toYmd(d);
+}
+
+function latestDatedRows<T extends { date?: string | null }>(rows: T[]): T[] {
+	let latest = '';
+	for (const row of rows || []) {
+		const d = String(row.date || '').trim();
+		if (d && d > latest) latest = d;
+	}
+	return latest ? (rows || []).filter((row) => String(row.date || '').trim() === latest) : [];
+}
+
 function applyGfaYesterdayStatusToRows<T extends CampaignDailyAggRow | AdgroupDailyAggRow>(
 	kind: 'campaign' | 'adgroup',
 	rows: T[],
 	yesterdayRows: Array<CampaignDailyAggRow | AdgroupDailyAggRow>,
 ): T[] {
+	if (!yesterdayRows.length) return rows;
 	const rowKey = (row: CampaignDailyAggRow | AdgroupDailyAggRow): string => {
 		if (kind === 'campaign') return normalizeAdsEntityKeyPart((row as CampaignDailyAggRow).campaign_name);
 		const rr = row as AdgroupDailyAggRow;
@@ -142,6 +159,7 @@ function applyGfaYesterdayCreativeStatusToRows(
 	rows: CreativeDailyRow[],
 	yesterdayRows: CreativeDailyRow[],
 ): CreativeDailyRow[] {
+	if (!yesterdayRows.length) return rows;
 	const rowKey = (row: CreativeDailyRow): string =>
 		`${normalizeAdsEntityKeyPart(row.campaign_name)}||${normalizeAdsEntityKeyPart(row.adgroup_name)}||${String(row.creative_id ?? '').trim()}`;
 	const activeKeys = new Set((yesterdayRows || []).map(rowKey).filter(Boolean));
@@ -1822,7 +1840,7 @@ function AdsKeywordsUnifiedPerformanceView(props: { apiBaseUrl: string }): JSX.E
 			setEnsureState({ ensuring: false, message: null });
 			try {
 				const r = normalizeRange(dateState.range);
-				const prevRange = shiftRange(r, dateState.compareMode);
+				const prevRange = resolveCompareRange(r, dateState.compareMode, dateState.compareRange);
 				const dateFrom = toYmd(r.from);
 				const dateTo = toYmd(r.to);
 				const prevFrom = toYmd(prevRange.from);
@@ -1887,7 +1905,7 @@ function AdsKeywordsUnifiedPerformanceView(props: { apiBaseUrl: string }): JSX.E
 		return () => {
 			cancelled = true;
 		};
-	}, [props.apiBaseUrl, dateState.range, dateState.compareMode, reloadTick, selectedKinds, searchwordSource]);
+	}, [props.apiBaseUrl, dateState.range, dateState.compareMode, dateState.compareRange, reloadTick, selectedKinds, searchwordSource]);
 
 	// merge 토글은 "재조회"가 아니라, 이미 받은 원본으로 재집계만 수행한다(네트워크/DB 부하 + UI 프리징 방지).
 	useEffect(() => {
@@ -1976,7 +1994,7 @@ function AdsKeywordsUnifiedPerformanceView(props: { apiBaseUrl: string }): JSX.E
 			return;
 		}
 		const r = normalizeRange(dateState.range);
-		const prevRange = shiftRange(r, dateState.compareMode);
+		const prevRange = resolveCompareRange(r, dateState.compareMode, dateState.compareRange);
 		const dateFrom = toYmd(r.from);
 		const dateTo = toYmd(r.to);
 		const prevFrom = toYmd(prevRange.from);
@@ -2939,7 +2957,7 @@ function AdsPerformanceView(props: { apiBaseUrl: string; kind: 'keyword' | 'sear
 			setEnsureState({ ensuring: false, message: null });
 			try {
 				const r = normalizeRange(dateState.range);
-				const prevRange = shiftRange(r, dateState.compareMode);
+				const prevRange = resolveCompareRange(r, dateState.compareMode, dateState.compareRange);
 				const dateFrom = toYmd(r.from);
 				const dateTo = toYmd(r.to);
 				const prevFrom = toYmd(prevRange.from);
@@ -3080,7 +3098,7 @@ function AdsPerformanceView(props: { apiBaseUrl: string; kind: 'keyword' | 'sear
 		};
 		// NOTE: 성과(키워드/검색어) 화면에는 statusFilter가 존재하지 않는다.
 		// (캠페인/광고그룹 화면의 상태 필터가 과거에 섞여 들어온 버그 방지)
-	}, [props.apiBaseUrl, props.kind, dateState.range, dateState.compareMode, reloadTick, mergeMode]);
+	}, [props.apiBaseUrl, props.kind, dateState.range, dateState.compareMode, dateState.compareRange, reloadTick, mergeMode]);
 
 				const fixedCampaignKindLabel = props.kind === 'keyword' ? '파워링크' : '쇼핑검색(파워링크 제외)';
 	const titleBase = props.kind === 'keyword' ? '키워드 효율 분석' : '검색어 효율 분석';
@@ -5336,6 +5354,7 @@ function AdsCreativeView(props: { apiBaseUrl: string; platform?: AdsPlatform }):
 	});
 	const [selectedTrendRowKey, setSelectedTrendRowKey] = useState<string | null>(null);
 	const [gfaOperationalFilter, setGfaOperationalFilter] = useState<'all' | 'purchase' | 'high_cost_no_purchase' | 'good_roas' | 'low_ctr'>('all');
+	const [gfaStatusNote, setGfaStatusNote] = useState<string | null>(null);
 
 	const handleCreativeDateChange = (next: AdsDateState) => {
 		setDateState({ ...next, range: normalizeRange(next.range) });
@@ -5368,7 +5387,7 @@ function AdsCreativeView(props: { apiBaseUrl: string; platform?: AdsPlatform }):
 			}
 		}
 
-		const prevRange = shiftRange(r, dateState.compareMode);
+		const prevRange = resolveCompareRange(r, dateState.compareMode, dateState.compareRange);
 		const dateFrom = toYmd(r.from);
 		const dateTo = toYmd(r.to);
 		const prevFrom = toYmd(prevRange.from);
@@ -5518,6 +5537,28 @@ function AdsCreativeView(props: { apiBaseUrl: string; platform?: AdsPlatform }):
 					? fetchCreativeDaily({ baseUrl: props.apiBaseUrl, dateFrom: yesterday, dateTo: yesterday, includeMetaOnly: false, campaign: campaignParam, adgroup: adgroupParam, limit: creativeFetchLimit, platform })
 					: Promise.resolve([] as CreativeDailyRow[]),
 			]);
+			if (platform === 'gfa' && yesterdayStatusRows.length === 0) {
+				const statusFrom = addYmdDays(yesterday, -30);
+				const recentRows = await fetchCreativeDaily({
+					baseUrl: props.apiBaseUrl,
+					dateFrom: statusFrom,
+					dateTo: yesterday,
+					includeMetaOnly: false,
+					campaign: campaignParam,
+					adgroup: adgroupParam,
+					limit: creativeFetchLimit,
+					platform,
+				});
+				const latestRows = latestDatedRows(recentRows);
+				if (!cancelled) {
+					const latest = String(latestRows[0]?.date || '').trim();
+					setGfaStatusNote(latest ? `전일(${yesterday}) 데이터가 없어 운영 상태는 미확인입니다. 최근 성과 관측일: ${latest}` : `전일(${yesterday}) 데이터가 없어 운영 상태는 미확인입니다.`);
+				}
+			} else if (platform === 'gfa' && !cancelled) {
+				setGfaStatusNote(null);
+			} else if (platform !== 'gfa' && !cancelled) {
+				setGfaStatusNote(null);
+			}
 			let currActual = curr0Base;
 			const shouldFetchSaMetaOnly =
 				platform !== 'gfa'
@@ -5760,7 +5801,7 @@ function AdsCreativeView(props: { apiBaseUrl: string; platform?: AdsPlatform }):
 			cancelled = true;
 			unsub();
 		};
-	}, [props.apiBaseUrl, platform, dateState.range, dateState.compareMode, reloadTick, forceRecollectTick, selectedCampaigns, selectedAdgroups]);
+	}, [props.apiBaseUrl, platform, dateState.range, dateState.compareMode, dateState.compareRange, reloadTick, forceRecollectTick, selectedCampaigns, selectedAdgroups]);
 
 	useEffect(() => {
 		const active = activeJobKeyRef.current;
@@ -6172,6 +6213,11 @@ function AdsCreativeView(props: { apiBaseUrl: string; platform?: AdsPlatform }):
 	return (
 		<div className="space-y-3">
 			<AdsDateControls value={dateState} onChange={handleCreativeDateChange} />
+			{platform === 'gfa' && gfaStatusNote ? (
+				<div className="card" style={{ fontSize: 12, color: '#fde68a', borderColor: 'rgba(251,191,36,0.32)' }}>
+					{gfaStatusNote} 선택 기간의 성과 수치는 과거 성과로 대체하지 않습니다.
+				</div>
+			) : null}
 			<div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 18 }}>
 				<div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
 					<div style={{ fontSize: 12, fontWeight: 900 }}>필터</div>
@@ -6808,6 +6854,7 @@ function AdsCampaignView(props: { apiBaseUrl: string; kind: 'campaign' | 'adgrou
 	const [reloadTick, setReloadTick] = useState(0);
 	const [fixing, setFixing] = useState(false);
 	const [fixMsg, setFixMsg] = useState<string | null>(null);
+	const [gfaStatusNote, setGfaStatusNote] = useState<string | null>(null);
 	const [columnSettingsOpen, setColumnSettingsOpen] = useState(false);
 	const [aiOpen, setAiOpen] = useState(false);
 	const [aiLoading, setAiLoading] = useState(false);
@@ -6970,7 +7017,7 @@ function AdsCampaignView(props: { apiBaseUrl: string; kind: 'campaign' | 'adgrou
 
 	useEffect(() => {
 		const r = normalizeRange(dateState.range);
-		const prevRange = shiftRange(r, dateState.compareMode);
+		const prevRange = resolveCompareRange(r, dateState.compareMode, dateState.compareRange);
 		const dateFrom = toYmd(r.from);
 		const dateTo = toYmd(r.to);
 		const prevFrom = toYmd(prevRange.from);
@@ -7052,6 +7099,19 @@ function AdsCampaignView(props: { apiBaseUrl: string; kind: 'campaign' | 'adgrou
 							: fetchAdgroupDaily({ baseUrl: props.apiBaseUrl, dateFrom: yesterday, dateTo: yesterday, campaign: campaignFilter ?? undefined, source: aggSource, platform }))
 						: Promise.resolve([] as Array<CampaignDailyAggRow | AdgroupDailyAggRow>),
 				]);
+				if (platform === 'gfa' && yesterdayStatusRows.length === 0) {
+					const statusFrom = addYmdDays(yesterday, -30);
+					const recentRows = props.kind === 'campaign'
+						? await fetchCampaignDaily({ baseUrl: props.apiBaseUrl, dateFrom: statusFrom, dateTo: yesterday, source: aggSource, platform })
+						: await fetchAdgroupDaily({ baseUrl: props.apiBaseUrl, dateFrom: statusFrom, dateTo: yesterday, campaign: campaignFilter ?? undefined, source: aggSource, platform });
+					const latestRows = latestDatedRows(recentRows as Array<CampaignDailyAggRow | AdgroupDailyAggRow>);
+					const latest = String(latestRows[0]?.date || '').trim();
+					setGfaStatusNote(latest ? `전일(${yesterday}) 데이터가 없어 운영 상태는 미확인입니다. 최근 성과 관측일: ${latest}` : `전일(${yesterday}) 데이터가 없어 운영 상태는 미확인입니다.`);
+				} else if (platform === 'gfa') {
+					setGfaStatusNote(null);
+				} else {
+					setGfaStatusNote(null);
+				}
 				const currMerged = platform === 'gfa' && props.kind === 'campaign'
 					? mergeGfaCampaignInventoryRows(currRawBase as CampaignDailyAggRow[], campaignInventory, dateTo)
 					: platform === 'gfa' && props.kind === 'adgroup'
@@ -7099,7 +7159,7 @@ function AdsCampaignView(props: { apiBaseUrl: string; kind: 'campaign' | 'adgrou
 		return () => {
 			unsub();
 		};
-	}, [props.apiBaseUrl, props.kind, platform, dateState.range, dateState.compareMode, reloadTick, statusFilter, campaignFilter]);
+	}, [props.apiBaseUrl, props.kind, platform, dateState.range, dateState.compareMode, dateState.compareRange, reloadTick, statusFilter, campaignFilter]);
 
 	useEffect(() => {
 		// 중요: “기간 변경” 시 새 jobKey(idle)에 붙어버리면 진행/리스트가 사라진다.
@@ -7532,6 +7592,11 @@ function AdsCampaignView(props: { apiBaseUrl: string; kind: 'campaign' | 'adgrou
 	return (
 		<div className="space-y-3">
 			<AdsDateControls value={dateState} onChange={setDateState} />
+			{platform === 'gfa' && gfaStatusNote ? (
+				<div className="card" style={{ fontSize: 12, color: '#fde68a', borderColor: 'rgba(251,191,36,0.32)' }}>
+					{gfaStatusNote} 선택 기간의 성과 수치는 과거 성과로 대체하지 않습니다.
+				</div>
+			) : null}
 			<div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
 				<div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
 					<div style={{ fontSize: 12, fontWeight: 900 }}>운영 상태</div>

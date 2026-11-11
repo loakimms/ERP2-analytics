@@ -2,7 +2,7 @@ import { addDays, differenceInCalendarDays, startOfDay, subDays, subMonths } fro
 
 export type DateRange = { from: Date; to: Date }; // inclusive, local date
 
-export type CompareMode = 'prev_day' | 'prev_week' | 'prev_month';
+export type CompareMode = 'prev_day' | 'prev_week' | 'prev_month' | 'custom';
 
 export function toLocalStartOfDay(d: Date): Date {
 	return startOfDay(d);
@@ -51,7 +51,7 @@ export function rangeLengthDays(range: DateRange): number {
 export function shiftRange(range: DateRange, mode: CompareMode): DateRange {
 	const r = normalizeRange(range);
 	const len = rangeLengthDays(r);
-	if (mode === 'prev_day') {
+	if (mode === 'prev_day' || mode === 'custom') {
 		// 바로 직전 동일 길이 구간(예: 12/10~12/12 -> 12/7~12/9)
 		return {
 			from: subDays(r.from, len),
@@ -70,6 +70,11 @@ export function shiftRange(range: DateRange, mode: CompareMode): DateRange {
 		from: subMonths(r.from, 1),
 		to: subMonths(r.to, 1),
 	};
+}
+
+export function resolveCompareRange(range: DateRange, mode: CompareMode, customRange?: DateRange | null): DateRange {
+	if (mode === 'custom' && customRange) return normalizeRange(customRange);
+	return shiftRange(range, mode);
 }
 
 export type Delta = { diff: number; pct: number | null }; // pct: (diff/prev)*100, null if prev==0

@@ -117,6 +117,8 @@ type CollectionTask = {
 				}
 			> | null;
 		} | null;
+		collection_status?: string | null;
+		collection_errors?: Record<string, string> | null;
 		has_pending?: boolean | null;
 		expected_search_keyword_count?: number | null;
 		collected_search_keyword_count?: number | null;
@@ -922,6 +924,14 @@ function formatSavedByDate(job?: CollectionJob | null): string | null {
 
 function formatPendingCollection(task?: CollectionTask | null): string | null {
 	const pending = task?.pending_collection;
+	const collectionStatus = String(pending?.collection_status || '').trim().toLowerCase();
+	if (collectionStatus === 'error') {
+		const errors = pending?.collection_errors && typeof pending.collection_errors === 'object' ? pending.collection_errors : {};
+		const parts = Object.entries(errors)
+			.map(([table, message]) => `${table}: ${String(message || '').trim() || '계산 오류'}`)
+			.filter(Boolean);
+		return parts.length ? `수집현황 계산 오류 · ${parts.join(' · ')}` : '수집현황 계산 오류';
+	}
 	if (task?.task_id === 'qna_collect') return null;
 	if (task?.task_id === 'rank_openapi' && pending?.has_pending) {
 		const total = Number(pending.expected_search_keyword_count || pending.expected_keyword_count || 0);
@@ -2595,6 +2605,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const collectorDateRange = formatCollectorDateRange(progress?.collectorJob || latestCollector);
 		const savedDateSummary = formatSavedByDate(latest);
 		const pendingCollectionSummary = formatPendingCollection(task);
+		const hasCollectionStatusError = String(task.pending_collection?.collection_status || '').trim().toLowerCase() === 'error';
 		const nonOperatingCollectionNote = formatNonOperatingCollectionNote(task);
 		const isSaving = savingTaskId === task.task_id;
 		const isRunning = Boolean(runningTasks[task.task_id]);
@@ -2649,6 +2660,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			resultTone: resultSummary.tone,
 			resultTitle: resultSummary.title,
 			hasPendingCollection: Boolean(pendingCollectionSummary),
+			hasCollectionError: hasCollectionStatusError,
 		});
 		return {
 			task,
@@ -2662,6 +2674,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			collectorDateRange,
 			savedDateSummary,
 			pendingCollectionSummary,
+			hasCollectionStatusError,
 			nonOperatingCollectionNote,
 			lastProgressEvent,
 			isSaving,
@@ -2931,6 +2944,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 							collectorDateRange,
 							savedDateSummary,
 							pendingCollectionSummary,
+							hasCollectionStatusError,
 							nonOperatingCollectionNote,
 							lastProgressEvent,
 							isSaving,
@@ -3048,7 +3062,9 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 								</div>
 								{inlineError ? <div style={{ fontSize: 12, color: '#fca5a5', overflowWrap: 'anywhere' }}>{inlineError}</div> : null}
 								{pendingCollectionSummary && !canCancelActiveTask ? (
-									<div style={{ fontSize: 12, color: '#fcd34d', lineHeight: 1.5 }}>추가 수집 필요 날짜: {pendingCollectionSummary}</div>
+									<div style={{ fontSize: 12, color: hasCollectionStatusError ? '#fca5a5' : '#fcd34d', lineHeight: 1.5 }}>
+										{hasCollectionStatusError ? '수집현황 오류' : '추가 수집 필요 날짜'}: {pendingCollectionSummary}
+									</div>
 								) : null}
 								{isCollectorTask && canCancelActiveTask && collectorStatus?.running !== true ? (
 									<div style={{ fontSize: 12, color: '#fca5a5' }}>Worker가 중지되어 있어 이 작업이 진행되지 않습니다. 상단에서 Worker를 시작하세요.</div>
@@ -3327,7 +3343,11 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										) : null}
 										{collectorDateRange ? <div style={{ color: '#93c5fd' }}>수집 대상 날짜: {collectorDateRange}</div> : null}
 										{savedDateSummary ? <div style={{ color: '#86efac' }}>저장 완료 날짜: {savedDateSummary}</div> : null}
-										{pendingCollectionSummary ? <div style={{ color: '#fcd34d' }}>추가 수집 필요 날짜: {pendingCollectionSummary}</div> : null}
+										{pendingCollectionSummary ? (
+											<div style={{ color: hasCollectionStatusError ? '#fca5a5' : '#fcd34d' }}>
+												{hasCollectionStatusError ? '수집현황 오류' : '추가 수집 필요 날짜'}: {pendingCollectionSummary}
+											</div>
+										) : null}
 										{nonOperatingCollectionNote ? <div style={{ color: TEXT_SECONDARY }}>ADVoost 미운영 기간: {nonOperatingCollectionNote}</div> : null}
 									</div>
 								</details>

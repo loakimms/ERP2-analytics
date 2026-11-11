@@ -18,8 +18,10 @@ import { ko } from 'date-fns/locale/ko';
 import {
 	addRangeDays,
 	defaultYesterdayRange,
+	fromYmd,
 	normalizeRange,
 	rangeLengthDays,
+	resolveCompareRange,
 	shiftRange,
 	toLocalStartOfDay,
 	toYmd,
@@ -30,6 +32,7 @@ import {
 export type AdsDateState = {
 	range: DateRange;
 	compareMode: CompareMode;
+	compareRange?: DateRange | null;
 };
 
 export const ADS_DATESTATE_LS_KEY = 'ads.dateState.v1';
@@ -58,11 +61,17 @@ export function loadAdsDateState(): AdsDateState {
 		const from = j?.range?.from ? new Date(String(j.range.from)) : null;
 		const to = j?.range?.to ? new Date(String(j.range.to)) : null;
 		const compareMode = String(j?.compareMode || 'prev_day') as CompareMode;
+		const compareFrom = j?.compareRange?.from ? new Date(String(j.compareRange.from)) : null;
+		const compareTo = j?.compareRange?.to ? new Date(String(j.compareRange.to)) : null;
 		if (!from || !to || !Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) {
 			throw new Error('bad');
 		}
 		const r = normalizeRange({ from, to });
-		return { range: r, compareMode: compareMode || 'prev_day' };
+		const customCompareRange =
+			compareFrom && compareTo && Number.isFinite(compareFrom.getTime()) && Number.isFinite(compareTo.getTime())
+				? normalizeRange({ from: compareFrom, to: compareTo })
+				: null;
+		return { range: r, compareMode: compareMode || 'prev_day', compareRange: customCompareRange };
 	} catch {
 		return { range: defaultYesterdayRange(), compareMode: 'prev_day' };
 	}
@@ -75,6 +84,7 @@ export function saveAdsDateState(s: AdsDateState) {
 			JSON.stringify({
 				range: { from: s.range.from.toISOString(), to: s.range.to.toISOString() },
 				compareMode: s.compareMode,
+				compareRange: s.compareRange ? { from: s.compareRange.from.toISOString(), to: s.compareRange.to.toISOString() } : null,
 			}),
 		);
 	} catch {
@@ -184,14 +194,15 @@ export function AdsDateControls(props: Props): JSX.Element {
 
 	const compareLabel = useMemo(() => {
 		const cr = normalizeRange(value.range);
-		const pr = shiftRange(cr, value.compareMode);
+		const pr = resolveCompareRange(cr, value.compareMode, value.compareRange);
 		const unit =
 			props.fixedCompareLabel ? props.fixedCompareLabel :
 			value.compareMode === 'prev_day' ? '전일(이전 동일기간)' :
 			value.compareMode === 'prev_week' ? '전주(7일 전)' :
-			'전달(1개월 전)';
+			value.compareMode === 'prev_month' ? '전달(1개월 전)' :
+			'직접 설정';
 		return `${unit} · 비교기간: ${formatRangeLabel(pr)}`;
-	}, [value.range, value.compareMode, props.fixedCompareLabel]);
+	}, [value.range, value.compareMode, value.compareRange, props.fixedCompareLabel]);
 
 	return (
 		<div className="ads-controls">
@@ -232,10 +243,13 @@ export function AdsDateControls(props: Props): JSX.Element {
 					value={draft.compareMode}
 					onChange={(e) => {
 						const v = String(e.target.value) as CompareMode;
-						setDraft((prev) => ({ ...prev, compareMode: v }));
+						const customRange = v === 'custom'
+							? (draft.compareRange ?? value.compareRange ?? shiftRange(normalizeRange(value.range), 'prev_day'))
+							: draft.compareRange;
+						setDraft((prev) => ({ ...prev, compareMode: v, compareRange: customRange }));
 						// 열려있지 않은 상태에서도 즉시 반영(UX)
 						if (!open) {
-							const next = { ...value, compareMode: v };
+							const next = { ...value, compareMode: v, compareRange: customRange };
 							props.onChange(next);
 							persistState(next);
 						}
@@ -245,6 +259,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 					<option value="prev_day">전일</option>
 					<option value="prev_week">전주</option>
 					<option value="prev_month">전달</option>
+					<option value="custom">직접</option>
 				</select>}
 			</div>
 
@@ -293,6 +308,70 @@ export function AdsDateControls(props: Props): JSX.Element {
 								<div style={{ fontSize: 11, color: '#9ca3af' }}>
 									{draftLabel}
 								</div>
+							</div>
+
+							<div style={{ marginBottom: 12, border: '1px solid rgba(148,163,184,0.18)', borderRadius: 12, padding: 10, background: 'rgba(15,23,42,0.55)' }}>
+								<div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+									<div>
+										<div style={{ fontSize: 12, fontWeight: 900, color: '#e5e7eb' }}>비교 기간</div>
+										<div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>
+											기본은 전일/전주/전달 자동 비교이며, 필요할 때만 직접 기간을 지정합니다.
+										</div>
+									</div>
+									<select
+										className="ads-compare-select"
+										value={draft.compareMode}
+										onChange={(e) => {
+											const v = String(e.target.value) as CompareMode;
+											setDraft((prev) => ({
+												...prev,
+												compareMode: v,
+												compareRange: v === 'custom' ? (prev.compareRange ?? shiftRange(normalizeRange(prev.range), 'prev_day')) : prev.compareRange,
+											}));
+										}}
+									>
+										<option value="prev_day">전일 자동</option>
+										<option value="prev_week">전주 자동</option>
+										<option value="prev_month">전달 자동</option>
+										<option value="custom">직접 설정</option>
+									</select>
+								</div>
+								{draft.compareMode === 'custom' ? (
+									<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8, marginTop: 10 }}>
+										<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
+											비교 시작일
+											<input
+												className="input"
+												type="date"
+												value={toYmd(normalizeRange(draft.compareRange ?? shiftRange(normalizeRange(draft.range), 'prev_day')).from)}
+												onChange={(e) => {
+													const d = fromYmd(e.target.value);
+													if (!d) return;
+													setDraft((prev) => {
+														const current = normalizeRange(prev.compareRange ?? shiftRange(normalizeRange(prev.range), 'prev_day'));
+														return { ...prev, compareRange: normalizeRange({ from: d, to: current.to }) };
+													});
+												}}
+											/>
+										</label>
+										<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
+											비교 종료일
+											<input
+												className="input"
+												type="date"
+												value={toYmd(normalizeRange(draft.compareRange ?? shiftRange(normalizeRange(draft.range), 'prev_day')).to)}
+												onChange={(e) => {
+													const d = fromYmd(e.target.value);
+													if (!d) return;
+													setDraft((prev) => {
+														const current = normalizeRange(prev.compareRange ?? shiftRange(normalizeRange(prev.range), 'prev_day'));
+														return { ...prev, compareRange: normalizeRange({ from: current.from, to: d }) };
+													});
+												}}
+											/>
+										</label>
+									</div>
+								) : null}
 							</div>
 
 							<div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>

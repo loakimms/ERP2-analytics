@@ -15466,6 +15466,7 @@ COLLECTION_TABLE_DATE_COLUMNS: dict[str, str] = {
     "naver_commerce_product_order_raw": "payment_date",
     "naver_commerce_product_sales_daily": "date",
     "naver_smartstore_purchase_keyword_daily": "date",
+    "naver_smartstore_search_query_daily": "date",
     "naver_smartstore_visit_path_daily": "date",
     "naver_ad_keyword_daily": "date",
     "naver_ad_searchword_daily": "date",
@@ -15505,10 +15506,15 @@ PAGE_METRICS_CLONE_BACKFILL_MAX_DAYS = 366
 
 
 def _collection_table_date_expr(safe_table: str, safe_col: str) -> str:
+    dialect = str(getattr(getattr(engine, "dialect", None), "name", "") or "").lower()
     if safe_table == "tracked_product_manual_keyword" and safe_col == "updated_at":
         # Keyword volume is a KST current-state snapshot. The 04:20 KST schedule
         # writes UTC timestamps on the previous calendar date.
+        if dialect == "sqlite":
+            return f"date({safe_col})"
         return f"({safe_col} at time zone 'Asia/Seoul')::date"
+    if dialect == "sqlite":
+        return f"date({safe_col})"
     return f"{safe_col}::date"
 
 
@@ -16201,6 +16207,7 @@ def _collection_table_min_date(db: Session, table_name: str) -> date | None:
         v = db.execute(text(f"select min({date_expr}) from {safe_table}")).scalar()
         return _collection_parse_date(v)
     except Exception:
+        db.rollback()
         return None
 
 
@@ -16225,6 +16232,7 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         scan_from = max(target - timedelta(days=GFA_PENDING_LOOKBACK_DAYS - 1), _gfa_ui_min_report_date(_today_kst())) if task_id == "gfa_performance_daily" else target - timedelta(days=119)
     pending: set[date] = set()
     by_table: dict[str, list[str]] = {}
+    collection_errors: dict[str, str] = {}
     gfa_missing_units_by_date: dict[date, set[str]] | None = None
     for table_name in list(meta.get("target_tables") or []):
         table = str(table_name or "").strip()
@@ -16249,13 +16257,26 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             if task_id == "ads_creative_report_daily" and table == "naver_ad_creative_daily"
             else None
         )
-        min_date = _collection_table_min_date(db, table)
-        d0 = scan_from if task_id == "gfa_performance_daily" else max(scan_from, min_date) if min_date else scan_from
-        if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily":
-            gfa_missing_units_by_date = _collection_gfa_performance_missing_units(db, d0, target, require_payload=True)
-            missing = sorted(gfa_missing_units_by_date.keys())
-        else:
-            missing = _collection_table_missing_dates(db, table, d0, target, source=source_filter, sources=source_filters)
+        try:
+            min_date = _collection_table_min_date(db, table)
+            d0 = scan_from if task_id == "gfa_performance_daily" else max(scan_from, min_date) if min_date else scan_from
+            if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily":
+                gfa_missing_units_by_date = _collection_gfa_performance_missing_units(db, d0, target, require_payload=True)
+                missing = sorted(gfa_missing_units_by_date.keys())
+            else:
+                missing = _collection_table_missing_dates(
+                    db,
+                    table,
+                    d0,
+                    target,
+                    source=source_filter,
+                    sources=source_filters,
+                    raise_errors=True,
+                )
+        except Exception as exc:
+            db.rollback()
+            collection_errors[table] = f"{type(exc).__name__}: {exc}"
+            missing = []
         if missing:
             by_table[table] = [d.isoformat() for d in missing]
             pending.update(missing)
@@ -16268,6 +16289,10 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         "missing_segments": [[a.isoformat(), b.isoformat()] for a, b in segments],
         "has_pending": bool(pending),
     }
+    if collection_errors:
+        out["collection_errors"] = collection_errors
+        out["collection_status"] = "error"
+        out["has_pending"] = True
     if task_id == "gfa_performance_daily" and gfa_missing_units_by_date is not None:
         out["lookback_days"] = GFA_PENDING_LOOKBACK_DAYS
         out["missing_units_by_date"] = {
@@ -16287,7 +16312,7 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
     return out
 
 
-def _collection_table_rows_for_range(db: Session, table_name: str, d0: date, d1: date, *, source: str | None = None, sources: tuple[str, ...] | None = None) -> int:
+def _collection_table_rows_for_range(db: Session, table_name: str, d0: date, d1: date, *, source: str | None = None, sources: tuple[str, ...] | None = None, raise_errors: bool = False) -> int:
     safe_table = str(table_name or "").strip()
     safe_col = str(COLLECTION_TABLE_DATE_COLUMNS.get(safe_table) or "").strip()
     if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_table) or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_col):
@@ -16308,10 +16333,12 @@ def _collection_table_rows_for_range(db: Session, table_name: str, d0: date, d1:
             or 0
         )
     except Exception:
+        if raise_errors:
+            raise
         return 0
 
 
-def _collection_table_missing_dates(db: Session, table_name: str, d0: date, d1: date, *, source: str | None = None, sources: tuple[str, ...] | None = None) -> list[date]:
+def _collection_table_missing_dates(db: Session, table_name: str, d0: date, d1: date, *, source: str | None = None, sources: tuple[str, ...] | None = None, raise_errors: bool = False) -> list[date]:
     safe_table = str(table_name or "").strip()
     safe_col = str(COLLECTION_TABLE_DATE_COLUMNS.get(safe_table) or "").strip()
     if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_table) or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_col):
@@ -16327,7 +16354,7 @@ def _collection_table_missing_dates(db: Session, table_name: str, d0: date, d1: 
         rows = db.execute(
             text(
                 f"""
-                select {date_expr} as d, count(*)::bigint as rows
+                select {date_expr} as d, count(*) as rows
                 from {safe_table}
                 where {date_expr} between :d0 and :d1{source_clause}
                 group by {date_expr}
@@ -16344,6 +16371,8 @@ def _collection_table_missing_dates(db: Session, table_name: str, d0: date, d1: 
             cur = cur + timedelta(days=1)
         return out
     except Exception:
+        if raise_errors:
+            raise
         return []
 
 

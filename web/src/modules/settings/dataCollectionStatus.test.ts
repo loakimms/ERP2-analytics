@@ -254,6 +254,10 @@ describe('deriveTaskState', () => {
 		expect(task({ hasPendingCollection: true }).state).toBe('attention');
 		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음' })).toEqual({ state: 'idle', reason: '오늘 실행 기록 없음' });
 	});
+
+	it('shows collection calculation errors separately from normal pending dates', () => {
+		expect(task({ hasCollectionError: true, hasPendingCollection: true })).toEqual({ state: 'attention', reason: '수집현황 계산 오류' });
+	});
 });
 
 describe('deriveVersionCheck', () => {
