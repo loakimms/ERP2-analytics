@@ -30,6 +30,58 @@ export type PurchaseKeywordsDashboard = {
 	}>;
 };
 
+export type PurchaseQueryRow = {
+	date: string;
+	row_type: 'QUERY_DETAIL' | 'DAILY_TOTAL';
+	path_level1: string;
+	search_keyword: string;
+	visit_count: number;
+	payment_count: number;
+	conversion_rate: number | null;
+	calculated_conversion_rate: number | null;
+	sales_amount_gross: number;
+	payment_unit_price: number | null;
+	calculated_payment_unit_price: number | null;
+	source_file?: string | null;
+	source_file_sha256?: string | null;
+	source_version?: string | null;
+};
+
+export type PurchaseQueryDailyResponse = {
+	ok: boolean;
+	from: string;
+	to: string;
+	store_id: string;
+	source_used: string;
+	row_type: 'QUERY_DETAIL' | 'DAILY_TOTAL';
+	total: number;
+	rows: PurchaseQueryRow[];
+};
+
+export type PurchaseQueryDashboard = {
+	ok: boolean;
+	from: string;
+	to: string;
+	store_id: string;
+	source_used: string;
+	data_contract: 'store_search_query_performance_without_product_id' | string;
+	totals: {
+		visit_count: number;
+		payment_count: number;
+		conversion_rate: number | null;
+		sales_amount_gross: number;
+		payment_unit_price: number | null;
+	};
+	keywords: Array<{
+		search_keyword: string;
+		visit_count: number;
+		payment_count: number;
+		conversion_rate: number | null;
+		sales_amount_gross: number;
+		payment_unit_price: number | null;
+	}>;
+};
+
 export async function uploadPurchaseKeywordsReport(params: {
 	apiBaseUrl: string;
 	file: File;
@@ -65,6 +117,76 @@ export async function uploadPurchaseKeywordsReport(params: {
 		params: params.targetDate ? { target_date: params.targetDate } : undefined,
 	});
 	return res.data as any;
+}
+
+export async function uploadPurchaseKeywordsQueryReport(params: {
+	apiBaseUrl: string;
+	file: File;
+	expectedDateFrom?: string | null;
+	expectedDateTo?: string | null;
+	source?: 'smartstore_query_upload' | 'smartstore_query_cdp';
+}): Promise<any> {
+	const fd = new FormData();
+	fd.append('file', params.file);
+	const res = await axios.post(`${params.apiBaseUrl}/purchase/keywords/query/upload`, fd, {
+		headers: { 'Content-Type': 'multipart/form-data' },
+		params: {
+			source: params.source ?? 'smartstore_query_upload',
+			...(params.expectedDateFrom ? { expected_date_from: params.expectedDateFrom } : {}),
+			...(params.expectedDateTo ? { expected_date_to: params.expectedDateTo } : {}),
+		},
+	});
+	return res.data as any;
+}
+
+export async function fetchPurchaseKeywordsQueryDaily(params: {
+	apiBaseUrl: string;
+	from: string;
+	to: string;
+	source?: 'auto' | 'smartstore_query_cdp' | 'smartstore_query_upload';
+	rowType?: 'QUERY_DETAIL' | 'DAILY_TOTAL';
+	filters?: Partial<{
+		path_level1: string;
+		keyword: string;
+	}>;
+	limit?: number;
+	offset?: number;
+}): Promise<PurchaseQueryDailyResponse> {
+	const res = await axios.get(`${params.apiBaseUrl}/purchase/keywords/query/daily`, {
+		params: {
+			date_from: params.from,
+			date_to: params.to,
+			source: params.source ?? 'auto',
+			row_type: params.rowType ?? 'QUERY_DETAIL',
+			limit: params.limit ?? 5000,
+			offset: params.offset ?? 0,
+			...(params.filters || {}),
+		},
+	});
+	return res.data as PurchaseQueryDailyResponse;
+}
+
+export async function fetchPurchaseKeywordsQueryDashboard(params: {
+	apiBaseUrl: string;
+	from: string;
+	to: string;
+	source?: 'auto' | 'smartstore_query_cdp' | 'smartstore_query_upload';
+	filters?: Partial<{
+		path_level1: string;
+		keyword: string;
+	}>;
+	limitKeywords?: number;
+}): Promise<PurchaseQueryDashboard> {
+	const res = await axios.get(`${params.apiBaseUrl}/purchase/keywords/query/dashboard`, {
+		params: {
+			date_from: params.from,
+			date_to: params.to,
+			source: params.source ?? 'auto',
+			limit_keywords: params.limitKeywords ?? 20,
+			...(params.filters || {}),
+		},
+	});
+	return res.data as PurchaseQueryDashboard;
 }
 
 export async function fetchPurchaseKeywordsDaily(params: {

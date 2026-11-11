@@ -8,11 +8,35 @@ describe('AppShell commerce routes', () => {
 	it('메뉴2(키워드 분석) - 구매 키워드 분석 경로에서는 구매 키워드 분석 화면을 렌더링한다', async () => {
 		const axiosAny = mockedAxios;
 		axiosAny.post.mockResolvedValue({ data: {} });
-		axiosAny.get.mockImplementation((url: string) => {
-			if (String(url).includes('/purchase/keywords/dashboard')) {
-				return Promise.resolve({ data: { ok: true, from: '2026-01-01', to: '2026-01-01', totals: { amount: 0, payments: 0 }, products: [] } });
+		axiosAny.get.mockImplementation((url: string, config?: any) => {
+			if (String(url).includes('/purchase/keywords/query/dashboard')) {
+				return Promise.resolve({
+					data: {
+						ok: true,
+						from: '2026-01-01',
+						to: '2026-01-01',
+						store_id: 'default',
+						source_used: 'smartstore_query_cdp',
+						data_contract: 'store_search_query_performance_without_product_id',
+						totals: { visit_count: 0, payment_count: 0, conversion_rate: null, sales_amount_gross: 0, payment_unit_price: null },
+						keywords: [],
+					},
+				});
 			}
-			if (String(url).includes('/purchase/keywords/daily')) return Promise.resolve({ data: [] });
+			if (String(url).includes('/purchase/keywords/query/daily')) {
+				return Promise.resolve({
+					data: {
+						ok: true,
+						from: '2026-01-01',
+						to: '2026-01-01',
+						store_id: 'default',
+						source_used: 'smartstore_query_cdp',
+						row_type: config?.params?.row_type ?? 'QUERY_DETAIL',
+						total: 0,
+						rows: [],
+					},
+				});
+			}
 			return Promise.resolve({ data: [] });
 		});
 

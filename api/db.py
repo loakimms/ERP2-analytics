@@ -2121,6 +2121,50 @@ class NaverSmartstoreVisitPathDaily(Base):
     )
 
 
+class NaverSmartstoreSearchQueryDaily(Base):
+    """
+    스마트스토어 `store-analytics/query` 검색어 성과 일별 팩트 테이블.
+
+    상품ID가 없는 검색어/경로 단위 데이터이므로 기존 상품별 구매 키워드 테이블과
+    섞지 않는다. 파일 해시는 증거 메타데이터일 뿐 중복 방지 키가 아니다.
+    """
+
+    __tablename__ = "naver_smartstore_search_query_daily"
+
+    store_id = Column(String, primary_key=True, default="default")
+    date = Column(Date, primary_key=True)
+    row_type = Column(String, primary_key=True, default="QUERY_DETAIL")
+    path_level1 = Column(String, primary_key=True, default="")
+    search_keyword = Column(String, primary_key=True, default="")
+    source = Column(String, primary_key=True, default="smartstore_query_upload")
+
+    visit_count = Column(Numeric(20, 6), nullable=False, default=0)
+    payment_count = Column(Numeric(20, 6), nullable=False, default=0)
+    conversion_rate = Column(Numeric(12, 4), nullable=True)
+    calculated_conversion_rate = Column(Numeric(12, 4), nullable=True)
+    sales_amount_gross = Column(Numeric(20, 6), nullable=False, default=0)
+    payment_unit_price = Column(Numeric(20, 6), nullable=True)
+    calculated_payment_unit_price = Column(Numeric(20, 6), nullable=True)
+
+    source_version = Column(String, nullable=False, default="smartstore_store_analytics_query_v1")
+    source_file = Column(String, nullable=True)
+    source_file_sha256 = Column(String, nullable=True)
+    collector_job_id = Column(String, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
+
+    __table_args__ = (
+        Index("ix_ss_search_query_date", "date"),
+        Index("ix_ss_search_query_date_type", "date", "row_type"),
+        Index("ix_ss_search_query_keyword", "search_keyword"),
+        Index("ix_ss_search_query_source", "source"),
+    )
+
+
+
 class TrackedProductKeyword(Base):
     """
     메뉴4 '내 상품 추적' 기능에서 사용하는 추적 키워드 정의 테이블.
@@ -5326,6 +5370,79 @@ def replace_store_visit_path_daily_rows(
             session.rollback()
             raise
     return detail_by_date
+
+
+def replace_smartstore_search_query_daily_rows(
+    rows: list[dict],
+    *,
+    store_id: str = "default",
+    source: str = "smartstore_query_upload",
+    source_version: str = "smartstore_store_analytics_query_v1",
+    source_file: str | None = None,
+    source_file_sha256: str | None = None,
+    collector_job_id: str | None = None,
+) -> dict[str, int]:
+    """
+    검증을 마친 검색어 성과 리포트 행을 날짜 단위로 원자적 교체 저장한다.
+
+    같은 날짜/스토어/source는 합산하지 않고 스냅샷으로 대체한다. 삽입 실패 시
+    rollback되어 기존 행이 보존된다.
+    """
+    stable_store_id = str(store_id or "default").strip() or "default"
+    stable_source = str(source or "smartstore_query_upload").strip() or "smartstore_query_upload"
+    grouped: dict[date, list[dict]] = {}
+    for row in rows or []:
+        d = row.get("date")
+        if not isinstance(d, date):
+            continue
+        grouped.setdefault(d, []).append(row)
+    if not grouped:
+        return {}
+
+    records: list[dict] = []
+    detail_by_date: dict[str, int] = {}
+    for d, items in grouped.items():
+        detail_by_date[d.isoformat()] = 0
+        for row in items:
+            row_type = str(row.get("row_type") or "QUERY_DETAIL")
+            if row_type == "QUERY_DETAIL":
+                detail_by_date[d.isoformat()] += 1
+            records.append(
+                {
+                    "store_id": stable_store_id,
+                    "date": d,
+                    "row_type": row_type,
+                    "path_level1": str(row.get("path_level1") or ""),
+                    "search_keyword": str(row.get("search_keyword") or ""),
+                    "source": stable_source,
+                    "visit_count": float(row.get("visit_count") or 0),
+                    "payment_count": float(row.get("payment_count") or 0),
+                    "conversion_rate": row.get("conversion_rate"),
+                    "calculated_conversion_rate": row.get("calculated_conversion_rate"),
+                    "sales_amount_gross": float(row.get("sales_amount_gross") or 0),
+                    "payment_unit_price": row.get("payment_unit_price"),
+                    "calculated_payment_unit_price": row.get("calculated_payment_unit_price"),
+                    "source_version": source_version,
+                    "source_file": source_file,
+                    "source_file_sha256": source_file_sha256,
+                    "collector_job_id": collector_job_id,
+                }
+            )
+
+    with SessionLocal() as session:
+        try:
+            session.query(NaverSmartstoreSearchQueryDaily).filter(
+                NaverSmartstoreSearchQueryDaily.store_id == stable_store_id,
+                NaverSmartstoreSearchQueryDaily.date.in_(list(grouped.keys())),
+                NaverSmartstoreSearchQueryDaily.source == stable_source,
+            ).delete(synchronize_session=False)
+            session.bulk_insert_mappings(NaverSmartstoreSearchQueryDaily, records)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+    return detail_by_date
+
 
 
 def upsert_keyword_daily_from_df(

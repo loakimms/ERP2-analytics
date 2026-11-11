@@ -1378,6 +1378,19 @@ function Get-PurchaseKeywordTargetDate([string]$Url) {
 	return (Get-Date).AddDays(-1).ToString("yyyy-MM-dd")
 }
 
+function Get-PurchaseSearchQueryRangeFromUrl([string]$Url) {
+	$out = @{ dateFrom = ""; dateTo = "" }
+	try {
+		if ($Url -match "analyticsQueryDateFrom=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateFrom = $Matches[1] }
+		if ($Url -match "analyticsQueryDateTo=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateTo = $Matches[1] }
+		if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom) -and $Url -match "analyticsCollectDate=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateFrom = $Matches[1] }
+		if ([string]::IsNullOrWhiteSpace([string]$out.dateTo) -and $Url -match "date=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateTo = $Matches[1] }
+	} catch {}
+	if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom)) { $out.dateFrom = (Get-Date).AddDays(-1).ToString("yyyy-MM-dd") }
+	if ([string]::IsNullOrWhiteSpace([string]$out.dateTo)) { $out.dateTo = [string]$out.dateFrom }
+	return $out
+}
+
 function Get-AdsSearchwordReportRange([string]$Url) {
 	$out = @{ dateFrom = ""; dateTo = "" }
 	try {
@@ -2289,6 +2302,198 @@ function Invoke-StoreVisitExcelDownload([int]$port, [string]$dateFrom, [string]$
 	Write-Output -NoEnumerate $evaluated
 }
 
+function Invoke-PurchaseSearchQueryExcelDownload([int]$port, [string]$dateFrom, [string]$dateTo) {
+	if ($dateFrom -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "purchase_search_query_date_from_invalid" }
+	if ($dateTo -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "purchase_search_query_date_to_invalid" }
+	$expression = @'
+(async () => {
+  const dateFrom = "__DATE_FROM__";
+  const dateTo = "__DATE_TO__";
+  const runId = "__RUN_ID__";
+  window.__purchaseSearchQueryRunId = runId;
+  const sleep = (ms) => new Promise((resolve, reject) => setTimeout(() => (window.__purchaseSearchQueryRunId === runId ? resolve() : reject(new Error("purchase_search_query_run_cancelled"))), ms));
+  const compact = (v) => String(v || "").replace(/\s+/g, "");
+  const textOf = (el) => String((el && (el.innerText || el.textContent || el.value)) || "");
+  const stageLog = [];
+  const note = (msg) => { stageLog.push(msg); };
+  const via = "smartstore_purchase_search_query_excel_cdp";
+  const getDoc = () => {
+    const frame = document.querySelector("iframe#mg-iframe") || document.querySelector("iframe#__delegate") || document.querySelector("iframe[src*='store-analytics/query']");
+    try {
+      if (frame && frame.contentDocument && frame.contentDocument.body) return frame.contentDocument;
+    } catch (e) {}
+    return document;
+  };
+  const isShown = (el) => {
+    if (!el || el.disabled) return false;
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const s = win.getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return s && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || 1) > 0.05 && r.width > 1 && r.height > 1;
+  };
+  const controls = (root) => Array.from((root || getDoc()).querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter((el) => isShown(el));
+  const ancestorText = (el) => {
+    let p = el;
+    let out = "";
+    for (let i = 0; i < 6 && p; i += 1) {
+      out += " " + compact(textOf(p));
+      p = p.parentElement;
+    }
+    return out;
+  };
+  const clickElement = async (el) => {
+    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    el.click();
+    await sleep(700);
+    return true;
+  };
+  const clickExact = async (labels, scoreFn, timeoutMs, root) => {
+    const wanted = Array.isArray(labels) ? labels : [labels];
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const hits = controls(root).filter((el) => wanted.includes(compact(textOf(el))));
+      if (hits.length) {
+        hits.sort((a, b) => (scoreFn ? scoreFn(b) - scoreFn(a) : 0));
+        note("click:" + compact(textOf(hits[0])));
+        return await clickElement(hits[0]);
+      }
+      if (Date.now() >= deadline) return false;
+      await sleep(500);
+    }
+  };
+  const buttonSample = () => controls()
+    .map((el) => compact(textOf(el)))
+    .filter((t) => t && t.length <= 24)
+    .slice(0, 40);
+  const fail = (extra) => Object.assign({ ok: false, clicked: false, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", button_sample: buttonSample(), stage_log: stageLog, via }, extra);
+  const title = document.title || "";
+  const topText = document.body?.innerText || "";
+  if (/accounts\.commerce|nid\.naver|\/login/i.test(location.href) || /로그인\s*하기|아이디.*비밀번호/i.test(topText.slice(0, 800))) {
+    return fail({ human_action_required: true, human_action_reason: "login_required", error: "login_required" });
+  }
+  let doc = getDoc();
+  for (let i = 0; i < 30; i += 1) {
+    doc = getDoc();
+    const body = doc.body?.innerText || "";
+    if (doc.querySelectorAll("input.date-picker-input").length >= 2 && (/검색어|검색\s*리포트|쿼리|방문수/.test(body))) break;
+    await sleep(1000);
+  }
+  if (doc.querySelectorAll("input.date-picker-input").length < 2) {
+    return fail({ human_action_required: true, human_action_reason: "query_page_not_ready", error: "query_page_not_ready", body_sample: (doc.body?.innerText || "").slice(0, 700) });
+  }
+  note("query_frame_ready");
+  const dot = (ymd) => String(ymd || "").replace(/-/g, ".");
+  const periodValues = () => Array.from(doc.querySelectorAll("input.date-picker-input")).slice(0, 2).map((el) => String(el.value || "").replace(/\(.*?\)/g, "").trim());
+  await clickExact("직접선택", (el) => ancestorText(el).includes("조회기간") ? 10 : 0, 4000, doc);
+  const pickDay = async (idx, ymd) => {
+    const [y, m, d] = ymd.split("-").map((v) => Number(v));
+    const label = y + "년 " + m + "월 " + d + "일";
+    const target = y * 12 + (m - 1);
+    const input = doc.querySelectorAll("input.date-picker-input")[idx];
+    if (!input) return "date_input_missing";
+    input.click();
+    await sleep(600);
+    for (let i = 0; i < 40; i += 1) {
+      const pop = doc.querySelector(".react-datepicker");
+      if (!pop) { input.click(); await sleep(600); continue; }
+      const cell = Array.from(pop.querySelectorAll(".react-datepicker__day")).find((el) => (el.getAttribute("aria-label") || "").includes(label) && !String(el.className).includes("outside-month"));
+      if (cell) {
+        if (cell.getAttribute("aria-disabled") === "true" || String(cell.className).includes("--disabled")) return "date_disabled";
+        cell.click();
+        await sleep(600);
+        return "ok";
+      }
+      const sample = Array.from(pop.querySelectorAll(".react-datepicker__day")).filter((el) => !String(el.className).includes("outside-month")).map((el) => el.getAttribute("aria-label") || "").find(Boolean) || "";
+      const mm = sample.match(/(\d{4})년\s*(\d{1,2})월/);
+      if (!mm) return "calendar_month_unknown";
+      const cur = Number(mm[1]) * 12 + (Number(mm[2]) - 1);
+      const nav = Array.from(pop.querySelectorAll("button")).find((b) => (b.getAttribute("aria-label") || "") === (cur > target ? "이전 달로 이동" : "다음 달로 이동"));
+      if (!nav || nav.disabled) return "calendar_nav_unavailable";
+      nav.click();
+      await sleep(350);
+    }
+    return "calendar_nav_exhausted";
+  };
+  const fromPick = await pickDay(0, dateFrom);
+  note("pick_from:" + fromPick);
+  const toPick = await pickDay(1, dateTo);
+  note("pick_to:" + toPick);
+  let values = periodValues();
+  if (fromPick !== "ok" || toPick !== "ok" || values[0] !== dot(dateFrom) || values[1] !== dot(dateTo)) {
+    return fail({ human_action_required: true, human_action_reason: "date_filter_required", error: "date_pick_failed", pick_from: fromPick, pick_to: toPick, period_values: values });
+  }
+  await clickExact("건수로보기", (el) => ancestorText(el).includes("조회기준") ? 10 : 0, 2500, doc);
+  const searched = await clickExact("조회", (el) => ancestorText(el).includes("초기화") ? 10 : 1, 8000, doc);
+  if (!searched) return fail({ error: "search_button_not_found" });
+  await sleep(3500);
+  values = periodValues();
+  if (values[0] !== dot(dateFrom) || values[1] !== dot(dateTo)) {
+    return fail({ human_action_required: true, human_action_reason: "date_filter_required", error: "date_not_applied", period_values: values });
+  }
+  note("period_applied:" + values.join("~"));
+  const fileLabels = ["파일다운로드", "엑셀다운로드"];
+  let existing = [];
+  let makeButtons = [];
+  for (let i = 0; i < 40; i += 1) {
+    existing = controls(doc).filter((el) => fileLabels.includes(compact(textOf(el))));
+    makeButtons = controls(doc).filter((el) => compact(textOf(el)) === "엑셀만들기");
+    if (existing.length || makeButtons.length) break;
+    await sleep(500);
+  }
+  if (existing.length) {
+    await clickElement(existing[0]);
+    note("file_download_existing:" + compact(textOf(existing[0])));
+    return { ok: true, clicked: true, searched, reused_existing_file: true, date_from: dateFrom, date_to: dateTo, period_values: values, human_action_required: false, page_url: location.href, title, stage_log: stageLog, error: null, via };
+  }
+  if (!makeButtons.length) return fail({ searched, error: "excel_make_button_not_found" });
+  await clickElement(makeButtons[0]);
+  note("click:엑셀만들기");
+  let modal = null;
+  for (let i = 0; i < 20; i += 1) {
+    modal = Array.from(doc.querySelectorAll(".mst-modal-content,[role='dialog'],[aria-modal='true']")).find((el) => isShown(el) && /엑셀다운로드설정|다운로드조건선택/.test(compact(textOf(el)))) || null;
+    if (modal) break;
+    await sleep(500);
+  }
+  if (!modal) return fail({ searched, error: "excel_download_dialog_not_found" });
+  const radios = Array.from(modal.querySelectorAll("input[type='radio']"));
+  const periodRadio = radios.find((r) => compact(textOf(r.closest("label") || r.parentElement)) === "조회기간");
+  if (periodRadio && !periodRadio.checked) {
+    (periodRadio.closest("label") || periodRadio).click();
+    await sleep(300);
+  }
+  if (periodRadio && !periodRadio.checked) return fail({ error: "excel_period_option_not_selected" });
+  note("period_option_ok");
+  const downloadInModal = controls(modal).filter((el) => compact(textOf(el)) === "다운로드");
+  if (!downloadInModal.length) return fail({ error: "excel_dialog_download_button_not_found" });
+  await clickElement(downloadInModal[0]);
+  note("dialog_download");
+  for (let i = 0; i < 20; i += 1) {
+    const ready = controls(doc).filter((el) => fileLabels.includes(compact(textOf(el))));
+    if (ready.length) {
+      await clickElement(ready[0]);
+      note("file_download:" + compact(textOf(ready[0])));
+      return { ok: true, clicked: true, searched, date_from: dateFrom, date_to: dateTo, period_values: values, human_action_required: false, page_url: location.href, title, stage_log: stageLog, error: null, via };
+    }
+    await sleep(1000);
+  }
+  note("excel_generating");
+  return { ok: true, clicked: false, generating: true, searched, date_from: dateFrom, date_to: dateTo, period_values: values, human_action_required: false, page_url: location.href, title, stage_log: stageLog, error: null, via };
+})()
+'@
+	$runId = [guid]::NewGuid().ToString("N")
+	$expression = $expression.Replace("__DATE_FROM__", $dateFrom).Replace("__DATE_TO__", $dateTo).Replace("__RUN_ID__", $runId)
+	$keepAwake = Start-StoreVisitTabKeepAwake -port $port
+	try {
+		$evaluated = @(Invoke-CdpEvaluate -port $port -expression $expression -timeoutMs 180000) | Select-Object -Last 1
+	} catch {
+		try { Invoke-CdpEvaluate -port $port -expression ("(() => {{ if (window.__purchaseSearchQueryRunId === '{0}') window.__purchaseSearchQueryRunId = null; return true; }})()" -f $runId) -timeoutMs 5000 | Out-Null } catch {}
+		throw
+	} finally {
+		Stop-StoreVisitTabKeepAwake $keepAwake
+	}
+	Write-Output -NoEnumerate $evaluated
+}
+
 # Background tabs throttle page timers (both our in-page waits and the site's own status polling).
 function Invoke-StoreVisitTabActivate([int]$port) {
 	try {
@@ -2588,6 +2793,21 @@ function Submit-PurchaseKeywordUpload([string]$ApiBaseUrl, [string]$BearerToken,
 		try { $detail = [string]$_.ErrorDetails.Message } catch {}
 		if ([string]::IsNullOrWhiteSpace($detail)) { try { $detail = [string]$_.Exception.Message } catch {} }
 		throw ("purchase_keyword_upload_failed: " + $detail)
+	}
+}
+
+function Submit-PurchaseSearchQueryUpload([string]$ApiBaseUrl, [string]$BearerToken, [string]$FilePath, [string]$DateFrom, [string]$DateTo, [string]$JobId = "") {
+	if ([string]::IsNullOrWhiteSpace($ApiBaseUrl) -or [string]::IsNullOrWhiteSpace($FilePath)) { throw "upload_required_args_missing" }
+	$headers = New-CollectorApiHeaders -BearerToken $BearerToken
+	$uri = $ApiBaseUrl.TrimEnd("/") + "/purchase/keywords/query/upload?source=smartstore_query_cdp&expected_date_from=" + [Uri]::EscapeDataString($DateFrom) + "&expected_date_to=" + [Uri]::EscapeDataString($DateTo)
+	if (-not [string]::IsNullOrWhiteSpace($JobId)) { $uri += "&collector_job_id=" + [Uri]::EscapeDataString($JobId) }
+	try {
+		return Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -Form @{ file = Get-Item -LiteralPath $FilePath } -TimeoutSec 180
+	} catch {
+		$detail = ""
+		try { $detail = [string]$_.ErrorDetails.Message } catch {}
+		if ([string]::IsNullOrWhiteSpace($detail)) { try { $detail = [string]$_.Exception.Message } catch {} }
+		throw ("purchase_search_query_upload_failed: " + $detail)
 	}
 }
 
@@ -9816,6 +10036,116 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null
 		return
 	}
+	if ($mode -eq "purchase_search_query_cdp") {
+		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
+		$pageUrl = "https://sell.smartstore.naver.com/#/insight/store-analytics/query"
+		foreach ($rawUrl in $urls) {
+			$url = [string]($rawUrl ?? "")
+			if ([string]::IsNullOrWhiteSpace($url)) { continue }
+			$range = Get-PurchaseSearchQueryRangeFromUrl $url
+			$dateFrom = [string]$range.dateFrom
+			$dateTo = [string]$range.dateTo
+			$expectedFileRange = ($dateFrom -replace '-', '') + "-" + ($dateTo -replace '-', '')
+			$staleFileSkips = 0
+			$attempt = 0
+			$done = $false
+			while ($attempt -lt 20 -and -not $done) {
+				$attempt += 1
+				try {
+					Write-BackgroundStatus @{ running = $true; state = "SCRAPING_PURCHASE_SEARCH_QUERY"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
+					$smartstoreWarmupUrl = "https://accounts.commerce.naver.com/login?url=https%3A%2F%2Fsell.smartstore.naver.com%2F%23%2Flogin-callback"
+					$startUrl = if ($attempt -eq 1) { $smartstoreWarmupUrl } else { $pageUrl }
+					$chromeAction = Start-HostChrome -port $CdpPort -startUrl $startUrl -profileDir "Default"
+					$ready = Wait-CdpReady -port $CdpPort -timeoutMs 7000
+					if (-not $ready) { throw "cdp_port_not_open" }
+					if ($attempt -eq 1) {
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $smartstoreWarmupUrl -Status "RETRYING" -Note "smartstore_login_warmup_start" -BearerToken $BearerToken | Out-Null
+						try {
+							Invoke-CdpNavigate -port $CdpPort -url $smartstoreWarmupUrl
+							Start-Sleep -Seconds 5
+						} catch {}
+						Show-HostChrome -port $CdpPort | Out-Null
+						if (-not (Wait-HostChromeLoginOrCancel -port $CdpPort -targetUrl $pageUrl -TimeoutSec 3600 -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -DeviceId $DeviceId -JobId $jobId -Url $smartstoreWarmupUrl)) { return }
+						Hide-HostChrome -port $CdpPort | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $pageUrl -Status "RETRYING" -Note "smartstore_login_warmup_done" -BearerToken $BearerToken | Out-Null
+					}
+					Invoke-CdpNavigate -port $CdpPort -url $pageUrl
+					Start-Sleep -Seconds 7
+					Invoke-CdpSetDownloadBehavior -port $CdpPort -downloadPath (Get-DownloadsDirectory)
+					$downloadStartedAt = Get-Date
+					$metricsItems = @(Invoke-PurchaseSearchQueryExcelDownload -port $CdpPort -dateFrom $dateFrom -dateTo $dateTo)
+					$metrics = if ($metricsItems.Count -gt 0) { $metricsItems[$metricsItems.Count - 1] } else { @{} }
+					if ($metrics -is [array] -and $metrics.Count -gt 0) { $metrics = $metrics[$metrics.Count - 1] }
+					if ($null -eq $metrics) { throw "purchase_search_query_cdp_empty_result" }
+					if (Test-CollectorHumanActionRequired $metrics) {
+						$reason = [string](Get-MetricValue $metrics "human_action_reason")
+						if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "human_action_required" }
+						Write-BackgroundStatus @{ running = $true; state = "WAITING_USER"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; reason = $reason; attempt = $attempt }
+						$statusForReason = if ($reason -eq "login_required") { "LOGIN_REQUIRED" } else { "HUMAN_ACTION_REQUIRED" }
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status $statusForReason -Note $reason -BearerToken $BearerToken | Out-Null
+						if ($reason -ne "login_required") {
+							$collectedResults.Add(@{ url = $url; ok = $false; error = $reason; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $reason; detail_error = [string](Get-MetricValue $metrics "error"); period_values = (Get-MetricValue $metrics "period_values"); stage_log = (Get-MetricValue $metrics "stage_log"); via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
+							$done = $true
+							break
+						}
+						Show-HostChrome -port $CdpPort | Out-Null
+						if (-not (Wait-HostChromeLoginOrCancel -port $CdpPort -targetUrl $pageUrl -TimeoutSec 3600 -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -DeviceId $DeviceId -JobId $jobId -Url $url)) { return }
+						Hide-HostChrome -port $CdpPort | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note "login_completed_resume" -BearerToken $BearerToken | Out-Null
+						continue
+					}
+					$queryStageLog = @(Get-MetricValue $metrics "stage_log")
+					$queryClicked = (Get-MetricValue $metrics "clicked") -eq $true
+					if (-not $queryClicked -and (Get-MetricValue $metrics "generating") -eq $true) {
+						Write-BackgroundStatus @{ running = $true; state = "WAITING_PURCHASE_SEARCH_QUERY_EXCEL"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RUNNING" -Note "purchase_search_query_excel_generating" -BearerToken $BearerToken | Out-Null
+						$fileButton = Wait-StoreVisitFileButton -port $CdpPort -TimeoutSec 600
+						$queryStageLog += ("file_download:" + [string](Get-MetricValue $fileButton "label"))
+						$queryClicked = $true
+					}
+					if (-not $queryClicked) {
+						$downloadError = [string](Get-MetricValue $metrics "error")
+						if ([string]::IsNullOrWhiteSpace($downloadError)) { $downloadError = "excel_download_not_started" }
+						throw $downloadError
+					}
+					$filePath = Wait-StoreVisitDownload -After $downloadStartedAt -TimeoutSec 90
+					$fileRangeMatch = [regex]::Match((Split-Path -Leaf $filePath), '^query_(\d{8})-(\d{8})_')
+					if ($fileRangeMatch.Success -and ($fileRangeMatch.Groups[1].Value + "-" + $fileRangeMatch.Groups[2].Value) -ne $expectedFileRange) {
+						$staleFileSkips += 1
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("purchase_search_query_stale_file_skipped: " + (Split-Path -Leaf $filePath)) -BearerToken $BearerToken | Out-Null
+						if ($staleFileSkips -ge 3) { throw ("purchase_search_query_stale_file_repeated: " + (Split-Path -Leaf $filePath)) }
+						continue
+					}
+					$uploadResponse = Submit-PurchaseSearchQueryUpload -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -FilePath $filePath -DateFrom $dateFrom -DateTo $dateTo -JobId $jobId
+					$metricsOut = @{
+						date_from = $dateFrom
+						date_to = $dateTo
+						download_file = (Split-Path -Leaf $filePath)
+						reused_existing_file = [bool](Get-MetricValue $metrics "reused_existing_file")
+						stage_log = $queryStageLog
+						upload_response = $uploadResponse
+						via = "smartstore_purchase_search_query_excel_cdp"
+					}
+					$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("purchase_search_query_cdp_uploaded: {0}~{1}" -f $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+					$done = $true
+				} catch {
+					$msg = $_.Exception.Message
+					Write-BackgroundStatus @{ running = $true; state = "ERROR_PURCHASE_SEARCH_QUERY"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
+					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $msg -BearerToken $BearerToken | Out-Null
+					$done = $true
+					break
+				}
+			}
+			if (-not $done) {
+				$collectedResults.Add(@{ url = $url; ok = $false; error = "login_wait_timeout"; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = "login_wait_timeout" } }) | Out-Null
+				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note "login_wait_timeout" -BearerToken $BearerToken | Out-Null
+			}
+		}
+		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null
+		return
+	}
 	if ($mode -eq "purchase_keywords_cdp") {
 		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
 		foreach ($rawUrl in $urls) {
@@ -10256,6 +10586,8 @@ function Get-CollectorBackgroundBridgeHtml {
         const body = {
           apiBaseUrl: String(command.apiBaseUrl || ''),
           bearerToken: String(command.bearerToken || ''),
+
+          collectorToken: String(command.collectorToken || ''),
           collectorToken: String(command.collectorToken || ''),
           deviceId: String(command.deviceId || 'settings-data-collection'),
           chromeUserDataDir: String(command.chromeUserDataDir || ''),
