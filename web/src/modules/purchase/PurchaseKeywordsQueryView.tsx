@@ -3,7 +3,7 @@ import axios from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { AdsDateControls, loadAdsDateState, saveAdsDateState, type AdsDateState } from '../ads/AdsDateControls';
-import { normalizeRange, shiftRange, toYmd } from '../ads/dateRangeUtils';
+import { normalizeRange, resolveCompareRange, toYmd } from '../ads/dateRangeUtils';
 import { readInitialPurchaseKeywordsNavigationQuery } from '../../shared/navigation/analyticsNavigation';
 import {
 	fetchPurchaseKeywordsQueryDaily,
@@ -209,7 +209,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const range = useMemo(() => normalizeRange(dateState.range), [dateState.range]);
 	const fromYmd = useMemo(() => toYmd(range.from), [range.from]);
 	const toYmdValue = useMemo(() => toYmd(range.to), [range.to]);
-	const prevRange = useMemo(() => shiftRange(range, 'prev_day'), [range]);
+	const prevRange = useMemo(() => resolveCompareRange(range, dateState.compareMode, dateState.compareRange), [range, dateState.compareMode, dateState.compareRange]);
 	const prevFromYmd = useMemo(() => toYmd(prevRange.from), [prevRange.from]);
 	const prevToYmd = useMemo(() => toYmd(prevRange.to), [prevRange.to]);
 
@@ -433,7 +433,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 				<div className="pk-status">
 					<div className="pk-status-left">{uploadState.message || '수집 실행은 설정 > 수집 메뉴의 구매 키워드 카드에서 관리합니다.'}</div>
 					<div className="pk-status-right">
-						{fromYmd} ~ {toYmdValue} · 출처 {dashboard?.source_used || '-'}
+						기준 {fromYmd} ~ {toYmdValue} · 비교 {prevFromYmd} ~ {prevToYmd} · 출처 {dashboard?.source_used || '-'}
 					</div>
 				</div>
 				{latestSourceFile ? <div style={{ marginTop: 6, fontSize: 11, color: '#94a3b8' }}>마지막 수집 파일: {latestSourceFile}</div> : null}
