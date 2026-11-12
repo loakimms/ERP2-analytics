@@ -125,7 +125,9 @@ describe('AdsDateControls', () => {
 		expect(screen.getByText('최근 1년')).toBeTruthy();
 	});
 
-	it('직접 비교 기간은 분석 기간 모달이 아니라 별도 비교 기간 모달에서 수정한다', () => {
+	it('직접 비교 기간은 분석 기간 모달이 아니라 별도 비교 기간 달력 모달에서 수정한다', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-12T12:00:00'));
 		const onChange = vi.fn();
 		const base: AdsDateState = {
 			range: { from: new Date('2026-01-10T00:00:00'), to: new Date('2026-01-11T00:00:00') },
@@ -138,15 +140,16 @@ describe('AdsDateControls', () => {
 
 		fireEvent.change(screen.getByTitle('비교 기준'), { target: { value: 'custom' } });
 		expect(screen.getByRole('dialog', { name: '비교 기간 선택' })).toBeTruthy();
+		expect(document.querySelector('[data-testid="compare-calendar-start"]')).toBeTruthy();
+		expect(document.querySelector('[data-testid="compare-calendar-end"]')).toBeTruthy();
 
-		fireEvent.change(screen.getByLabelText('비교 시작일'), { target: { value: '2026-01-01' } });
-		fireEvent.change(screen.getByLabelText('비교 종료일'), { target: { value: '2026-01-02' } });
 		fireEvent.click(screen.getByRole('button', { name: '비교기간 적용' }));
 
 		const lastCall = onChange.mock.calls.at(-1)?.[0] as AdsDateState;
 		expect(lastCall.compareMode).toBe('custom');
-		expect(toYmd(lastCall.compareRange!.from)).toBe('2026-01-01');
-		expect(toYmd(lastCall.compareRange!.to)).toBe('2026-01-02');
+		expect(toYmd(lastCall.compareRange!.from)).toBe('2026-01-08');
+		expect(toYmd(lastCall.compareRange!.to)).toBe('2026-01-09');
+		vi.useRealTimers();
 	});
 });
 

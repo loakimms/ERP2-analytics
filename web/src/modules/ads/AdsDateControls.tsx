@@ -18,7 +18,6 @@ import { ko } from 'date-fns/locale/ko';
 import {
 	addRangeDays,
 	defaultYesterdayRange,
-	fromYmd,
 	normalizeRange,
 	rangeLengthDays,
 	resolveCompareRange,
@@ -118,6 +117,14 @@ export function AdsDateControls(props: Props): JSX.Element {
 	const [compareDraftEnd, setCompareDraftEnd] = useState<Date>(() => {
 		return resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange).to;
 	});
+	const [compareStartViewMonth, setCompareStartViewMonth] = useState<Date>(() => {
+		const cr = resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange);
+		return startOfMonth(cr.from);
+	});
+	const [compareEndViewMonth, setCompareEndViewMonth] = useState<Date>(() => {
+		const cr = resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange);
+		return startOfMonth(cr.to);
+	});
 
 	const now = useMemo(() => new Date(), []);
 	const today = useMemo(() => toLocalStartOfDay(now), [now]);
@@ -184,6 +191,10 @@ export function AdsDateControls(props: Props): JSX.Element {
 		const cr = resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange);
 		setCompareDraftStart(cr.from);
 		setCompareDraftEnd(cr.to);
+		const endM = startOfMonth(cr.to);
+		const startM = startOfMonth(cr.from);
+		setCompareEndViewMonth(endM);
+		setCompareStartViewMonth(startM.getTime() === endM.getTime() ? startOfMonth(subMonths(endM, 1)) : startM);
 		setCompareOpen(true);
 	};
 
@@ -476,37 +487,82 @@ export function AdsDateControls(props: Props): JSX.Element {
 								<div style={{ fontSize: 11, color: '#9ca3af' }}>{compareDraftLabel}</div>
 							</div>
 
-							<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
-								<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
-									비교 시작일
-									<input
-										className="input"
-										type="date"
-										value={toYmd(compareDraftStart)}
-										onChange={(e) => {
-											const d = fromYmd(e.target.value);
+							<div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+								<div data-testid="compare-calendar-start">
+									<DatePicker
+										inline
+										locale="ko"
+										selected={compareDraftStart}
+										selectsStart
+										startDate={compareDraftStart}
+										endDate={compareDraftEnd}
+										openToDate={compareStartViewMonth}
+										renderCustomHeader={() => (
+											<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 10px' }}>
+												<button type="button" className="btn-ghost" onClick={() => setCompareStartViewMonth((m) => startOfMonth(subMonths(m, 1)))}>
+													‹
+												</button>
+												<div style={{ fontSize: 13, fontWeight: 900 }}>
+													{format(compareStartViewMonth, 'yyyy년 M월', { locale: ko })}
+												</div>
+												<button type="button" className="btn-ghost" onClick={() => setCompareStartViewMonth((m) => startOfMonth(addMonths(m, 1)))}>
+													›
+												</button>
+											</div>
+										)}
+										onChange={(d) => {
 											if (!d) return;
-											const next = normalizeRange({ from: d, to: compareDraftEnd });
-											setCompareDraftStart(next.from);
-											setCompareDraftEnd(next.to);
+											const s = toLocalStartOfDay(d);
+											setCompareStartViewMonth(startOfMonth(s));
+											if (s.getTime() <= compareDraftEnd.getTime()) {
+												setCompareDraftStart(s);
+												return;
+											}
+											setCompareDraftStart(s);
+											setCompareDraftEnd(s);
+											setCompareEndViewMonth(startOfMonth(s));
 										}}
+										maxDate={addDays(today, 1)}
 									/>
-								</label>
-								<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
-									비교 종료일
-									<input
-										className="input"
-										type="date"
-										value={toYmd(compareDraftEnd)}
-										onChange={(e) => {
-											const d = fromYmd(e.target.value);
+								</div>
+
+								<div data-testid="compare-calendar-end">
+									<DatePicker
+										inline
+										locale="ko"
+										selected={compareDraftEnd}
+										selectsEnd
+										startDate={compareDraftStart}
+										endDate={compareDraftEnd}
+										openToDate={compareEndViewMonth}
+										renderCustomHeader={() => (
+											<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 10px' }}>
+												<button type="button" className="btn-ghost" onClick={() => setCompareEndViewMonth((m) => startOfMonth(subMonths(m, 1)))}>
+													‹
+												</button>
+												<div style={{ fontSize: 13, fontWeight: 900 }}>
+													{format(compareEndViewMonth, 'yyyy년 M월', { locale: ko })}
+												</div>
+												<button type="button" className="btn-ghost" onClick={() => setCompareEndViewMonth((m) => startOfMonth(addMonths(m, 1)))}>
+													›
+												</button>
+											</div>
+										)}
+										onChange={(d) => {
 											if (!d) return;
-											const next = normalizeRange({ from: compareDraftStart, to: d });
-											setCompareDraftStart(next.from);
-											setCompareDraftEnd(next.to);
+											const e = toLocalStartOfDay(d);
+											setCompareEndViewMonth(startOfMonth(e));
+											if (e.getTime() < compareDraftStart.getTime()) {
+												setCompareDraftStart(e);
+												setCompareDraftEnd(compareDraftStart);
+												setCompareStartViewMonth(startOfMonth(e));
+												return;
+											}
+											setCompareDraftEnd(e);
 										}}
+										maxDate={addDays(today, 1)}
 									/>
-								</label>
+								</div>
 							</div>
 
 							<div className="ads-range-actions">
