@@ -9,6 +9,7 @@ import {
 describe('isVisitPathCapableRelease', () => {
 	it('allows only the exact approved release', () => {
 		expect(isVisitPathCapableRelease('2026.11.12-purchase-query-path-basis', '20261112-1810')).toBe(true);
+		expect(isVisitPathCapableRelease('2026.11.12-review-excel-download-selector', '20261112-2352')).toBe(true);
 	});
 
 	it('requires the required Host Agent release to be visit-path capable', () => {
@@ -25,13 +26,17 @@ describe('isVisitPathCapableRelease', () => {
 	it('blocks mismatched pairs and unknown values', () => {
 		expect(isVisitPathCapableRelease('2026.11.12-purchase-query-path-basis', '20261024-1931')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.10.24-local-admin-update-only', '20261112-1810')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.11.12-review-excel-download-selector', '20261112-1810')).toBe(false);
 		expect(isVisitPathCapableRelease('', '20261112-1810')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.12-purchase-query-path-basis', null)).toBe(false);
 		expect(isVisitPathCapableRelease(undefined, undefined)).toBe(false);
 	});
 
 	it('keeps the approved list explicit', () => {
-		expect(VISIT_PATH_CAPABLE_AGENT_RELEASES).toEqual([{ version: '2026.11.12-purchase-query-path-basis', manageNo: '20261112-1810' }]);
+		expect(VISIT_PATH_CAPABLE_AGENT_RELEASES).toEqual([
+			{ version: '2026.11.12-purchase-query-path-basis', manageNo: '20261112-1810' },
+			{ version: '2026.11.12-review-excel-download-selector', manageNo: '20261112-2352' },
+		]);
 	});
 });
 

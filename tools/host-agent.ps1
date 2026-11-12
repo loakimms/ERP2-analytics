@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.12-purchase-query-path-basis"
-$AgentManageNo = "20261112-1810"
+$AgentVersion = "2026.11.12-review-excel-download-selector"
+$AgentManageNo = "20261112-2352"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -5918,9 +5918,20 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
       await sleep(1000);
     }
   };
-  const searched = await clickExactButton((x) => x.text === '검색' && /submit|button/i.test(x.type || 'button'), 5000);
+  const looksLikeSearchButton = (x) => {
+    const hay = norm([x.text, x.cls, String(x.el?.getAttribute?.('aria-label') || ''), String(x.el?.getAttribute?.('title') || '')].join(' '));
+    return (x.text === '검색' || /검색|조회|search/i.test(hay)) && !/상세|초기화|reset|취소/i.test(hay);
+  };
+  const looksLikeReviewExcelDownload = (x) => {
+    const raw = textOf(x.el);
+    const hay = norm([raw, x.text, x.cls, String(x.el?.getAttribute?.('aria-label') || ''), String(x.el?.getAttribute?.('title') || ''), String(x.el?.getAttribute?.('data-testid') || '')].join(' '));
+    if (/다운로드\s*요청\s*목록|요청\s*목록|download\s*list/i.test(hay)) return false;
+    if (/엑셀\s*다운|엑셀\s*다운로드|Excel\s*Download|xlsx|파일\s*다운로드|파일다운로드/i.test(hay)) return true;
+    return /download/i.test(hay) && /excel|xlsx|review|리뷰/i.test(hay);
+  };
+  const searched = await clickExactButton((x) => looksLikeSearchButton(x) && /submit|button/i.test(x.type || 'button'), 5000);
   await sleep(2500);
-  const clicked = await clickExactButton((x) => x.text === '엑셀다운' || (/progress-button/.test(x.cls) && /엑셀다운/.test(x.text)), 8000);
+  const clicked = await clickExactButton(looksLikeReviewExcelDownload, 10000);
   await sleep(800);
   const afterDownloadClickText = document.body?.innerText || '';
   const noReviews = /해당\s*(날짜|기간).*리뷰가\s*없|리뷰가\s*없습니다|조회된\s*리뷰가\s*없|검색\s*결과가\s*없/i.test(afterDownloadClickText);

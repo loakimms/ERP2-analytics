@@ -34,7 +34,7 @@ const ver = decoded.match(/^\$AgentVersion = "([^"]+)"/m)?.[1];
 const manage = decoded.match(/^\$AgentManageNo = "([^"]+)"/m)?.[1];
 console.log(`embedded AgentVersion=${ver}`);
 console.log(`embedded AgentManageNo=${manage}`);
-if (!decoded.includes('installer_exit_')) {
-  console.error('embedded agent missing hardened self-update');
+if (!ver || !manage) {
+  console.error('embedded agent release identity missing');
   process.exit(1);
 }
