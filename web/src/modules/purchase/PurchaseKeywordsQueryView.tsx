@@ -182,6 +182,38 @@ function deltaText(curr: number | null | undefined, prev: number | null | undefi
 	return `이전기간 대비 ${sign}${formatter(Math.abs(diff))}${pct}`;
 }
 
+function deltaBadge(curr: number | null | undefined, prev: number | null | undefined, formatter: (n: number) => string): JSX.Element {
+	const c = Number(curr) || 0;
+	const p = Number(prev) || 0;
+	const diff = c - p;
+	const tone = diff > 0 ? 'rgba(37,99,235,0.32)' : diff < 0 ? 'rgba(185,28,28,0.32)' : 'rgba(75,85,99,0.35)';
+	const color = diff > 0 ? '#93c5fd' : diff < 0 ? '#fca5a5' : '#cbd5e1';
+	const sign = diff > 0 ? '▲' : diff < 0 ? '▼' : '±';
+	const pct = p > 0 && diff !== 0 ? ` (${diff > 0 ? '+' : '-'}${Math.abs((diff / p) * 100).toFixed(1)}%)` : '';
+	return (
+		<span style={{ display: 'inline-flex', marginTop: 3, padding: '1px 6px', borderRadius: 999, background: tone, color, fontSize: 10, fontWeight: 900, whiteSpace: 'nowrap' }}>
+			{sign} {formatter(Math.abs(diff))}{pct}
+		</span>
+	);
+}
+
+function metricCell(value: number | null | undefined, prev: number | null | undefined, formatter: (n: number) => string): JSX.Element {
+	return (
+		<div style={{ display: 'grid', justifyItems: 'end', gap: 1 }}>
+			<span>{formatter(Number(value) || 0)}</span>
+			{deltaBadge(value, prev, formatter)}
+		</div>
+	);
+}
+
+function rateMetricCell(value: number | null | undefined, prev: number | null | undefined): JSX.Element {
+	return metricCell(value ?? 0, prev ?? 0, (n) => `${fmtDecimal(n, 2)}%`);
+}
+
+function rowKey(row: Pick<AggRow, 'search_keyword' | 'path_level1'>): string {
+	return `${String(row.search_keyword || '').trim()}||${String(row.path_level1 || '').trim()}`;
+}
+
 export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element {
 	const [dateState, setDateState] = useState<AdsDateState>(() => loadAdsDateState());
 	const [searchParams, setSearchParams] = useSearchParams();
@@ -193,6 +225,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const [dashboard, setDashboard] = useState<PurchaseQueryDashboard | null>(null);
 	const [prevDashboard, setPrevDashboard] = useState<PurchaseQueryDashboard | null>(null);
 	const [detailRows, setDetailRows] = useState<PurchaseQueryRow[]>([]);
+	const [prevDetailRows, setPrevDetailRows] = useState<PurchaseQueryRow[]>([]);
 	const [dailyRows, setDailyRows] = useState<PurchaseQueryRow[]>([]);
 	const [visitChannels, setVisitChannels] = useState<VisitChannelRow[]>([]);
 	const [keywordFilter, setKeywordFilter] = useState<string>(() => initialNavigationQuery.keyword);
@@ -223,7 +256,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const refresh = useCallback(async () => {
 		setFetchState({ loading: true, error: null });
 		try {
-			const [dash, prevDash, detail, daily, visitChannelRes] = await Promise.all([
+			const [dash, prevDash, detail, prevDetail, daily, visitChannelRes] = await Promise.all([
 				fetchPurchaseKeywordsQueryDashboard({
 					apiBaseUrl: props.apiBaseUrl,
 					from: fromYmd,
@@ -237,6 +270,14 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 					to: prevToYmd,
 					filters: appliedFilters,
 					limitKeywords: 20,
+				}),
+				fetchPurchaseKeywordsQueryDaily({
+					apiBaseUrl: props.apiBaseUrl,
+					from: prevFromYmd,
+					to: prevToYmd,
+					rowType: 'QUERY_DETAIL',
+					filters: appliedFilters,
+					limit: 10000,
 				}),
 				fetchPurchaseKeywordsQueryDaily({
 					apiBaseUrl: props.apiBaseUrl,
@@ -265,6 +306,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 			setDashboard(dash);
 			setPrevDashboard(prevDash);
 			setDetailRows(detail.rows || []);
+			setPrevDetailRows(prevDetail.rows || []);
 			setDailyRows(daily.rows || []);
 			setVisitChannels(aggregateVisitChannels(visitChannelRes?.current?.rows || []));
 			setFetchState({ loading: false, error: null });
@@ -299,6 +341,15 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	};
 
 	const aggregatedRows = useMemo(() => aggregateKeywordTree(detailRows), [detailRows]);
+	const prevAggregatedRows = useMemo(() => aggregateKeywordTree(prevDetailRows), [prevDetailRows]);
+	const prevRowByKey = useMemo(() => {
+		const m = new Map<string, AggRow>();
+		for (const row of prevAggregatedRows) {
+			m.set(rowKey(row), row);
+			for (const child of row.children || []) m.set(rowKey({ search_keyword: row.search_keyword, path_level1: child.path_level1 }), child);
+		}
+		return m;
+	}, [prevAggregatedRows]);
 	const sortedRows = useMemo(() => sortRows(aggregatedRows, sortKey, sortDir) as KeywordTreeRow[], [aggregatedRows, sortKey, sortDir]);
 	const topRows = useMemo(() => sortedRows.slice(0, 20), [sortedRows]);
 	const pathOptions = useMemo(() => Array.from(new Set(detailRows.map((r) => String(r.path_level1 || '전체')).filter(Boolean))).sort(), [detailRows]);
@@ -561,6 +612,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 								const expandableChildren = row.children || [];
 								const isExpanded = Boolean(expandedKeywords[row.search_keyword]);
 								const canExpand = expandableChildren.length > 0;
+								const prev = prevRowByKey.get(rowKey(row));
 								return (
 									<React.Fragment key={row.search_keyword}>
 										<tr>
@@ -581,24 +633,27 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 												{row.search_keyword}
 											</td>
 											<td className="cell-ellipsis">전체</td>
-											<td className="num">{fmtInt(row.visit_count)}</td>
-											<td className="num">{fmtInt(row.payment_count)}</td>
-											<td className="num">{fmtRate(row.conversion_rate)}</td>
-											<td className="num">{fmtWon(row.sales_amount_gross)}</td>
-											<td className="num">{fmtWon(row.payment_unit_price)}</td>
+											<td className="num">{metricCell(row.visit_count, prev?.visit_count, fmtInt)}</td>
+											<td className="num">{metricCell(row.payment_count, prev?.payment_count, fmtInt)}</td>
+											<td className="num">{rateMetricCell(row.conversion_rate, prev?.conversion_rate)}</td>
+											<td className="num">{metricCell(row.sales_amount_gross, prev?.sales_amount_gross, fmtWon)}</td>
+											<td className="num">{metricCell(row.payment_unit_price, prev?.payment_unit_price, fmtWon)}</td>
 										</tr>
 										{isExpanded
-											? expandableChildren.map((child) => (
-												<tr key={`${row.search_keyword}-${child.path_level1}`} style={{ background: 'rgba(15,23,42,0.45)' }}>
-													<td className="cell-ellipsis" style={{ color: '#94a3b8', paddingLeft: 38 }}>└</td>
-													<td className="cell-ellipsis">{child.path_level1}</td>
-													<td className="num">{fmtInt(child.visit_count)}</td>
-													<td className="num">{fmtInt(child.payment_count)}</td>
-													<td className="num">{fmtRate(child.conversion_rate)}</td>
-													<td className="num">{fmtWon(child.sales_amount_gross)}</td>
-													<td className="num">{fmtWon(child.payment_unit_price)}</td>
-												</tr>
-											))
+											? expandableChildren.map((child) => {
+												const childPrev = prevRowByKey.get(rowKey({ search_keyword: row.search_keyword, path_level1: child.path_level1 }));
+												return (
+													<tr key={`${row.search_keyword}-${child.path_level1}`} style={{ background: 'rgba(15,23,42,0.45)' }}>
+														<td className="cell-ellipsis" style={{ color: '#94a3b8', paddingLeft: 38 }}>└</td>
+														<td className="cell-ellipsis">{child.path_level1}</td>
+														<td className="num">{metricCell(child.visit_count, childPrev?.visit_count, fmtInt)}</td>
+														<td className="num">{metricCell(child.payment_count, childPrev?.payment_count, fmtInt)}</td>
+														<td className="num">{rateMetricCell(child.conversion_rate, childPrev?.conversion_rate)}</td>
+														<td className="num">{metricCell(child.sales_amount_gross, childPrev?.sales_amount_gross, fmtWon)}</td>
+														<td className="num">{metricCell(child.payment_unit_price, childPrev?.payment_unit_price, fmtWon)}</td>
+													</tr>
+												);
+											})
 											: null}
 									</React.Fragment>
 								);
