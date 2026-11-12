@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-review-excel-iframe-document"
-$AgentManageNo = "20261113-0045"
+$AgentVersion = "2026.11.13-review-excel-iframe-priority"
+$AgentManageNo = "20261113-0050"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -5848,18 +5848,20 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
   const textOf = (el) => String((el && (el.innerText || el.textContent || el.value)) || '');
   const resolveReviewDocument = () => {
     const frames = Array.from(document.querySelectorAll('iframe'));
-    const docs = [document];
+    const docs = [{ d: document, isFrame: false }];
     for (const frame of frames) {
       try {
         const fdoc = frame.contentDocument || frame.contentWindow?.document;
-        if (fdoc) docs.push(fdoc);
+        if (fdoc) docs.push({ d: fdoc, isFrame: true });
       } catch (e) {}
     }
-    const scored = docs.map((d) => {
+    const scored = docs.map((entry) => {
+      const d = entry.d;
       const text = String(d.body?.innerText || '');
       const url = String(d.location?.href || '');
       let score = 0;
       if (/review\/search|contents\/review/i.test(url)) score += 1000;
+      if (entry.isFrame && /contents\/review|review\/search/i.test(url)) score += 800;
       if (/리뷰\s*관리|리뷰관리|customer-reviews/i.test(text + ' ' + url)) score += 300;
       if (/엑셀|다운로드|검색|조회|기간|날짜/i.test(text)) score += 200;
       if ((d.querySelectorAll('input,button,[role="button"]').length || 0) > 5) score += 100;
