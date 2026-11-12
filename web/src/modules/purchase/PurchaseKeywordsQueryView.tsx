@@ -40,6 +40,24 @@ type VisitChannelRow = {
 	payment_unit_price: number | null;
 };
 
+type DashboardMetric = {
+	key: string;
+	label: string;
+	value: string;
+	currValue: number | null | undefined;
+	prevValue: number | null | undefined;
+	formatter: (n: number) => string;
+};
+
+type RankingSection = {
+	key: string;
+	label: string;
+	metricLabel: string;
+	total: number;
+	formatter: (n: number) => string;
+	rows: Array<{ keyword: string; value: number }>;
+};
+
 function fmtInt(n: number): string {
 	return new Intl.NumberFormat('ko-KR').format(Math.round(Number(n) || 0));
 }
@@ -57,6 +75,13 @@ function fmtWon(n: number | null | undefined): string {
 function fmtRate(n: number | null | undefined): string {
 	if (n === null || n === undefined || !Number.isFinite(Number(n))) return '계산불가';
 	return `${fmtDecimal(Number(n), 2)}%`;
+}
+
+function fmtShortWon(n: number | null | undefined): string {
+	const value = Number(n) || 0;
+	if (Math.abs(value) >= 100000000) return `${fmtDecimal(value / 100000000, 1)}억원`;
+	if (Math.abs(value) >= 10000) return `${fmtDecimal(value / 10000, 0)}만원`;
+	return fmtWon(value);
 }
 
 function calcRate(payments: number, visits: number): number | null {
@@ -214,6 +239,14 @@ function rowKey(row: Pick<AggRow, 'search_keyword' | 'path_level1'>): string {
 	return `${String(row.search_keyword || '').trim()}||${String(row.path_level1 || '').trim()}`;
 }
 
+function rankKeywordRows(rows: KeywordTreeRow[], metric: keyof Pick<AggRow, 'visit_count' | 'payment_count' | 'conversion_rate' | 'sales_amount_gross' | 'payment_unit_price'>): Array<{ keyword: string; value: number }> {
+	return [...rows]
+		.map((row) => ({ keyword: row.search_keyword, value: Number(row[metric]) || 0 }))
+		.filter((row) => row.value > 0)
+		.sort((a, b) => b.value - a.value)
+		.slice(0, 3);
+}
+
 export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element {
 	const [dateState, setDateState] = useState<AdsDateState>(() => loadAdsDateState());
 	const [searchParams, setSearchParams] = useSearchParams();
@@ -352,6 +385,26 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	}, [prevAggregatedRows]);
 	const sortedRows = useMemo(() => sortRows(aggregatedRows, sortKey, sortDir) as KeywordTreeRow[], [aggregatedRows, sortKey, sortDir]);
 	const topRows = useMemo(() => sortedRows.slice(0, 20), [sortedRows]);
+	const dashboardMetrics = useMemo<DashboardMetric[]>(
+		() => [
+			{ key: 'visit_count', label: '방문수', value: `${fmtInt(totals.visit_count)}건`, currValue: totals.visit_count, prevValue: prevTotals.visit_count, formatter: (n) => `${fmtInt(n)}건` },
+			{ key: 'payment_count', label: '상품결제건수', value: `${fmtInt(totals.payment_count)}건`, currValue: totals.payment_count, prevValue: prevTotals.payment_count, formatter: (n) => `${fmtInt(n)}건` },
+			{ key: 'conversion_rate', label: '구매전환율', value: fmtRate(totals.conversion_rate), currValue: totals.conversion_rate, prevValue: prevTotals.conversion_rate, formatter: (n) => `${fmtDecimal(n, 2)}%` },
+			{ key: 'sales_amount_gross', label: '판매금액(총)', value: fmtShortWon(totals.sales_amount_gross), currValue: totals.sales_amount_gross, prevValue: prevTotals.sales_amount_gross, formatter: fmtShortWon },
+			{ key: 'payment_unit_price', label: '상품결제단가', value: fmtShortWon(totals.payment_unit_price), currValue: totals.payment_unit_price, prevValue: prevTotals.payment_unit_price, formatter: fmtShortWon },
+		],
+		[totals, prevTotals],
+	);
+	const rankingSections = useMemo<RankingSection[]>(
+		() => [
+			{ key: 'visit_count', label: '방문수', metricLabel: '방문 수', total: Number(totals.visit_count) || 0, formatter: (n) => `${fmtInt(n)}건`, rows: rankKeywordRows(aggregatedRows, 'visit_count') },
+			{ key: 'payment_count', label: '상품결제건수', metricLabel: '상품결제건수', total: Number(totals.payment_count) || 0, formatter: (n) => `${fmtInt(n)}건`, rows: rankKeywordRows(aggregatedRows, 'payment_count') },
+			{ key: 'conversion_rate', label: '구매전환율', metricLabel: '구매전환율', total: 100, formatter: (n) => `${fmtDecimal(n, 2)}%`, rows: rankKeywordRows(aggregatedRows, 'conversion_rate') },
+			{ key: 'sales_amount_gross', label: '판매금액(총)', metricLabel: '판매금액(총)', total: Number(totals.sales_amount_gross) || 0, formatter: fmtShortWon, rows: rankKeywordRows(aggregatedRows, 'sales_amount_gross') },
+			{ key: 'payment_unit_price', label: '상품결제단가', metricLabel: '상품결제단가', total: Math.max(...aggregatedRows.map((row) => Number(row.payment_unit_price) || 0), 0), formatter: fmtShortWon, rows: rankKeywordRows(aggregatedRows, 'payment_unit_price') },
+		],
+		[aggregatedRows, totals],
+	);
 	const pathOptions = useMemo(() => Array.from(new Set(detailRows.map((r) => String(r.path_level1 || '전체')).filter(Boolean))).sort(), [detailRows]);
 	const latestSourceFile = useMemo(() => detailRows.find((r) => r.source_file)?.source_file || dailyRows.find((r) => r.source_file)?.source_file || '', [detailRows, dailyRows]);
 	const fallbackDailyRows = useMemo(() => {
@@ -491,31 +544,57 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 				{fetchState.error ? <div style={{ marginTop: 8, color: '#fca5a5', fontSize: 12 }}>조회 오류: {fetchState.error}</div> : null}
 			</div>
 
-			<div className="ss-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', marginBottom: 12 }}>
-				<div className="ss-panel">
-					<div className="kpi-label">방문수</div>
-					<div className="kpi-value">{fmtInt(totals.visit_count)}</div>
-					<div className="ss-panel-sub">{deltaText(totals.visit_count, prevTotals.visit_count, fmtInt)}</div>
+			<div className="card pk-dashboard" style={{ marginBottom: 12 }}>
+				<div className="card-title">분석지표</div>
+				<div className="pk-dashboard-caption">
+					검색 분석 시작일과 종료일 기준 검색어별 성과를 제공합니다.
 				</div>
-				<div className="ss-panel">
-					<div className="kpi-label">상품결제건수</div>
-					<div className="kpi-value">{fmtInt(totals.payment_count)}</div>
-					<div className="ss-panel-sub">{deltaText(totals.payment_count, prevTotals.payment_count, fmtInt)}</div>
+				<div className="pk-metric-grid">
+					{dashboardMetrics.map((metric) => (
+						<div key={metric.key} className="pk-metric-card">
+							<div className="pk-metric-label">{metric.label}</div>
+							<div className="pk-metric-value">{metric.value}</div>
+							<div className="pk-metric-delta">비교기간 대비 {deltaBadge(metric.currValue, metric.prevValue, metric.formatter)}</div>
+						</div>
+					))}
 				</div>
-				<div className="ss-panel">
-					<div className="kpi-label">구매전환율</div>
-					<div className="kpi-value">{fmtRate(totals.conversion_rate)}</div>
-					<div className="ss-panel-sub">결제건수 ÷ 방문수</div>
+				<div className="pk-rank-title">
+					지표별 랭킹 확인하기 <span>주요지표별 전체 검색어 기준 검색어의 랭킹을 제공합니다.</span>
 				</div>
-				<div className="ss-panel">
-					<div className="kpi-label">판매금액(총)</div>
-					<div className="kpi-value">{fmtWon(totals.sales_amount_gross)}</div>
-					<div className="ss-panel-sub">{deltaText(totals.sales_amount_gross, prevTotals.sales_amount_gross, fmtWon)}</div>
-				</div>
-				<div className="ss-panel">
-					<div className="kpi-label">상품결제단가</div>
-					<div className="kpi-value">{fmtWon(totals.payment_unit_price)}</div>
-					<div className="ss-panel-sub">판매금액 ÷ 결제건수</div>
+				<div className="pk-rank-grid">
+					{rankingSections.map((section) => {
+						const top = section.rows[0];
+						const share = top && section.total > 0 ? (top.value / section.total) * 100 : 0;
+						return (
+							<div key={section.key} className="pk-rank-card">
+								<div className="pk-rank-card-label">{section.label}</div>
+								{top ? (
+									<>
+										<div className="pk-rank-first">1위</div>
+										<div className="pk-rank-keyword">{top.keyword}</div>
+										<div className="pk-rank-meta">
+											<span>{section.metricLabel}</span>
+											<b>{section.formatter(top.value)}</b>
+										</div>
+										<div className="pk-rank-meta">
+											<span>전체 대비</span>
+											<b>{fmtDecimal(share, 1)}%</b>
+										</div>
+										<div className="pk-rank-list">
+											{section.rows.slice(1).map((row, idx) => (
+												<div key={row.keyword} className="pk-rank-row">
+													<span>{idx + 2}위&nbsp;&nbsp;{row.keyword}</span>
+													<b>{section.formatter(row.value)}</b>
+												</div>
+											))}
+										</div>
+									</>
+								) : (
+									<div className="pk-rank-empty">표시할 랭킹 데이터가 없습니다.</div>
+								)}
+							</div>
+						);
+					})}
 				</div>
 			</div>
 
@@ -540,30 +619,6 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 					) : (
 						<div style={{ fontSize: 12, color: '#94a3b8', padding: 12 }}>표시할 일별 데이터가 없습니다.</div>
 					)}
-				</div>
-			</div>
-
-			<div className="card" style={{ marginBottom: 12 }}>
-				<div className="card-title">검색어 성과 순위</div>
-				<div className="card-caption">검색어 상세 행만 집계합니다. 상품ID가 없으므로 상품별 성과로 추정하지 않습니다.</div>
-				<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10, marginTop: 10 }}>
-					{(dashboard?.keywords || []).map((row) => {
-						const max = Math.max(1, ...(dashboard?.keywords || []).map((x) => Number(x.sales_amount_gross) || 0));
-						const w = Math.max(0, Math.min(100, Math.round(((Number(row.sales_amount_gross) || 0) / max) * 100)));
-						return (
-							<div key={row.search_keyword} className="ss-panel">
-								<div style={{ fontSize: 13, fontWeight: 900, color: '#e5e7eb', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.search_keyword}</div>
-								<div className="ss-panel-sub" style={{ marginTop: 4 }}>
-									방문 {fmtInt(row.visit_count)} · 결제 {fmtInt(row.payment_count)} · 전환 {fmtRate(row.conversion_rate)}
-								</div>
-								<div style={{ height: 10, marginTop: 10, borderRadius: 999, background: 'rgba(148,163,184,0.14)', overflow: 'hidden' }}>
-									<div style={{ width: `${w}%`, height: '100%', background: 'rgba(34,197,94,0.65)' }} />
-								</div>
-								<div style={{ marginTop: 6, textAlign: 'right', fontSize: 12, fontWeight: 900, color: '#e5e7eb' }}>{fmtWon(row.sales_amount_gross)}</div>
-							</div>
-						);
-					})}
-					{dashboard && !dashboard.keywords?.length ? <div style={{ fontSize: 12, color: '#94a3b8' }}>해당 기간/필터에 데이터가 없습니다.</div> : null}
 				</div>
 			</div>
 

@@ -3495,6 +3495,162 @@ body {
   height: 320px;
 }
 
+.pk-dashboard {
+  overflow: hidden;
+}
+
+.pk-dashboard-caption {
+  margin-top: -2px;
+  margin-bottom: 12px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.pk-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(150px, 1fr));
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.pk-metric-card {
+  min-height: 86px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 12px;
+  background: rgba(2, 6, 23, 0.35);
+  padding: 12px;
+}
+
+.pk-metric-label {
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.pk-metric-value {
+  margin-top: 12px;
+  color: #f8fafc;
+  font-size: 21px;
+  font-weight: 950;
+  letter-spacing: -0.4px;
+}
+
+.pk-metric-delta {
+  margin-top: 6px;
+  color: #94a3b8;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pk-rank-title {
+  margin-top: 14px;
+  color: #e5e7eb;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.pk-rank-title span {
+  margin-left: 6px;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pk-rank-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(160px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.pk-rank-card {
+  min-height: 180px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 12px;
+  background: rgba(2, 6, 23, 0.35);
+  padding: 12px;
+}
+
+.pk-rank-card-label {
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.pk-rank-first {
+  margin-top: 16px;
+  color: #f8fafc;
+  font-size: 15px;
+  font-weight: 950;
+}
+
+.pk-rank-keyword {
+  margin-top: 4px;
+  color: #f8fafc;
+  font-size: 15px;
+  font-weight: 950;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pk-rank-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.pk-rank-meta b {
+  color: #dbeafe;
+}
+
+.pk-rank-list {
+  margin-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.pk-rank-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.pk-rank-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pk-rank-row b {
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.pk-rank-empty {
+  margin-top: 16px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+@media (max-width: 1180px) {
+  .pk-metric-grid,
+  .pk-rank-grid {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
+}
+
 .ads-performance-trend-card {
   padding: 14px;
 }

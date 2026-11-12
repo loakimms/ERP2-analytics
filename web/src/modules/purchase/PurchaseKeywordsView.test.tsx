@@ -136,8 +136,8 @@ describe('PurchaseKeywordsView', () => {
 			</MemoryRouter>,
 		);
 
-		expect(await screen.findByText('237')).toBeTruthy();
-		expect(await screen.findByText('945,000원')).toBeTruthy();
+		expect(await screen.findByText('237건')).toBeTruthy();
+		expect(await screen.findByText('95만원')).toBeTruthy();
 		expect((await screen.findAllByText('수자타')).length).toBeGreaterThan(0);
 		expect(await screen.findByRole('button', { name: '수자타 유입채널 펼치기' })).toBeTruthy();
 		expect(await screen.findByRole('table', { name: 'purchase-keywords-query-table' })).toBeTruthy();
@@ -188,8 +188,8 @@ describe('PurchaseKeywordsView', () => {
 			</MemoryRouter>,
 		);
 
-		expect(await screen.findByText('1,796')).toBeTruthy();
-		expect(await screen.findByText('4,767,380원')).toBeTruthy();
+		expect(await screen.findByText('1,796건')).toBeTruthy();
+		expect(await screen.findByText('477만원')).toBeTruthy();
 		expect(screen.queryByText('3,592')).toBeNull();
 		expect(screen.queryByText('9,534,760원')).toBeNull();
 	});
