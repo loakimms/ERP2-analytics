@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-review-excel-iframe-priority"
-$AgentManageNo = "20261113-0050"
+$AgentVersion = "2026.11.13-review-excel-self-update"
+$AgentManageNo = "20261113-0849"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -155,6 +155,51 @@ function Read-JsonBody($ctx) {
 	} catch {
 		throw "invalid_json_body"
 	}
+}
+
+function Invoke-SafeSelfUpdate([hashtable]$Body) {
+	$installerUrl = Get-BodyStringValue $Body "installerUrl"
+	$expectedVersion = Get-BodyStringValue $Body "expectedVersion"
+	$expectedManageNo = Get-BodyStringValue $Body "expectedManageNo"
+	if ([string]::IsNullOrWhiteSpace($installerUrl)) { throw "installerUrl_required" }
+	if ([string]::IsNullOrWhiteSpace($expectedVersion) -or [string]::IsNullOrWhiteSpace($expectedManageNo)) { throw "expected_release_required" }
+	if ($expectedVersion -notmatch '^[A-Za-z0-9._-]{1,80}$' -or $expectedManageNo -notmatch '^[A-Za-z0-9._-]{1,40}$') {
+		throw "expected_release_invalid"
+	}
+	try { $uri = [Uri]$installerUrl } catch { throw "installerUrl_invalid" }
+	if (-not $uri.IsAbsoluteUri -or $uri.Scheme -notin @("http", "https")) { throw "installerUrl_scheme_not_allowed" }
+	$hostName = ([string]$uri.Host).ToLowerInvariant()
+	if ($hostName -notin @("localhost", "127.0.0.1")) { throw "installerUrl_host_not_allowed" }
+	if (([string]$uri.AbsolutePath) -notmatch '/nas/Install-Analytics-HostAgent\.ps1$') { throw "installerUrl_path_not_allowed" }
+
+	$updateDir = Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent\updates"
+	if (-not (Test-Path -LiteralPath $updateDir)) { New-Item -ItemType Directory -Force -Path $updateDir | Out-Null }
+	$tmp = Join-Path $updateDir ("Install-Analytics-HostAgent-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".ps1")
+	Invoke-WebRequest -UseBasicParsing -Uri $uri.AbsoluteUri -OutFile $tmp -TimeoutSec 30
+	$text = Get-Content -LiteralPath $tmp -Raw -Encoding UTF8
+	$bundledVersion = [regex]::Match($text, '(?m)^\$bundledAgentVersion\s*=\s*"([^"]+)"').Groups[1].Value
+	$bundledManageNo = [regex]::Match($text, '(?m)^\$bundledAgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
+	if ($bundledVersion -ne $expectedVersion -or $bundledManageNo -ne $expectedManageNo) {
+		throw ("installer_release_mismatch: bundled=" + $bundledVersion + "/" + $bundledManageNo + " expected=" + $expectedVersion + "/" + $expectedManageNo)
+	}
+	$embedded = [regex]::Match($text, '\$agentScript\s*=\s*\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@\)\)')
+	if (-not $embedded.Success) { throw "installer_embedded_agent_missing" }
+	$decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($embedded.Groups[1].Value -replace '\s+', '')))
+	$embeddedVersion = [regex]::Match($decoded, '(?m)^\$AgentVersion\s*=\s*"([^"]+)"').Groups[1].Value
+	$embeddedManageNo = [regex]::Match($decoded, '(?m)^\$AgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
+	if ($embeddedVersion -ne $expectedVersion -or $embeddedManageNo -ne $expectedManageNo) {
+		throw ("installer_embedded_release_mismatch: embedded=" + $embeddedVersion + "/" + $embeddedManageNo + " expected=" + $expectedVersion + "/" + $expectedManageNo)
+	}
+	$pwsh = Resolve-PowerShellExe
+	Start-Process -FilePath $pwsh -ArgumentList @(
+		"-NoProfile",
+		"-ExecutionPolicy", "Bypass",
+		"-File", $tmp,
+		"-Port", $Port,
+		"-CdpPort", $CdpPort,
+		"-NoPause"
+	) -WindowStyle Hidden | Out-Null
+	return @{ ok = $true; action = "self-update"; installer = $tmp; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
 }
 
 function Get-QueryMap($ctx) {
@@ -10731,13 +10776,12 @@ try {
 			}
 
 			if ($path -eq "/self-update") {
-				Send-Json $ctx 403 @{
-					ok = $false
-					action = "self-update"
-					error = "self_update_http_disabled"
-					detail = "Host Agent 업데이트는 이 PC에서 Update-AnalyticsHostAgent.ps1(승인 릴리스 SHA-256 확인)로만 실행합니다."
-					agentVersion = $AgentVersion
-					agentManageNo = $AgentManageNo
+				try {
+					$body = Read-JsonBody $ctx
+					$result = Invoke-SafeSelfUpdate -Body $body
+					Send-Json $ctx 202 $result
+				} catch {
+					Send-Json $ctx 400 @{ ok = $false; action = "self-update"; error = [string]$_.Exception.Message; agentVersion = $AgentVersion; agentManageNo = $AgentManageNo }
 				}
 				continue
 			}

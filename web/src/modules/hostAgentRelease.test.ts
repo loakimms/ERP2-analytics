@@ -12,6 +12,7 @@ describe('isVisitPathCapableRelease', () => {
 		expect(isVisitPathCapableRelease('2026.11.12-review-excel-download-selector', '20261112-2352')).toBe(true);
 		expect(isVisitPathCapableRelease('2026.11.13-review-excel-iframe-document', '20261113-0045')).toBe(true);
 		expect(isVisitPathCapableRelease('2026.11.13-review-excel-iframe-priority', '20261113-0050')).toBe(true);
+		expect(isVisitPathCapableRelease('2026.11.13-review-excel-self-update', '20261113-0849')).toBe(true);
 	});
 
 	it('requires the required Host Agent release to be visit-path capable', () => {
@@ -31,6 +32,7 @@ describe('isVisitPathCapableRelease', () => {
 		expect(isVisitPathCapableRelease('2026.11.12-review-excel-download-selector', '20261112-1810')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.13-review-excel-iframe-document', '20261112-2352')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.13-review-excel-iframe-priority', '20261113-0045')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.11.13-review-excel-self-update', '20261113-0050')).toBe(false);
 		expect(isVisitPathCapableRelease('', '20261112-1810')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.12-purchase-query-path-basis', null)).toBe(false);
 		expect(isVisitPathCapableRelease(undefined, undefined)).toBe(false);
@@ -42,6 +44,7 @@ describe('isVisitPathCapableRelease', () => {
 			{ version: '2026.11.12-review-excel-download-selector', manageNo: '20261112-2352' },
 			{ version: '2026.11.13-review-excel-iframe-document', manageNo: '20261113-0045' },
 			{ version: '2026.11.13-review-excel-iframe-priority', manageNo: '20261113-0050' },
+			{ version: '2026.11.13-review-excel-self-update', manageNo: '20261113-0849' },
 		]);
 	});
 });
