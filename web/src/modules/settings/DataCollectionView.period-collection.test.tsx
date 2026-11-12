@@ -141,6 +141,45 @@ describe('DataCollectionView period collection contracts', () => {
 		});
 	});
 
+	it('구매키워드 기간 수집 시작 후 Collector 진행 중에는 사용자가 선택한 기간을 유지한다', async () => {
+		(axios.post as any).mockResolvedValueOnce({
+			data: {
+				ok: true,
+				result: {
+					collector_job: {
+						job_id: 'pmc_purchase_query_range',
+						status: 'QUEUED',
+						date_from: '2026-11-06',
+						date_to: '2026-11-08',
+					},
+				},
+			},
+		});
+
+		render(
+			<MemoryRouter>
+				<DataCollectionView apiBaseUrl="http://localhost:5189" />
+			</MemoryRouter>,
+		);
+
+		await waitFor(() => expect(screen.getAllByTestId('collection-task-card').length).toBeGreaterThan(0));
+		const purchaseCard = screen.getAllByTestId('collection-task-card').find((card) => card.getAttribute('data-task-id') === 'purchase_keywords');
+		expect(purchaseCard).toBeTruthy();
+		const card = purchaseCard as HTMLElement;
+		const fromInput = within(card).getByTestId('purchase-query-from') as HTMLInputElement;
+		const toInput = within(card).getByTestId('purchase-query-to') as HTMLInputElement;
+
+		fireEvent.change(fromInput, { target: { value: '2026-11-06' } });
+		fireEvent.change(toInput, { target: { value: '2026-11-08' } });
+		fireEvent.click(within(card).getByTestId('purchase-query-run-range'));
+
+		await waitFor(() => expect((axios.post as any).mock.calls.length).toBeGreaterThan(0));
+		await waitFor(() => {
+			expect(fromInput.value).toBe('2026-11-06');
+			expect(toInput.value).toBe('2026-11-08');
+		});
+	});
+
 	it('스토어 방문 경로는 구매키워드 날짜 정책과 분리되어 기간 payload를 보낸다', async () => {
 		render(
 			<MemoryRouter>

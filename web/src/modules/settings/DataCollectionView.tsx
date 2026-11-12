@@ -1446,6 +1446,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const y = purchaseQueryLatestCollectableYmd();
 		return { from: y, to: y };
 	});
+	const [purchaseQueryRangeLocked, setPurchaseQueryRangeLocked] = useState(false);
 	const [tasks, setTasks] = useState<CollectionTask[]>([]);
 	const hasVisitTask = tasks.some((t) => t.task_id === STORE_VISIT_TASK_ID);
 	useEffect(() => {
@@ -1458,6 +1459,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		return () => window.clearTimeout(timer);
 	}, [visitQuery?.from, visitQuery?.to, hasVisitTask]);
 	useEffect(() => {
+		if (purchaseQueryRangeLocked) return;
 		const task = tasks.find((t) => t.task_id === 'purchase_keywords');
 		const pending = task?.pending_collection;
 		const from = String(pending?.date_from || '').trim();
@@ -1466,7 +1468,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			const latest = purchaseQueryLatestCollectableYmd();
 			setPurchaseQueryRange({ from, to: to > latest ? latest : to });
 		}
-	}, [tasks]);
+	}, [purchaseQueryRangeLocked, tasks]);
 	const [jobs, setJobs] = useState<CollectionJob[]>([]);
 	const [coverage, setCoverage] = useState<CollectionTasksResponse['coverage']>({});
 	const [loading, setLoading] = useState(false);
@@ -1494,6 +1496,15 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const collectorWorkerDeviceId = useMemo(() => getCollectorWorkerDeviceId(), []);
 	const accessMode = useMemo(() => detectAccessMode(apiBaseUrl), [apiBaseUrl]);
 	const accessModeLabel = accessMode === 'local' ? '로컬 접속' : accessMode === 'nas' ? 'NAS 접속' : '접속 환경 확인 불가';
+
+	useEffect(() => {
+		if (!purchaseQueryRangeLocked) return;
+		const latest = tasks.find((t) => t.task_id === 'purchase_keywords')?.latest_job || null;
+		const progress = taskProgress.purchase_keywords;
+		const status = String(progress?.collectorJob?.status || latest?.status || '').toUpperCase();
+		if (status && isTerminalCollectorStatus(status)) setPurchaseQueryRangeLocked(false);
+	}, [purchaseQueryRangeLocked, taskProgress, tasks]);
+
 	const collectorAgentVersion = String(collectorStatus?.agentVersion || '').trim();
 	const collectorAgentManageNo = normalizeManageNo(collectorStatus?.agentManageNo || '');
 	const collectorWorkerVersion = String(collectorStatus?.collectorVersion || collectorStatus?.agentVersion || '').trim();
@@ -2228,6 +2239,10 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			await refreshCollectorStatus();
 			return;
 		}
+		if (task.task_id === 'purchase_keywords' && opts?.dateFrom && opts?.dateTo) {
+			setPurchaseQueryRange({ from: opts.dateFrom, to: opts.dateTo });
+			setPurchaseQueryRangeLocked(true);
+		}
 		setRunningTasks((prev) => ({ ...prev, [task.task_id]: true }));
 		setError(null);
 		setTaskProgress((prev) => ({
@@ -2280,6 +2295,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				return;
 			}
 			if (String(result?.status || '').toUpperCase() === 'SKIPPED' && result?.reason === 'store_visit_no_missing_dates') {
+				if (task.task_id === 'purchase_keywords') setPurchaseQueryRangeLocked(false);
 				setTaskProgress((prev) => ({
 					...prev,
 					[task.task_id]: {
@@ -2292,6 +2308,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				return;
 			}
 			if (String(result?.status || '').toUpperCase() === 'SKIPPED' && result?.reason === 'ad_rank_no_incomplete_cells') {
+				if (task.task_id === 'purchase_keywords') setPurchaseQueryRangeLocked(false);
 				setTaskProgress((prev) => ({
 					...prev,
 					[task.task_id]: {
@@ -2321,8 +2338,10 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 					createdAt: Date.now(),
 				},
 			}));
+			if (task.task_id === 'purchase_keywords' && !collectorJob?.job_id) setPurchaseQueryRangeLocked(false);
 			await load();
 		} catch (e) {
+			if (task.task_id === 'purchase_keywords') setPurchaseQueryRangeLocked(false);
 			setError(errToMsg(e));
 			setTaskProgress((prev) => ({
 				...prev,
