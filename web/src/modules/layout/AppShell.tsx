@@ -102,6 +102,7 @@ const SalesAnalysisView = lazy(async () => await import('../sales/SalesAnalysisV
 const SalesProductDetailView = lazy(
 	async () => await import('../sales/SalesProductDetailView').then((m) => ({ default: m.SalesProductDetailView })),
 );
+const StoreVisitAnalysisView = lazy(async () => await import('../sales/StoreVisitAnalysisView').then((m) => ({ default: m.StoreVisitAnalysisView })));
 const ReviewAnalysisView = lazy(async () => await import('../reviews/ReviewAnalysisView').then((m) => ({ default: m.ReviewAnalysisView })));
 const ReviewAnalysisOverviewView = lazy(
 	async () => await import('../reviews/ReviewAnalysisOverviewView').then((m) => ({ default: m.ReviewAnalysisOverviewView })),
@@ -259,6 +260,7 @@ type SubMenuId =
 	| 'ads-keywords'
 	| 'purchase-keywords'
 	| 'sales-dashboard'
+	| 'sales-visit'
 	| 'sales-product-detail'
 	| 'review-management'
 	| 'review-analysis'
@@ -353,7 +355,10 @@ const SUB_MENUS: Record<ActiveMenu, SubMenuConfig[]> = {
 		{ id: 'ads-keywords', label: '광고 검색어 분석' },
 		{ id: 'purchase-keywords', label: '구매 키워드 분석' },
 	],
-	'menu7-sales': [{ id: 'sales-dashboard', label: '상품별 판매 현황' }],
+	'menu7-sales': [
+		{ id: 'sales-dashboard', label: '상품별 판매 현황' },
+		{ id: 'sales-visit', label: '유입 분석' },
+	],
 	'menu8-review-qa': [
 		{ id: 'review-management', label: '리뷰 관리' },
 		{ id: 'review-analysis', label: '리뷰 분석' },
@@ -503,6 +508,8 @@ function subPath(sub: SubMenuId): string {
 			return `${ANALYTICS_BASE}/performance/purchase-keywords`;
 		case 'sales-dashboard':
 			return `${ANALYTICS_BASE}/sales/dashboard`;
+		case 'sales-visit':
+			return `${ANALYTICS_BASE}/sales/visit`;
 		case 'sales-product-detail':
 			// product_id는 query param으로 전달한다.
 			return `${ANALYTICS_BASE}/sales/product`;
@@ -608,6 +615,7 @@ const SUB_ROUTE_DEFS: SubRoute[] = [
 	{ menu: 'menu2-performance', sub: 'ads-keywords', label: '광고 검색어 분석', path: subPath('ads-keywords') },
 	{ menu: 'menu2-performance', sub: 'purchase-keywords', label: '구매 키워드 분석', path: subPath('purchase-keywords') },
 	{ menu: 'menu7-sales', sub: 'sales-dashboard', label: '상품별 판매 현황', path: subPath('sales-dashboard') },
+	{ menu: 'menu7-sales', sub: 'sales-visit', label: '유입 분석', path: subPath('sales-visit') },
 	{ menu: 'menu7-sales', sub: 'sales-product-detail', label: '상품 판매 상세', path: subPath('sales-product-detail') },
 	{ menu: 'menu8-review-qa', sub: 'review-management', label: '리뷰 관리', path: subPath('review-management') },
 	{ menu: 'menu8-review-qa', sub: 'review-analysis', label: '리뷰 분석', path: subPath('review-analysis') },
@@ -1163,6 +1171,8 @@ export const AppShell: React.FC = () => {
 				return <PurchaseKeywordsSection />;
 			case 'sales-dashboard':
 				return <SalesAnalysisView apiBaseUrl={API_BASE} />;
+			case 'sales-visit':
+				return <StoreVisitAnalysisView apiBaseUrl={API_BASE} />;
 			case 'sales-product-detail':
 				// 상세 화면은 메뉴에서 직접 진입하지 않지만(상품 클릭), 라우팅은 유지한다.
 				return <SalesProductDetailView apiBaseUrl={API_BASE} />;

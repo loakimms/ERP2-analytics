@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { flushReactEffects, mockedAxios, registerAppShellTestLifecycle, renderAppShell } from './AppShell.testUtils';
 
@@ -88,6 +88,46 @@ describe('AppShell commerce routes', () => {
 		await flushReactEffects();
 
 		expect((await screen.findAllByText('판매 분석')).length).toBeGreaterThan(0);
+	});
+
+	it('판매 분석 유입 분석 경로에서는 기존 스토어 방문 경로 분석 화면을 렌더링한다', async () => {
+		const axiosAny = mockedAxios;
+		axiosAny.post.mockResolvedValue({ data: {} });
+		axiosAny.get.mockResolvedValue({
+			data: {
+				ok: true,
+				data_bounds: { min_date: '2026-10-01', max_date: '2026-10-02', collected_days: 2, last_saved_at: null },
+				current: {
+					date_from: '2026-10-01',
+					date_to: '2026-10-02',
+					days: 2,
+					collected_days: 2,
+					missing_dates: [],
+					status: 'ok',
+					daily_totals: [],
+					rows: [],
+				},
+				compare: {
+					date_from: '2026-09-29',
+					date_to: '2026-09-30',
+					days: 2,
+					collected_days: 0,
+					missing_dates: ['2026-09-29', '2026-09-30'],
+					status: 'empty',
+					daily_totals: [],
+					rows: [],
+				},
+				collection: { enabled: true, schedule_enabled: false, schedule_time: null, next_run_at: null, latest_job: null, latest_success_job: null },
+			},
+		} as any);
+
+		await renderAppShell('/analytics/sales/visit');
+		await flushReactEffects();
+
+		expect((await screen.findAllByText('유입 분석')).length).toBeGreaterThan(0);
+		await waitFor(() => {
+			expect(axiosAny.get.mock.calls.some((callArgs: any[]) => String(callArgs[0]).includes('/store-visit/path/analysis'))).toBe(true);
+		});
 	});
 
 	it('판매 분석 상품 상세 경로에서는 상품 상세 화면을 렌더링한다', async () => {

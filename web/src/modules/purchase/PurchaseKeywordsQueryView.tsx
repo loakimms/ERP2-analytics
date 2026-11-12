@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import axios from 'axios';
 import { useSearchParams } from 'react-router-dom';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { AdsDateControls, loadAdsDateState, saveAdsDateState, type AdsDateState } from '../ads/AdsDateControls';
@@ -24,6 +25,15 @@ type AggRow = {
 	sales_amount_gross: number;
 	payment_unit_price: number | null;
 	source_file?: string | null;
+};
+
+type VisitChannelRow = {
+	path_level1: string;
+	visit_count: number;
+	payment_count: number;
+	sales_amount: number;
+	conversion_rate: number | null;
+	payment_unit_price: number | null;
 };
 
 function fmtInt(n: number): string {
@@ -85,6 +95,26 @@ function aggregateRows(rows: PurchaseQueryRow[]): AggRow[] {
 	}));
 }
 
+function aggregateVisitChannels(rows: any[]): VisitChannelRow[] {
+	const m = new Map<string, { path_level1: string; visit_count: number; payment_count: number; sales_amount: number }>();
+	for (const row of rows || []) {
+		const path = String(row?.path_level1 || '').trim() || '기타';
+		if (path === '전체') continue;
+		const prev = m.get(path) || { path_level1: path, visit_count: 0, payment_count: 0, sales_amount: 0 };
+		prev.visit_count += Number(row?.visit_count) || 0;
+		prev.payment_count += Number(row?.payment_count) || 0;
+		prev.sales_amount += Number(row?.sales_amount) || 0;
+		m.set(path, prev);
+	}
+	return Array.from(m.values())
+		.map((row) => ({
+			...row,
+			conversion_rate: calcRate(row.payment_count, row.visit_count),
+			payment_unit_price: calcUnitPrice(row.sales_amount, row.payment_count),
+		}))
+		.sort((a, b) => b.sales_amount - a.sales_amount);
+}
+
 function sortRows(rows: AggRow[], sortKey: SortKey, sortDir: 'asc' | 'desc'): AggRow[] {
 	const dir = sortDir === 'asc' ? 1 : -1;
 	return [...rows].sort((a: any, b: any) => {
@@ -117,6 +147,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const [prevDashboard, setPrevDashboard] = useState<PurchaseQueryDashboard | null>(null);
 	const [detailRows, setDetailRows] = useState<PurchaseQueryRow[]>([]);
 	const [dailyRows, setDailyRows] = useState<PurchaseQueryRow[]>([]);
+	const [visitChannels, setVisitChannels] = useState<VisitChannelRow[]>([]);
 	const [keywordFilter, setKeywordFilter] = useState<string>(() => initialNavigationQuery.keyword);
 	const [pathFilter, setPathFilter] = useState<string>('');
 	const [sortKey, setSortKey] = useState<SortKey>('sales_amount_gross');
@@ -144,7 +175,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const refresh = useCallback(async () => {
 		setFetchState({ loading: true, error: null });
 		try {
-			const [dash, prevDash, detail, daily] = await Promise.all([
+			const [dash, prevDash, detail, daily, visitChannelRes] = await Promise.all([
 				fetchPurchaseKeywordsQueryDashboard({
 					apiBaseUrl: props.apiBaseUrl,
 					from: fromYmd,
@@ -175,11 +206,19 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 					filters: pathFilter ? { path_level1: pathFilter } : undefined,
 					limit: 10000,
 				}),
+				axios
+					.get(`${props.apiBaseUrl}/store-visit/path/analysis`, {
+						params: { date_from: fromYmd, date_to: toYmdValue },
+						timeout: 60000,
+					})
+					.then((res) => res.data)
+					.catch(() => null),
 			]);
 			setDashboard(dash);
 			setPrevDashboard(prevDash);
 			setDetailRows(detail.rows || []);
 			setDailyRows(daily.rows || []);
+			setVisitChannels(aggregateVisitChannels(visitChannelRes?.current?.rows || []));
 			setFetchState({ loading: false, error: null });
 		} catch (e: any) {
 			const msg = String(e?.response?.data?.detail ?? e?.message ?? e ?? '데이터를 불러오지 못했습니다.');
@@ -480,6 +519,46 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 				</div>
 				<div style={{ marginTop: 8, fontSize: 11, color: '#94a3b8' }}>
 					표시는 상위 20건입니다. 전환율·단가 순위는 방문수와 결제건수를 함께 확인하세요.
+				</div>
+			</div>
+
+			<div className="card" style={{ marginTop: 12 }}>
+				<div className="card-title">유입 채널별 참고 성과</div>
+				<div className="card-caption">
+					신규 검색어 성과 원본에 방문경로 컬럼이 없으면 검색어 상세는 `전체`로 저장됩니다. 아래 표는 같은 기간의 스토어 방문 경로 수집 데이터를 채널별로 합산한 참고 지표입니다.
+				</div>
+				<div className="purchase-table-wrap">
+					<table className="table purchase-table" aria-label="purchase-keywords-visit-channel-table">
+						<thead>
+							<tr>
+								<th>유입 채널</th>
+								<th className="num">방문수</th>
+								<th className="num">상품결제건수</th>
+								<th className="num">구매전환율</th>
+								<th className="num">판매금액(총)</th>
+								<th className="num">상품결제단가</th>
+							</tr>
+						</thead>
+						<tbody>
+							{visitChannels.slice(0, 20).map((row) => (
+								<tr key={row.path_level1}>
+									<td className="cell-ellipsis">{row.path_level1}</td>
+									<td className="num">{fmtInt(row.visit_count)}</td>
+									<td className="num">{fmtInt(row.payment_count)}</td>
+									<td className="num">{fmtRate(row.conversion_rate)}</td>
+									<td className="num">{fmtWon(row.sales_amount)}</td>
+									<td className="num">{fmtWon(row.payment_unit_price)}</td>
+								</tr>
+							))}
+							{visitChannels.length === 0 ? (
+								<tr>
+									<td colSpan={6} style={{ padding: 10, color: '#94a3b8' }}>
+										같은 기간의 스토어 방문 경로 데이터가 없거나 아직 수집되지 않았습니다.
+									</td>
+								</tr>
+							) : null}
+						</tbody>
+					</table>
 				</div>
 			</div>
 

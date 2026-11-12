@@ -46,6 +46,19 @@ describe('PurchaseKeywordsView', () => {
 					},
 				});
 			}
+			if (String(url).includes('/store-visit/path/analysis')) {
+				return Promise.resolve({
+					data: {
+						ok: true,
+						current: {
+							rows: [
+								{ path_level1: '네이버 검색', visit_count: 100, payment_count: 5, sales_amount: 200000 },
+								{ path_level1: '네이버 광고', visit_count: 50, payment_count: 3, sales_amount: 120000 },
+							],
+						},
+					},
+				});
+			}
 			return Promise.resolve({ data: [] });
 		});
 	};
@@ -68,6 +81,8 @@ describe('PurchaseKeywordsView', () => {
 
 		// 상세 필터에 상품ID 입력/라벨이 없어야 함
 		expect(screen.queryByText('상품ID')).toBeNull();
+		expect(await screen.findByText('유입 채널별 참고 성과')).toBeTruthy();
+		expect(await screen.findByText('네이버 검색')).toBeTruthy();
 	});
 
 	it('query API의 신규 지표를 표시한다', async () => {
