@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.12-review-excel-download-selector"
-$AgentManageNo = "20261112-2352"
+$AgentVersion = "2026.11.13-review-excel-iframe-document"
+$AgentManageNo = "20261113-0045"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -5846,31 +5846,56 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const norm = (v) => String(v || '').replace(/\s+/g, '').trim();
   const textOf = (el) => String((el && (el.innerText || el.textContent || el.value)) || '');
-  const doc = document;
+  const resolveReviewDocument = () => {
+    const frames = Array.from(document.querySelectorAll('iframe'));
+    const docs = [document];
+    for (const frame of frames) {
+      try {
+        const fdoc = frame.contentDocument || frame.contentWindow?.document;
+        if (fdoc) docs.push(fdoc);
+      } catch (e) {}
+    }
+    const scored = docs.map((d) => {
+      const text = String(d.body?.innerText || '');
+      const url = String(d.location?.href || '');
+      let score = 0;
+      if (/review\/search|contents\/review/i.test(url)) score += 1000;
+      if (/리뷰\s*관리|리뷰관리|customer-reviews/i.test(text + ' ' + url)) score += 300;
+      if (/엑셀|다운로드|검색|조회|기간|날짜/i.test(text)) score += 200;
+      if ((d.querySelectorAll('input,button,[role="button"]').length || 0) > 5) score += 100;
+      return { d, score, text, url };
+    }).sort((a, b) => b.score - a.score);
+    return scored[0] || { d: document, score: 0, text: String(document.body?.innerText || ''), url: location.href };
+  };
+  let resolved = resolveReviewDocument();
+  let doc = resolved.d;
   const title = document.title || '';
-  let bodyText = document.body?.innerText || '';
+  let bodyText = String(doc.body?.innerText || resolved.text || '');
   if (/login|로그인|accounts\.commerce|nid\.naver/i.test(location.href + ' ' + title + ' ' + bodyText.slice(0, 1000))) {
-    return { ok: false, clicked: false, human_action_required: true, human_action_reason: 'login_required', page_url: location.href, title, error: 'login_required' };
+    return { ok: false, clicked: false, human_action_required: true, human_action_reason: 'login_required', page_url: location.href, frame_url: resolved.url, title, error: 'login_required' };
   }
-  for (let i = 0; i < 15; i += 1) {
-    bodyText = document.body?.innerText || '';
-    if (/리뷰관리|리뷰\s*관리|customer-reviews|review\/search/i.test(bodyText + ' ' + location.href)) break;
+  for (let i = 0; i < 30; i += 1) {
+    resolved = resolveReviewDocument();
+    doc = resolved.d;
+    bodyText = String(doc.body?.innerText || resolved.text || '');
+    if (/리뷰관리|리뷰\s*관리|customer-reviews|review\/search/i.test(bodyText + ' ' + location.href + ' ' + resolved.url) && /검색|조회|다운로드|엑셀|기간|날짜/i.test(bodyText)) break;
     await sleep(1000);
   }
-  if (!/리뷰관리|리뷰\s*관리|customer-reviews|review\/search/i.test(bodyText + ' ' + location.href)) {
-    return { ok: false, clicked: false, human_action_required: true, human_action_reason: 'review_page_not_ready', page_url: location.href, title, body_sample: bodyText.slice(0, 700), error: 'review_page_not_ready' };
+  if (!/리뷰관리|리뷰\s*관리|customer-reviews|review\/search/i.test(bodyText + ' ' + location.href + ' ' + resolved.url) || !/검색|조회|다운로드|엑셀|기간|날짜/i.test(bodyText)) {
+    return { ok: false, clicked: false, human_action_required: true, human_action_reason: 'review_page_not_ready', page_url: location.href, frame_url: resolved.url, title, body_sample: bodyText.slice(0, 700), error: 'review_page_not_ready' };
   }
   const fmtDot = (ymd) => {
     const s = String(ymd || '').replace(/-/g, '.').trim();
     return s && !s.endsWith('.') ? s + '.' : s;
   };
   const setNativeValue = (el, value) => {
-    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const win = el.ownerDocument?.defaultView || window;
+    const proto = el instanceof win.HTMLTextAreaElement ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
     if (desc && desc.set) desc.set.call(el, value); else el.value = value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    el.dispatchEvent(new win.Event('input', { bubbles: true }));
+    el.dispatchEvent(new win.Event('change', { bubbles: true }));
+    el.dispatchEvent(new win.Event('blur', { bubbles: true }));
   };
   const inputs = Array.from(doc.querySelectorAll('input')).filter((el) => {
     const s = String(el.value || el.placeholder || el.getAttribute('aria-label') || '');
@@ -5933,18 +5958,18 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
   await sleep(2500);
   const clicked = await clickExactButton(looksLikeReviewExcelDownload, 10000);
   await sleep(800);
-  const afterDownloadClickText = document.body?.innerText || '';
+  const afterDownloadClickText = doc.body?.innerText || '';
   const noReviews = /해당\s*(날짜|기간).*리뷰가\s*없|리뷰가\s*없습니다|조회된\s*리뷰가\s*없|검색\s*결과가\s*없/i.test(afterDownloadClickText);
   if (noReviews) {
     const acknowledged = await clickExactButton((x) => x.text === '확인' || x.text === '닫기', 5000);
-    return { ok: true, clicked, acknowledged, no_reviews: true, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, title, body_sample: afterDownloadClickText.slice(0, 700), error: null, via: 'smartstore_review_excel_cdp' };
+    return { ok: true, clicked, acknowledged, no_reviews: true, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, frame_url: resolved.url, title, body_sample: afterDownloadClickText.slice(0, 700), error: null, via: 'smartstore_review_excel_cdp' };
   }
   const confirmed = /리뷰\s*다운로드|다운로드.*계속|계속하시겠습니까|활용에\s*유의/i.test(afterDownloadClickText)
     ? await clickExactButton((x) => x.text === '확인' || x.text === '동의' || x.text === '계속', 5000)
     : false;
   await sleep(1000);
   const button_sample = controls().slice(-30).map((el) => norm(textOf(el)).slice(0, 80)).filter(Boolean);
-  return { ok: clicked, clicked, confirmed, searched, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, title, body_sample: (document.body?.innerText || bodyText).slice(0, 700), button_sample, error: clicked ? null : 'review_excel_download_button_not_found', via: 'smartstore_review_excel_cdp' };
+  return { ok: clicked, clicked, confirmed, searched, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, frame_url: resolved.url, title, body_sample: (doc.body?.innerText || bodyText).slice(0, 700), button_sample, error: clicked ? null : 'review_excel_download_button_not_found', via: 'smartstore_review_excel_cdp' };
 })()
 "@
 	$evaluated = @(Invoke-CdpEvaluate -port $port -expression $expression -timeoutMs 60000) | Select-Object -Last 1

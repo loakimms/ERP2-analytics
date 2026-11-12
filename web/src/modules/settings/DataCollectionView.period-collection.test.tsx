@@ -100,10 +100,10 @@ describe('DataCollectionView period collection contracts', () => {
 			return new Response(
 				JSON.stringify({
 					ok: true,
-					agentVersion: '2026.11.12-review-excel-download-selector',
-					agentManageNo: '20261112-2352',
-					collectorVersion: '2026.11.12-review-excel-download-selector',
-					collectorManageNo: '20261112-2352',
+					agentVersion: '2026.11.13-review-excel-iframe-document',
+					agentManageNo: '20261113-0045',
+					collectorVersion: '2026.11.13-review-excel-iframe-document',
+					collectorManageNo: '20261113-0045',
 				}),
 				{ status: 200 },
 			);

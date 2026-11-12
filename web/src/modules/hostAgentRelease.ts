@@ -1,11 +1,12 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.11.12-review-excel-download-selector';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261112-2352';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.11.13-review-excel-iframe-document';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261113-0045';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
 export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string; manageNo: string }> = [
 	{ version: '2026.11.12-purchase-query-path-basis', manageNo: '20261112-1810' },
 	{ version: '2026.11.12-review-excel-download-selector', manageNo: '20261112-2352' },
+	{ version: '2026.11.13-review-excel-iframe-document', manageNo: '20261113-0045' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =
