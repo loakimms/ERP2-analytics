@@ -300,7 +300,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 					<option value="custom">직접</option>
 				</select>}
 
-				{props.fixedCompareLabel || value.compareMode !== 'custom' ? null : (
+				{props.fixedCompareLabel ? null : (
 					<button
 						type="button"
 						className="btn-ghost"

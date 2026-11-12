@@ -139,6 +139,7 @@ describe('PurchaseKeywordsView', () => {
 		expect(await screen.findByText('237')).toBeTruthy();
 		expect(await screen.findByText('945,000원')).toBeTruthy();
 		expect((await screen.findAllByText('수자타')).length).toBeGreaterThan(0);
+		expect(await screen.findByRole('button', { name: '수자타 유입채널 펼치기' })).toBeTruthy();
 		expect(await screen.findByRole('table', { name: 'purchase-keywords-query-table' })).toBeTruthy();
 	});
 

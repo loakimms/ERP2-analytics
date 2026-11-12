@@ -134,6 +134,8 @@ describe('AdsDateControls', () => {
 
 		render(<AdsDateControls value={base} onChange={onChange} />);
 
+		expect(screen.getByRole('button', { name: 'compare-date-range' })).toBeTruthy();
+
 		fireEvent.change(screen.getByTitle('비교 기준'), { target: { value: 'custom' } });
 		expect(screen.getByRole('dialog', { name: '비교 기간 선택' })).toBeTruthy();
 

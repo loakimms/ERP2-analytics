@@ -547,7 +547,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 							{topRows.map((row) => {
 								const expandableChildren = row.children || [];
 								const isExpanded = Boolean(expandedKeywords[row.search_keyword]);
-								const canExpand = expandableChildren.length > 1 || expandableChildren.some((child) => child.path_level1 !== '채널 미분류');
+								const canExpand = expandableChildren.length > 0;
 								return (
 									<React.Fragment key={row.search_keyword}>
 										<tr>
