@@ -27,6 +27,10 @@ type AggRow = {
 	source_file?: string | null;
 };
 
+type KeywordTreeRow = AggRow & {
+	children: AggRow[];
+};
+
 type VisitChannelRow = {
 	path_level1: string;
 	visit_count: number;
@@ -95,6 +99,49 @@ function aggregateRows(rows: PurchaseQueryRow[]): AggRow[] {
 	}));
 }
 
+function aggregateKeywordTree(rows: PurchaseQueryRow[]): KeywordTreeRow[] {
+	const byKeyword = new Map<string, PurchaseQueryRow[]>();
+	for (const row of rows || []) {
+		const keyword = String(row.search_keyword || '').trim() || '(검색어 없음)';
+		const list = byKeyword.get(keyword) || [];
+		list.push(row);
+		byKeyword.set(keyword, list);
+	}
+	return Array.from(byKeyword.entries()).map(([keyword, keywordRows]) => {
+		const total = aggregateRows(keywordRows).reduce(
+			(acc, row) => {
+				acc.visit_count += row.visit_count;
+				acc.payment_count += row.payment_count;
+				acc.sales_amount_gross += row.sales_amount_gross;
+				if (!acc.source_file && row.source_file) acc.source_file = row.source_file;
+				return acc;
+			},
+			{
+				search_keyword: keyword,
+				path_level1: '전체',
+				visit_count: 0,
+				payment_count: 0,
+				conversion_rate: null,
+				sales_amount_gross: 0,
+				payment_unit_price: null,
+				source_file: null,
+			} as AggRow,
+		);
+		const children = aggregateRows(keywordRows)
+			.map((row) => ({
+				...row,
+				path_level1: row.path_level1 === '전체' ? '채널 미분류' : row.path_level1,
+			}))
+			.sort((a, b) => b.sales_amount_gross - a.sales_amount_gross);
+		return {
+			...total,
+			conversion_rate: calcRate(total.payment_count, total.visit_count),
+			payment_unit_price: calcUnitPrice(total.sales_amount_gross, total.payment_count),
+			children,
+		};
+	});
+}
+
 function aggregateVisitChannels(rows: any[]): VisitChannelRow[] {
 	const m = new Map<string, { path_level1: string; visit_count: number; payment_count: number; sales_amount: number }>();
 	for (const row of rows || []) {
@@ -152,6 +199,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const [pathFilter, setPathFilter] = useState<string>('');
 	const [sortKey, setSortKey] = useState<SortKey>('sales_amount_gross');
 	const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+	const [expandedKeywords, setExpandedKeywords] = useState<Record<string, boolean>>({});
 	const [uploadState, setUploadState] = useState<{ busy: boolean; message: string | null }>({ busy: false, message: null });
 	const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -250,8 +298,8 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 		payment_unit_price: null,
 	};
 
-	const aggregatedRows = useMemo(() => aggregateRows(detailRows), [detailRows]);
-	const sortedRows = useMemo(() => sortRows(aggregatedRows, sortKey, sortDir), [aggregatedRows, sortKey, sortDir]);
+	const aggregatedRows = useMemo(() => aggregateKeywordTree(detailRows), [detailRows]);
+	const sortedRows = useMemo(() => sortRows(aggregatedRows, sortKey, sortDir) as KeywordTreeRow[], [aggregatedRows, sortKey, sortDir]);
 	const topRows = useMemo(() => sortedRows.slice(0, 20), [sortedRows]);
 	const pathOptions = useMemo(() => Array.from(new Set(detailRows.map((r) => String(r.path_level1 || '전체')).filter(Boolean))).sort(), [detailRows]);
 	const latestSourceFile = useMemo(() => detailRows.find((r) => r.source_file)?.source_file || dailyRows.find((r) => r.source_file)?.source_file || '', [detailRows, dailyRows]);
@@ -496,17 +544,52 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 							</tr>
 						</thead>
 						<tbody>
-							{topRows.map((row) => (
-								<tr key={`${row.search_keyword}-${row.path_level1}`}>
-									<td className="cell-ellipsis">{row.search_keyword}</td>
-									<td className="cell-ellipsis">{row.path_level1}</td>
-									<td className="num">{fmtInt(row.visit_count)}</td>
-									<td className="num">{fmtInt(row.payment_count)}</td>
-									<td className="num">{fmtRate(row.conversion_rate)}</td>
-									<td className="num">{fmtWon(row.sales_amount_gross)}</td>
-									<td className="num">{fmtWon(row.payment_unit_price)}</td>
-								</tr>
-							))}
+							{topRows.map((row) => {
+								const expandableChildren = row.children || [];
+								const isExpanded = Boolean(expandedKeywords[row.search_keyword]);
+								const canExpand = expandableChildren.length > 1 || expandableChildren.some((child) => child.path_level1 !== '채널 미분류');
+								return (
+									<React.Fragment key={row.search_keyword}>
+										<tr>
+											<td className="cell-ellipsis">
+												{canExpand ? (
+													<button
+														type="button"
+														className="btn-ghost"
+														aria-label={`${row.search_keyword} 유입채널 ${isExpanded ? '접기' : '펼치기'}`}
+														onClick={() => setExpandedKeywords((prev) => ({ ...prev, [row.search_keyword]: !prev[row.search_keyword] }))}
+														style={{ padding: '1px 6px', marginRight: 6, fontWeight: 900 }}
+													>
+														{isExpanded ? '-' : '+'}
+													</button>
+												) : (
+													<span style={{ display: 'inline-block', width: 30 }} />
+												)}
+												{row.search_keyword}
+											</td>
+											<td className="cell-ellipsis">전체</td>
+											<td className="num">{fmtInt(row.visit_count)}</td>
+											<td className="num">{fmtInt(row.payment_count)}</td>
+											<td className="num">{fmtRate(row.conversion_rate)}</td>
+											<td className="num">{fmtWon(row.sales_amount_gross)}</td>
+											<td className="num">{fmtWon(row.payment_unit_price)}</td>
+										</tr>
+										{isExpanded
+											? expandableChildren.map((child) => (
+												<tr key={`${row.search_keyword}-${child.path_level1}`} style={{ background: 'rgba(15,23,42,0.45)' }}>
+													<td className="cell-ellipsis" style={{ color: '#94a3b8', paddingLeft: 38 }}>└</td>
+													<td className="cell-ellipsis">{child.path_level1}</td>
+													<td className="num">{fmtInt(child.visit_count)}</td>
+													<td className="num">{fmtInt(child.payment_count)}</td>
+													<td className="num">{fmtRate(child.conversion_rate)}</td>
+													<td className="num">{fmtWon(child.sales_amount_gross)}</td>
+													<td className="num">{fmtWon(child.payment_unit_price)}</td>
+												</tr>
+											))
+											: null}
+									</React.Fragment>
+								);
+							})}
 							{topRows.length === 0 ? (
 								<tr>
 									<td colSpan={7} style={{ padding: 10, color: '#94a3b8' }}>

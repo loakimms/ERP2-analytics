@@ -200,7 +200,7 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
             pending = main._collection_pending_summary(db, "purchase_keywords")
 
         self.assertTrue(pending["has_pending"])
-        self.assertEqual(pending["missing_segments"], [[expected_from.isoformat(), (target - timedelta(days=1)).isoformat()]])
+        self.assertEqual(pending["missing_segments"], [[expected_from.isoformat(), target.isoformat()]])
         self.assertEqual(pending["date_from"], expected_from.isoformat())
 
     def test_pending_summary_requires_daily_total_and_query_detail(self) -> None:
@@ -236,6 +236,26 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
                     date=first_day,
                     row_type="QUERY_DETAIL",
                     path_level1="전체",
+                    search_keyword="헤나",
+                    source="smartstore_query_cdp",
+                    visit_count=1,
+                    payment_count=0,
+                    sales_amount_gross=0,
+                )
+            )
+            db.commit()
+            pending = main._collection_pending_summary(db, "purchase_keywords")
+
+        self.assertTrue(pending["has_pending"])
+        self.assertEqual(pending["missing_date_count"], expected_count)
+        self.assertEqual(pending["missing_segments"], [[first_day.isoformat(), target.isoformat()]])
+
+        with SessionLocal() as db:
+            db.add(
+                NaverSmartstoreSearchQueryDaily(
+                    date=first_day,
+                    row_type="QUERY_DETAIL",
+                    path_level1="네이버 검색",
                     search_keyword="헤나",
                     source="smartstore_query_cdp",
                     visit_count=1,

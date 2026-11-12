@@ -2422,7 +2422,12 @@ function Invoke-PurchaseSearchQueryExcelDownload([int]$port, [string]$dateFrom, 
   if (fromPick !== "ok" || toPick !== "ok" || values[0] !== dot(dateFrom) || values[1] !== dot(dateTo)) {
     return fail({ human_action_required: true, human_action_reason: "date_filter_required", error: "date_pick_failed", pick_from: fromPick, pick_to: toPick, period_values: values });
   }
-  await clickExact("건수로보기", (el) => ancestorText(el).includes("조회기준") ? 10 : 0, 2500, doc);
+  const countBasis = await clickExact("건수로보기", (el) => ancestorText(el).includes("조회기준") ? 10 : 0, 2500, doc);
+  if (!countBasis) return fail({ error: "query_basis_not_found" });
+  note("click:건수로보기");
+  const pathBasis = await clickExact("검색어/경로", (el) => ancestorText(el).includes("분석기준") ? 10 : 0, 4000, doc);
+  if (!pathBasis) return fail({ error: "analysis_basis_not_found" });
+  note("click:검색어/경로");
   const searched = await clickExact("조회", (el) => ancestorText(el).includes("초기화") ? 10 : 1, 8000, doc);
   if (!searched) return fail({ error: "search_button_not_found" });
   await sleep(3500);

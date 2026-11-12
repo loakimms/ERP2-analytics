@@ -16602,14 +16602,15 @@ def _purchase_search_query_scan_start(target: date) -> date:
 def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1: date, *, raise_errors: bool = False) -> list[date]:
     """
     구매 키워드 검색어 성과 수집은 신규 Query 테이블만 완료 근거로 본다.
-    기존 Legacy 구매키워드/커머스 집계와 혼동하지 않고, DAILY_TOTAL과 QUERY_DETAIL이 모두 있는 날짜만 완료로 인정한다.
+    기존 Legacy 구매키워드/커머스 집계와 혼동하지 않고, DAILY_TOTAL과 QUERY_DETAIL이 모두 있어야 한다.
+    또한 검색어/경로 기준으로 내려받지 않아 path_level1이 `전체`뿐인 날짜는 재수집 대상으로 남긴다.
     """
     try:
         candidate_dates = set(_collection_date_list(d0, d1, max_days=3660))
         keyword_rows = db.execute(
             text(
                 """
-                select date as d, row_type, source
+                select date as d, row_type, source, path_level1
                 from naver_smartstore_search_query_daily
                 where date between :d0 and :d1
                 """
@@ -16625,9 +16626,12 @@ def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1:
             if d is None:
                 continue
             row_type = str(row.get("row_type") or "").strip().upper()
+            flags = complete_flags.setdefault(d, set())
             if row_type in {"DAILY_TOTAL", "QUERY_DETAIL"}:
-                complete_flags.setdefault(d, set()).add(row_type)
-        complete_dates = {d for d, flags in complete_flags.items() if {"DAILY_TOTAL", "QUERY_DETAIL"}.issubset(flags)}
+                flags.add(row_type)
+            if row_type == "QUERY_DETAIL" and str(row.get("path_level1") or "").strip() not in {"", "전체"}:
+                flags.add("QUERY_DETAIL_PATH")
+        complete_dates = {d for d, flags in complete_flags.items() if {"DAILY_TOTAL", "QUERY_DETAIL", "QUERY_DETAIL_PATH"}.issubset(flags)}
         return sorted(d for d in candidate_dates if d not in complete_dates)
     except Exception:
         if raise_errors:
