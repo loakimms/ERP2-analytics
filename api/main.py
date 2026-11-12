@@ -16231,7 +16231,9 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         target = _today_kst() - timedelta(days=1)
         if task_id == "purchase_keywords":
             target = min(target, _purchase_search_query_latest_collectable_date())
-        scan_from = max(target - timedelta(days=GFA_PENDING_LOOKBACK_DAYS - 1), _gfa_ui_min_report_date(_today_kst())) if task_id == "gfa_performance_daily" else target - timedelta(days=119)
+            scan_from = _purchase_search_query_scan_start(target)
+        else:
+            scan_from = max(target - timedelta(days=GFA_PENDING_LOOKBACK_DAYS - 1), _gfa_ui_min_report_date(_today_kst())) if task_id == "gfa_performance_daily" else target - timedelta(days=119)
     pending: set[date] = set()
     by_table: dict[str, list[str]] = {}
     collection_errors: dict[str, str] = {}
@@ -16261,7 +16263,7 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         )
         try:
             min_date = _collection_table_min_date(db, table)
-            d0 = scan_from if task_id == "gfa_performance_daily" else max(scan_from, min_date) if min_date else scan_from
+            d0 = scan_from if task_id in {"gfa_performance_daily", "purchase_keywords"} else max(scan_from, min_date) if min_date else scan_from
             if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily":
                 gfa_missing_units_by_date = _collection_gfa_performance_missing_units(db, d0, target, require_payload=True)
                 missing = sorted(gfa_missing_units_by_date.keys())
@@ -16583,6 +16585,7 @@ def _collection_gfa_performance_missing_dates(
 PURCHASE_KEYWORD_COMPLETE_SOURCES = ("smartstore_cdp", "purchase_upload")
 PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES = ("smartstore_query_cdp", "smartstore_query_upload")
 PURCHASE_SEARCH_QUERY_COLLECTION_LAG_DAYS = 2
+PURCHASE_SEARCH_QUERY_COLLECTION_START_DATE = date(2026, 10, 30)
 ADS_SEARCHWORD_COMPLETE_SOURCES = ("ui_csv_upload",)
 ADS_CREATIVE_COMPLETE_SOURCES = ("searchad_api", "creative_upload")
 
@@ -16590,6 +16593,10 @@ ADS_CREATIVE_COMPLETE_SOURCES = ("searchad_api", "creative_upload")
 def _purchase_search_query_latest_collectable_date() -> date:
     # 스마트스토어 검색어 성과 화면은 어제 데이터가 아직 비활성일 수 있어 기본 수집은 2일 전까지만 잡는다.
     return _today_kst() - timedelta(days=PURCHASE_SEARCH_QUERY_COLLECTION_LAG_DAYS)
+
+
+def _purchase_search_query_scan_start(target: date) -> date:
+    return max(target - timedelta(days=119), PURCHASE_SEARCH_QUERY_COLLECTION_START_DATE)
 
 
 def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1: date, *, raise_errors: bool = False) -> list[date]:
@@ -16685,10 +16692,10 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
     meta = COLLECTION_TASK_REGISTRY.get(task_id) or {}
     if task_id == "purchase_keywords":
         target = min(target, _purchase_search_query_latest_collectable_date())
-        scan_start = target - timedelta(days=119)
+        scan_start = _purchase_search_query_scan_start(target)
         missing_dates = _collection_purchase_keyword_missing_source_dates(db, scan_start, target, raise_errors=True)
         if missing_dates:
-            start = max(min(missing_dates), target - timedelta(days=119))
+            start = max(min(missing_dates), scan_start)
             return payload.model_copy(update={"date": None, "date_from": start, "date_to": target})
     if task_id == "review_daily_backfill":
         scan_start = target - timedelta(days=364)
