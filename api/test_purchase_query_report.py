@@ -160,7 +160,7 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
         import main
         from db import SessionLocal
 
-        target = main._today_kst() - timedelta(days=1)
+        target = main._purchase_search_query_latest_collectable_date()
         expected_from = target - timedelta(days=119)
         with SessionLocal() as db:
             pending = main._collection_pending_summary(db, "purchase_keywords")
@@ -171,11 +171,11 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
         self.assertIn("naver_smartstore_search_query_daily", pending["missing_dates_by_table"])
         self.assertNotIn("collection_errors", pending)
 
-    def test_pending_summary_counts_saved_daily_total_without_query_detail_double_counting(self) -> None:
+    def test_pending_summary_requires_daily_total_and_query_detail(self) -> None:
         import main
         from db import NaverSmartstoreSearchQueryDaily, SessionLocal
 
-        target = main._today_kst() - timedelta(days=1)
+        target = main._purchase_search_query_latest_collectable_date()
         first_day = target - timedelta(days=119)
         with SessionLocal() as db:
             db.add(
@@ -194,6 +194,26 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
             pending = main._collection_pending_summary(db, "purchase_keywords")
 
         self.assertTrue(pending["has_pending"])
+        self.assertEqual(pending["missing_date_count"], 120)
+        self.assertEqual(pending["missing_segments"], [[first_day.isoformat(), target.isoformat()]])
+
+        with SessionLocal() as db:
+            db.add(
+                NaverSmartstoreSearchQueryDaily(
+                    date=first_day,
+                    row_type="QUERY_DETAIL",
+                    path_level1="전체",
+                    search_keyword="헤나",
+                    source="smartstore_query_cdp",
+                    visit_count=1,
+                    payment_count=0,
+                    sales_amount_gross=0,
+                )
+            )
+            db.commit()
+            pending = main._collection_pending_summary(db, "purchase_keywords")
+
+        self.assertTrue(pending["has_pending"])
         self.assertEqual(pending["missing_date_count"], 119)
         self.assertEqual(pending["missing_segments"], [[(first_day + timedelta(days=1)).isoformat(), target.isoformat()]])
 
@@ -202,13 +222,30 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
         from db import SessionLocal
 
         with SessionLocal() as db:
-            with patch("main._collection_table_missing_dates", side_effect=RuntimeError("boom")):
+            with patch("main._collection_purchase_keyword_missing_source_dates", side_effect=RuntimeError("boom")):
                 pending = main._collection_pending_summary(db, "purchase_keywords")
 
         self.assertTrue(pending["has_pending"])
         self.assertEqual(pending["missing_date_count"], 0)
         self.assertEqual(pending["collection_status"], "error")
         self.assertIn("naver_smartstore_search_query_daily", pending["collection_errors"])
+
+    def test_purchase_keyword_run_rejects_dates_after_latest_collectable(self) -> None:
+        import main
+
+        latest = main._purchase_search_query_latest_collectable_date()
+        payload = main.CollectionRunPayload(
+            mode="manual",
+            force=True,
+            date_from=latest + timedelta(days=1),
+            date_to=latest + timedelta(days=1),
+        )
+
+        result = main._collection_execute_task("purchase_keywords", payload, run_mode="manual")
+
+        self.assertFalse(result["queued"])
+        self.assertEqual(result["reason"], "no_collectable_purchase_keyword_cdp_dates")
+        self.assertEqual(result["latest_collectable_date"], latest.isoformat())
 
 
 class PurchaseQueryUploadApiTest(unittest.TestCase):

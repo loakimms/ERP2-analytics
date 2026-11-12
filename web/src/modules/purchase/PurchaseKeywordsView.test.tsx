@@ -1,7 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { fireEvent } from '@testing-library/react';
 import axios from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { PurchaseKeywordsView } from './PurchaseKeywordsQueryView';
@@ -51,7 +50,7 @@ describe('PurchaseKeywordsView', () => {
 		});
 	};
 
-	it('상품ID 필터는 노출하지 않고, 엑셀업로드 버튼을 노출한다', async () => {
+	it('상품ID 필터와 수집 실행 버튼은 노출하지 않고, 엑셀업로드 버튼과 수집 메뉴 안내를 노출한다', async () => {
 		const axiosAny = axios as any;
 		mockQueryApis(axiosAny);
 
@@ -63,40 +62,12 @@ describe('PurchaseKeywordsView', () => {
 
 		// 엑셀업로드 버튼(데이터와 무관하게 노출)
 		expect(await screen.findByRole('button', { name: '엑셀업로드' })).toBeTruthy();
-		// 자동 수집 버튼(데이터와 무관하게 노출)
-		expect(await screen.findByRole('button', { name: '자동수집(어제)' })).toBeTruthy();
-		expect(await screen.findByRole('button', { name: '수동수집(기간)' })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: '자동수집(어제)' })).toBeNull();
+		expect(screen.queryByRole('button', { name: '수동수집(기간)' })).toBeNull();
+		expect(await screen.findByText('수집 실행은 설정 > 수집 메뉴의 구매 키워드 카드에서 관리합니다.')).toBeTruthy();
 
 		// 상세 필터에 상품ID 입력/라벨이 없어야 함
 		expect(screen.queryByText('상품ID')).toBeNull();
-	});
-
-	it('자동수집(어제) 버튼을 누르면 수집 API를 호출하고 결과 패널을 표시한다', async () => {
-		const axiosAny = axios as any;
-		mockQueryApis(axiosAny);
-		(axiosAny.post as any).mockResolvedValue({
-			data: {
-				ok: true,
-				status: 'SUCCESS',
-				date: '2026-03-08',
-				result: { ok: true, processed_dates: ['2026-03-08'], raw_upserted_total: 3, fact_rows_by_date: { '2026-03-08': 2 }, errors: {} },
-			},
-		});
-
-		render(
-			<MemoryRouter>
-				<PurchaseKeywordsView apiBaseUrl="http://localhost:9999" />
-			</MemoryRouter>,
-		);
-
-		const btn = await screen.findByRole('button', { name: '자동수집(어제)' });
-		fireEvent.click(btn);
-
-		// API 호출
-		expect((axiosAny.post as any).mock.calls.some((c: any[]) => String(c?.[0] ?? '').includes('/purchase/keywords/sync/yesterday'))).toBe(true);
-
-		// 결과 패널 표시
-		expect(await screen.findByText('Host Agent 수집 결과')).toBeTruthy();
 	});
 
 	it('query API의 신규 지표를 표시한다', async () => {

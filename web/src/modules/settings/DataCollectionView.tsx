@@ -1405,6 +1405,12 @@ function yesterdayYmd(): string {
 	return localYmd(d);
 }
 
+function purchaseQueryLatestCollectableYmd(): string {
+	const d = new Date();
+	d.setDate(d.getDate() - 2);
+	return localYmd(d);
+}
+
 function ymdDays(from: string, to: string): number {
 	const a = Date.parse(`${from}T00:00:00Z`);
 	const b = Date.parse(`${to}T00:00:00Z`);
@@ -1436,6 +1442,10 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const y = yesterdayYmd();
 		return { from: y, to: y };
 	});
+	const [purchaseQueryRange, setPurchaseQueryRange] = useState<{ from: string; to: string }>(() => {
+		const y = purchaseQueryLatestCollectableYmd();
+		return { from: y, to: y };
+	});
 	const [tasks, setTasks] = useState<CollectionTask[]>([]);
 	const hasVisitTask = tasks.some((t) => t.task_id === STORE_VISIT_TASK_ID);
 	useEffect(() => {
@@ -1447,6 +1457,16 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		}, 300);
 		return () => window.clearTimeout(timer);
 	}, [visitQuery?.from, visitQuery?.to, hasVisitTask]);
+	useEffect(() => {
+		const task = tasks.find((t) => t.task_id === 'purchase_keywords');
+		const pending = task?.pending_collection;
+		const from = String(pending?.date_from || '').trim();
+		const to = String(pending?.date_to || '').trim();
+		if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+			const latest = purchaseQueryLatestCollectableYmd();
+			setPurchaseQueryRange({ from, to: to > latest ? latest : to });
+		}
+	}, [tasks]);
 	const [jobs, setJobs] = useState<CollectionJob[]>([]);
 	const [coverage, setCoverage] = useState<CollectionTasksResponse['coverage']>({});
 	const [loading, setLoading] = useState(false);
@@ -3163,6 +3183,66 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										</button>
 									) : null}
 								</div>
+								{task.task_id === 'purchase_keywords' ? (() => {
+									const maxYmd = purchaseQueryLatestCollectableYmd();
+									const rangeProblem =
+										!purchaseQueryRange.from || !purchaseQueryRange.to
+											? '수집 기간을 선택하세요.'
+											: purchaseQueryRange.from > purchaseQueryRange.to
+											? '시작일이 종료일보다 늦습니다.'
+											: purchaseQueryRange.to > maxYmd
+											? `구매키워드 검색어 성과는 ${maxYmd}까지 수집할 수 있습니다.`
+											: null;
+									return (
+										<div
+											data-testid="purchase-query-collect-panel"
+											style={{
+												display: 'grid',
+												gap: 8,
+												padding: '10px 12px',
+												borderRadius: 8,
+												border: '1px solid rgba(148, 163, 184, 0.25)',
+											}}
+										>
+											<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
+												<span style={{ minWidth: 72 }}>수집 기간</span>
+												<input
+													className="input"
+													type="date"
+													data-testid="purchase-query-from"
+													value={purchaseQueryRange.from}
+													max={maxYmd}
+													onChange={(e) => setPurchaseQueryRange((r) => ({ ...r, from: e.target.value }))}
+													style={{ width: 160 }}
+												/>
+												<span>~</span>
+												<input
+													className="input"
+													type="date"
+													data-testid="purchase-query-to"
+													value={purchaseQueryRange.to}
+													max={maxYmd}
+													onChange={(e) => setPurchaseQueryRange((r) => ({ ...r, to: e.target.value }))}
+													style={{ width: 160 }}
+												/>
+												<button
+													type="button"
+													className="btn-primary"
+													data-testid="purchase-query-run-range"
+													disabled={Boolean(rangeProblem) || !canRunInCurrentAccess || isRunning || canCancelActiveTask}
+													onClick={() => void runTask(task, { dateFrom: purchaseQueryRange.from, dateTo: purchaseQueryRange.to })}
+													title={rangeProblem || '저장 완료 날짜를 제외하고 누락 날짜만 Collector 작업으로 생성합니다.'}
+												>
+													기간 수집
+												</button>
+												<span style={{ fontSize: 12, color: '#86efac', fontWeight: 900 }}>누락 날짜만 수집(고정)</span>
+											</div>
+											<div style={{ fontSize: 12, color: rangeProblem ? '#fcd34d' : '#94a3b8', lineHeight: 1.5 }}>
+												{rangeProblem || '기존 검색어 성과가 완료 저장된 날짜는 다시 수집하지 않습니다. 스마트스토어 화면에서 아직 비활성일 수 있는 최근 날짜는 제외합니다.'}
+											</div>
+										</div>
+									);
+								})() : null}
 								{task.task_id === STORE_VISIT_TASK_ID ? (() => {
 									const maxYmd = yesterdayYmd();
 									const problem = storeVisitRangeProblem(visitRange.from, visitRange.to, maxYmd);

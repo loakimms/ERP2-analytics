@@ -16229,6 +16229,8 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         scan_from = target
     else:
         target = _today_kst() - timedelta(days=1)
+        if task_id == "purchase_keywords":
+            target = min(target, _purchase_search_query_latest_collectable_date())
         scan_from = max(target - timedelta(days=GFA_PENDING_LOOKBACK_DAYS - 1), _gfa_ui_min_report_date(_today_kst())) if task_id == "gfa_performance_daily" else target - timedelta(days=119)
     pending: set[date] = set()
     by_table: dict[str, list[str]] = {}
@@ -16263,6 +16265,8 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily":
                 gfa_missing_units_by_date = _collection_gfa_performance_missing_units(db, d0, target, require_payload=True)
                 missing = sorted(gfa_missing_units_by_date.keys())
+            elif task_id == "purchase_keywords" and table == "naver_smartstore_search_query_daily":
+                missing = _collection_purchase_keyword_missing_source_dates(db, d0, target, raise_errors=True)
             else:
                 missing = _collection_table_missing_dates(
                     db,
@@ -16578,50 +16582,49 @@ def _collection_gfa_performance_missing_dates(
 
 PURCHASE_KEYWORD_COMPLETE_SOURCES = ("smartstore_cdp", "purchase_upload")
 PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES = ("smartstore_query_cdp", "smartstore_query_upload")
+PURCHASE_SEARCH_QUERY_COLLECTION_LAG_DAYS = 2
 ADS_SEARCHWORD_COMPLETE_SOURCES = ("ui_csv_upload",)
 ADS_CREATIVE_COMPLETE_SOURCES = ("searchad_api", "creative_upload")
 
 
-def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1: date) -> list[date]:
+def _purchase_search_query_latest_collectable_date() -> date:
+    # 스마트스토어 검색어 성과 화면은 어제 데이터가 아직 비활성일 수 있어 기본 수집은 2일 전까지만 잡는다.
+    return _today_kst() - timedelta(days=PURCHASE_SEARCH_QUERY_COLLECTION_LAG_DAYS)
+
+
+def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1: date, *, raise_errors: bool = False) -> list[date]:
     """
-    구매 키워드 CDP 수집은 같은 fact 테이블의 commerce 집계(source=purchase_commerce_api)를
-    완료 데이터로 보면 안 된다.
-    매출 데이터가 있는 날짜 중 원본 키워드(smartstore_cdp 또는 사용자가 올린 purchase_upload)가 없는 날짜만 대상으로 삼는다.
+    구매 키워드 검색어 성과 수집은 신규 Query 테이블만 완료 근거로 본다.
+    기존 Legacy 구매키워드/커머스 집계와 혼동하지 않고, DAILY_TOTAL과 QUERY_DETAIL이 모두 있는 날짜만 완료로 인정한다.
     """
     try:
-        sales_rows = db.execute(
+        candidate_dates = set(_collection_date_list(d0, d1, max_days=3660))
+        keyword_rows = db.execute(
             text(
                 """
-                select date::date as d
-                from naver_commerce_product_sales_daily
-                where date::date between :d0 and :d1
-                group by date::date
-                having count(*) > 0
+                select date as d, row_type, source
+                from naver_smartstore_search_query_daily
+                where date between :d0 and :d1
                 """
             ),
             {"d0": d0, "d1": d1},
         ).mappings().all()
-        sales_dates = {_collection_parse_date(r.get("d")) for r in sales_rows}
-        sales_dates = {d for d in sales_dates if d is not None}
-        if not sales_dates:
-            return []
-        keyword_rows = db.execute(
-            text(
-                """
-                select date::date as d
-                from naver_smartstore_search_query_daily
-                where date::date between :d0 and :d1
-                  and source = any(:sources)
-                group by date::date
-                having count(*) > 0
-                """
-            ),
-            {"d0": d0, "d1": d1, "sources": list(PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES)},
-        ).mappings().all()
-        keyword_dates = {_collection_parse_date(r.get("d")) for r in keyword_rows}
-        keyword_dates = {d for d in keyword_dates if d is not None}
-        return sorted(d for d in sales_dates if d not in keyword_dates)
+        complete_flags: dict[date, set[str]] = {}
+        complete_sources = set(PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES)
+        for row in keyword_rows:
+            if str(row.get("source") or "").strip() not in complete_sources:
+                continue
+            d = _collection_parse_date(row.get("d"))
+            if d is None:
+                continue
+            row_type = str(row.get("row_type") or "").strip().upper()
+            if row_type in {"DAILY_TOTAL", "QUERY_DETAIL"}:
+                complete_flags.setdefault(d, set()).add(row_type)
+        complete_dates = {d for d, flags in complete_flags.items() if {"DAILY_TOTAL", "QUERY_DETAIL"}.issubset(flags)}
+        return sorted(d for d in candidate_dates if d not in complete_dates)
     except Exception:
+        if raise_errors:
+            raise
         return []
 
 
@@ -16681,8 +16684,9 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
     target = _today_kst() - timedelta(days=1)
     meta = COLLECTION_TASK_REGISTRY.get(task_id) or {}
     if task_id == "purchase_keywords":
+        target = min(target, _purchase_search_query_latest_collectable_date())
         scan_start = target - timedelta(days=119)
-        missing_dates = _collection_purchase_keyword_missing_source_dates(db, scan_start, target)
+        missing_dates = _collection_purchase_keyword_missing_source_dates(db, scan_start, target, raise_errors=True)
         if missing_dates:
             start = max(min(missing_dates), target - timedelta(days=119))
             return payload.model_copy(update={"date": None, "date_from": start, "date_to": target})
@@ -16744,6 +16748,8 @@ def _collection_persistence_summary(db: Session, task_id: str, d0: date, d1: dat
         missing = (
             []
             if table in COLLECTION_EVENT_TABLES
+            else _collection_purchase_keyword_missing_source_dates(db, d0, d1, raise_errors=True)
+            if task_id == "purchase_keywords" and table == "naver_smartstore_search_query_daily"
             else _collection_gfa_performance_missing_dates(db, d0, d1)
             if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily"
             else _collection_table_missing_dates(db, table, d0, d1, source=source_filter, sources=source_filters)
@@ -19328,22 +19334,36 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
             ),
         }
     if task_id == "purchase_keywords":
-        dates = _collection_date_list(date_from, date_to, max_days=120)
-        manual_requested = str(payload.mode or "").strip().lower() == "manual"
-        if not payload.force and not manual_requested and not _collection_has_explicit_dates(payload):
-            with SessionLocal() as db:
-                missing_set = set(_collection_purchase_keyword_missing_source_dates(db, date_from, date_to))
-            dates = [d for d in dates if d in missing_set]
+        latest_collectable = _purchase_search_query_latest_collectable_date()
+        effective_to = min(date_to, latest_collectable)
+        if date_from > effective_to:
+            return {
+                "queued": False,
+                "reason": "no_collectable_purchase_keyword_cdp_dates",
+                "date_from": date_from.isoformat(),
+                "date_to": date_to.isoformat(),
+                "latest_collectable_date": latest_collectable.isoformat(),
+            }
+        dates = _collection_date_list(date_from, effective_to, max_days=120)
+        with SessionLocal() as db:
+            missing_set = set(_collection_purchase_keyword_missing_source_dates(db, date_from, effective_to, raise_errors=True))
+        dates = [d for d in dates if d in missing_set]
         urls = [_purchase_keywords_cdp_url(d) for d in dates]
         if not urls:
-            return {"queued": False, "reason": "no_missing_purchase_keyword_cdp_dates", "date_from": date_from.isoformat(), "date_to": date_to.isoformat()}
+            return {
+                "queued": False,
+                "reason": "no_missing_purchase_keyword_cdp_dates",
+                "date_from": date_from.isoformat(),
+                "date_to": effective_to.isoformat(),
+                "latest_collectable_date": latest_collectable.isoformat(),
+            }
         job = create_page_metrics_collector_job(
             PageMetricsCollectorJobCreate(
                 urls=urls,
                 mode="purchase_search_query_cdp",
                 target_date=target.isoformat(),
                 date_from=date_from.isoformat(),
-                date_to=date_to.isoformat(),
+                date_to=effective_to.isoformat(),
                 created_by_device_id=collector_device_id,
             )
         )
@@ -19351,7 +19371,9 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
             "queued": True,
             "collector_job": job,
             "date_from": date_from.isoformat(),
-            "date_to": date_to.isoformat(),
+            "date_to": effective_to.isoformat(),
+            "requested_date_to": date_to.isoformat(),
+            "latest_collectable_date": latest_collectable.isoformat(),
             "runtime": "collector_pc",
             "message": "Host Agent background worker will collect SmartStore purchase keywords.",
         }

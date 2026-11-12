@@ -7,8 +7,6 @@ import { readInitialPurchaseKeywordsNavigationQuery } from '../../shared/navigat
 import {
 	fetchPurchaseKeywordsQueryDaily,
 	fetchPurchaseKeywordsQueryDashboard,
-	syncPurchaseKeywords,
-	syncPurchaseKeywordsYesterday,
 	uploadPurchaseKeywordsQueryReport,
 	type PurchaseQueryDashboard,
 	type PurchaseQueryRow,
@@ -124,7 +122,6 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const [sortKey, setSortKey] = useState<SortKey>('sales_amount_gross');
 	const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 	const [uploadState, setUploadState] = useState<{ busy: boolean; message: string | null }>({ busy: false, message: null });
-	const [syncState, setSyncState] = useState<{ busy: boolean; message: string | null; result: any | null }>({ busy: false, message: null, result: null });
 	const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
 	const productParam = initialNavigationQuery.productName;
@@ -260,30 +257,6 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 		[props.apiBaseUrl, fromYmd, toYmdValue, refresh],
 	);
 
-	const runSyncYesterday = useCallback(async () => {
-		setSyncState({ busy: true, message: '자동수집(어제) 실행 중...', result: null });
-		try {
-			const result = await syncPurchaseKeywordsYesterday({ apiBaseUrl: props.apiBaseUrl });
-			setSyncState({ busy: false, message: `자동수집 완료: ${String(result?.status || 'DONE')}`, result });
-			await refresh();
-		} catch (e: any) {
-			const msg = String(e?.response?.data?.detail ?? e?.message ?? e ?? '자동수집 실패');
-			setSyncState({ busy: false, message: `자동수집 실패: ${msg}`, result: null });
-		}
-	}, [props.apiBaseUrl, refresh]);
-
-	const runSyncRange = useCallback(async () => {
-		setSyncState({ busy: true, message: `수동수집 실행 중... (${fromYmd}~${toYmdValue})`, result: null });
-		try {
-			const result = await syncPurchaseKeywords({ apiBaseUrl: props.apiBaseUrl, from: fromYmd, to: toYmdValue });
-			setSyncState({ busy: false, message: `수동수집 완료: ${String(result?.status || 'DONE')}`, result });
-			await refresh();
-		} catch (e: any) {
-			const msg = String(e?.response?.data?.detail ?? e?.message ?? e ?? '수동수집 실패');
-			setSyncState({ busy: false, message: `수동수집 실패: ${msg}`, result: null });
-		}
-	}, [props.apiBaseUrl, fromYmd, toYmdValue, refresh]);
-
 	const toggleSort = (nextKey: SortKey) => {
 		if (sortKey === nextKey) {
 			setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -349,12 +322,6 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 							<button type="button" className="btn-primary pk-upload-btn" onClick={() => uploadInputRef.current?.click()} disabled={uploadState.busy}>
 								엑셀업로드
 							</button>
-							<button type="button" className="btn-ghost pk-upload-btn" onClick={() => void runSyncYesterday()} disabled={syncState.busy}>
-								자동수집(어제)
-							</button>
-							<button type="button" className="btn-ghost pk-upload-btn" onClick={() => void runSyncRange()} disabled={syncState.busy}>
-								수동수집(기간)
-							</button>
 						</div>
 					</div>
 					<div className="pk-topbar-right">
@@ -364,7 +331,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 					</div>
 				</div>
 				<div className="pk-status">
-					<div className="pk-status-left">{uploadState.message || syncState.message || '네이버 store-analytics/query 검색어 성과 기준입니다.'}</div>
+					<div className="pk-status-left">{uploadState.message || '수집 실행은 설정 > 수집 메뉴의 구매 키워드 카드에서 관리합니다.'}</div>
 					<div className="pk-status-right">
 						{fromYmd} ~ {toYmdValue} · 출처 {dashboard?.source_used || '-'}
 					</div>
@@ -516,12 +483,6 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 				</div>
 			</div>
 
-			{syncState.result ? (
-				<div className="card" style={{ marginTop: 12 }}>
-					<div className="card-title">Host Agent 수집 결과</div>
-					<div className="card-caption">상태: {String(syncState.result?.status || syncState.result?.job?.status || 'DONE')}</div>
-				</div>
-			) : null}
 		</div>
 	);
 }
