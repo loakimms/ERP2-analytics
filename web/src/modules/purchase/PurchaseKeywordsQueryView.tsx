@@ -303,9 +303,22 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 	const topRows = useMemo(() => sortedRows.slice(0, 20), [sortedRows]);
 	const pathOptions = useMemo(() => Array.from(new Set(detailRows.map((r) => String(r.path_level1 || '전체')).filter(Boolean))).sort(), [detailRows]);
 	const latestSourceFile = useMemo(() => detailRows.find((r) => r.source_file)?.source_file || dailyRows.find((r) => r.source_file)?.source_file || '', [detailRows, dailyRows]);
+	const fallbackDailyRows = useMemo(() => {
+		const m = new Map<string, { date: string; visit_count: number; payment_count: number; sales_amount_gross: number }>();
+		for (const row of detailRows || []) {
+			const d = String(row.date || '').trim();
+			if (!d) continue;
+			const prev = m.get(d) || { date: d, visit_count: 0, payment_count: 0, sales_amount_gross: 0 };
+			prev.visit_count += Number(row.visit_count) || 0;
+			prev.payment_count += Number(row.payment_count) || 0;
+			prev.sales_amount_gross += Number(row.sales_amount_gross) || 0;
+			m.set(d, prev);
+		}
+		return Array.from(m.values());
+	}, [detailRows]);
 	const chartRows = useMemo(
 		() =>
-			[...dailyRows]
+			[...(dailyRows.length ? dailyRows : fallbackDailyRows)]
 				.sort((a, b) => String(a.date).localeCompare(String(b.date)))
 				.map((row) => ({
 					date: row.date,
@@ -313,7 +326,7 @@ export function PurchaseKeywordsView(props: { apiBaseUrl: string }): JSX.Element
 					결제건수: Number(row.payment_count) || 0,
 					판매금액: Number(row.sales_amount_gross) || 0,
 				})),
-		[dailyRows],
+		[dailyRows, fallbackDailyRows],
 	);
 
 	const uploadFile = useCallback(

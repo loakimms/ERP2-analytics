@@ -194,6 +194,36 @@ describe('PurchaseKeywordsView', () => {
 		expect(screen.queryByText('9,534,760원')).toBeNull();
 	});
 
+	it('DAILY_TOTAL 응답이 비어도 상세 데이터를 날짜별 합산해 기간별 추이를 표시한다', async () => {
+		const axiosAny = axios as any;
+		mockQueryApis(axiosAny, {
+			dashboard: {
+				ok: true,
+				from: '2026-11-05',
+				to: '2026-11-06',
+				store_id: 'default',
+				source_used: 'smartstore_query_cdp',
+				data_contract: 'store_search_query_performance_without_product_id',
+				totals: { visit_count: 30, payment_count: 3, conversion_rate: 10, sales_amount_gross: 120000, payment_unit_price: 40000 },
+				keywords: [],
+			},
+			detailRows: [
+				{ date: '2026-11-05', row_type: 'QUERY_DETAIL', path_level1: '네이버 광고', search_keyword: '헤나', visit_count: 10, payment_count: 1, conversion_rate: 10, calculated_conversion_rate: 10, sales_amount_gross: 40000, payment_unit_price: 40000, calculated_payment_unit_price: 40000 },
+				{ date: '2026-11-06', row_type: 'QUERY_DETAIL', path_level1: '네이버 검색', search_keyword: '헤나', visit_count: 20, payment_count: 2, conversion_rate: 10, calculated_conversion_rate: 10, sales_amount_gross: 80000, payment_unit_price: 40000, calculated_payment_unit_price: 40000 },
+			],
+			dailyRows: [],
+		});
+
+		render(
+			<MemoryRouter>
+				<PurchaseKeywordsView apiBaseUrl="http://localhost:9999" />
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText('기간별 성과 추이')).toBeTruthy();
+		expect(screen.queryByText('표시할 일별 데이터가 없습니다.')).toBeNull();
+	});
+
 	it('URL query로 받은 상품명/키워드 필터를 초기 반영한다', async () => {
 		const axiosAny = axios as any;
 		mockQueryApis(axiosAny);
