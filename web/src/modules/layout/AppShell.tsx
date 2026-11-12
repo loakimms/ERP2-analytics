@@ -110,6 +110,9 @@ const ReviewAnalysisOverviewView = lazy(
 const QnaManagementView = lazy(async () => await import('../reviews/QnaManagementView').then((m) => ({ default: m.QnaManagementView })));
 const QnaAnalysisView = lazy(async () => await import('../reviews/QnaAnalysisView').then((m) => ({ default: m.QnaAnalysisView })));
 const ReviewQnaTagCloudView = lazy(async () => await import('../reviews/ReviewQnaTagCloudView').then((m) => ({ default: m.ReviewQnaTagCloudView })));
+const KnowledgeManagementView = lazy(async () =>
+	await import('../knowledge/KnowledgeManagementView').then((m) => ({ default: m.KnowledgeManagementView })),
+);
 
 // ---------- Firebase Auth 헤더(런타임 안정성) ----------
 // NAS/로컬 공통으로 "Bearer 토큰이 필요한" 호출이 있으며,
@@ -237,6 +240,7 @@ type ActiveMenu =
 	| 'menu6-settings'
 	| 'menu7-sales'
 	| 'menu8-review-qa'
+	| 'menu11-sujata-ai'
 	| 'menu9-gfa'
 	| 'menu10-ai-content';
 
@@ -267,6 +271,7 @@ type SubMenuId =
 	| 'qna-management'
 	| 'qna-analysis'
 	| 'review-qna-tag-cloud'
+	| 'knowledge-management'
 	| 'campaigns-daily'
 	| 'adgroups-daily'
 	| 'creatives-daily'
@@ -334,6 +339,7 @@ const MENU_LIST: MenuConfig[] = [
 	{ id: 'menu4-rank', label: '검색·쇼핑 순위 분석' },
 	{ id: 'menu7-sales', label: '판매 분석' },
 	{ id: 'menu8-review-qa', label: '리뷰 Q&A' },
+	{ id: 'menu11-sujata-ai', label: '수자타 AI' },
 	{ id: 'menu5-research', label: 'SEO 분석' },
 	{ id: 'menu6-settings', label: '설정' },
 ];
@@ -365,6 +371,9 @@ const SUB_MENUS: Record<ActiveMenu, SubMenuConfig[]> = {
 		{ id: 'qna-management', label: 'Q&A 관리' },
 		{ id: 'qna-analysis', label: 'Q&A 분석' },
 		{ id: 'review-qna-tag-cloud', label: '태그 클라우드' },
+	],
+	'menu11-sujata-ai': [
+		{ id: 'knowledge-management', label: '지식 사전' },
 	],
 	'menu3-campaign': [
 		{ id: 'campaigns-daily', label: '캠페인 분석' },
@@ -523,6 +532,8 @@ function subPath(sub: SubMenuId): string {
 			return `${ANALYTICS_BASE}/reviews/qna-analysis`;
 		case 'review-qna-tag-cloud':
 			return `${ANALYTICS_BASE}/reviews/tag-cloud`;
+		case 'knowledge-management':
+			return `${ANALYTICS_BASE}/sujata-ai/knowledge`;
 		case 'campaigns-daily':
 			return `${ANALYTICS_BASE}/campaign/campaigns`;
 		case 'adgroups-daily':
@@ -622,6 +633,7 @@ const SUB_ROUTE_DEFS: SubRoute[] = [
 	{ menu: 'menu8-review-qa', sub: 'qna-management', label: 'Q&A 관리', path: subPath('qna-management') },
 	{ menu: 'menu8-review-qa', sub: 'qna-analysis', label: 'Q&A 분석', path: subPath('qna-analysis') },
 	{ menu: 'menu8-review-qa', sub: 'review-qna-tag-cloud', label: '태그 클라우드', path: subPath('review-qna-tag-cloud') },
+	{ menu: 'menu11-sujata-ai', sub: 'knowledge-management', label: '지식 사전', path: subPath('knowledge-management') },
 	{ menu: 'menu3-campaign', sub: 'campaigns-daily', label: '캠페인 분석', path: subPath('campaigns-daily') },
 	{ menu: 'menu3-campaign', sub: 'adgroups-daily', label: '광고 그룹 분석', path: subPath('adgroups-daily') },
 	{ menu: 'menu3-campaign', sub: 'creatives-daily', label: '소재 분석', path: subPath('creatives-daily') },
@@ -1186,6 +1198,8 @@ export const AppShell: React.FC = () => {
 				return <QnaAnalysisView apiBaseUrl={API_BASE} />;
 			case 'review-qna-tag-cloud':
 				return <ReviewQnaTagCloudView apiBaseUrl={API_BASE} />;
+			case 'knowledge-management':
+				return <KnowledgeManagementView apiBaseUrl={API_BASE} />;
 			case 'campaigns-daily':
 				return <CampaignDailySection />;
 			case 'adgroups-daily':
