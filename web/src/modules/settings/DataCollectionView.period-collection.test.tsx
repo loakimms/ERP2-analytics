@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import axios from 'axios';
@@ -100,10 +100,10 @@ describe('DataCollectionView period collection contracts', () => {
 			return new Response(
 				JSON.stringify({
 					ok: true,
-					agentVersion: '2026.10.24-visit-release-guard',
-					agentManageNo: '20261024-1930',
-					collectorVersion: '2026.10.24-visit-release-guard',
-					collectorManageNo: '20261024-1930',
+					agentVersion: '2026.11.12-purchase-query-path-basis',
+					agentManageNo: '20261112-1810',
+					collectorVersion: '2026.11.12-purchase-query-path-basis',
+					collectorManageNo: '20261112-1810',
 				}),
 				{ status: 200 },
 			);
@@ -208,3 +208,4 @@ describe('DataCollectionView period collection contracts', () => {
 		});
 	});
 });
+

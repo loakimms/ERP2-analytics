@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 import main
 from db import CollectionJobRun, SessionLocal
 
-APPROVED = ("2026.10.24-visit-release-guard", "20261024-1930")
+APPROVED = ("2026.11.12-purchase-query-path-basis", "20261112-1810")
 DEVICE = "settings-data-collection:pc-a"
 VISIT_URL = "https://sell.smartstore.naver.com/#/bizadvisor/marketing?analyticsVisitDateFrom=2026-10-01&analyticsVisitDateTo=2026-10-01"
 
@@ -95,7 +95,7 @@ class CollectorCapabilityGuardTest(unittest.TestCase):
         for headers in (
             _release_headers(APPROVED[0], None),
             _release_headers(None, APPROVED[1]),
-            _release_headers(APPROVED[0] + " ", "20261024-1930;drop"),
+            _release_headers(APPROVED[0] + " ", "20261112-1810;drop"),
             _release_headers(APPROVED[0], "20261024-1931"),
             _release_headers("2026.10.22-store-visit-path-excel", "20261022-2310"),
             _release_headers("2026.10.24-local-admin-update-only", "20261024-1300"),
@@ -243,3 +243,4 @@ class CollectorCapabilityAuthTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -1,4 +1,4 @@
-param(
+﻿param(
 	[int]$Port = 9230,
 	[int]$CdpPort = 9223,
 	[string]$UserDataDir = (Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostChrome"),
@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.10.24-visit-release-guard"
-$AgentManageNo = "20261024-1930"
+$AgentVersion = "2026.11.12-purchase-query-path-basis"
+$AgentManageNo = "20261112-1810"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -11064,5 +11064,6 @@ try {
 	try { $listener.Stop() } catch {}
 	try { $listener.Close() } catch {}
 }
+
 
 

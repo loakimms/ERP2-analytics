@@ -212,7 +212,7 @@ class StoreVisitUploadApiTest(unittest.TestCase):
         with main.COLLECTOR_AGENT_RELEASES_LOCK:
             main.COLLECTOR_AGENT_RELEASES_SEEN.clear()
             main.COLLECTOR_AGENT_RELEASES_SEEN["settings-data-collection"] = {
-                "release": ("2026.10.24-visit-release-guard", "20261024-1930"),
+                "release": ("2026.11.12-purchase-query-path-basis", "20261112-1810"),
                 "seen_at": time.time(),
             }
         self.client = TestClient(main.app)
@@ -443,3 +443,4 @@ class StoreVisitUploadApiTest(unittest.TestCase):
             skipped = main._collection_execute_task("store_visit_path", main.CollectionRunPayload(mode="schedule"), run_mode="schedule")
         self.assertEqual(skipped["status"], "SKIPPED")
         self.assertEqual(skipped["reason"], "store_visit_no_missing_dates")
+

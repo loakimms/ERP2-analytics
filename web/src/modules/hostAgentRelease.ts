@@ -1,10 +1,10 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.10.24-visit-release-guard';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261024-1930';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.11.12-purchase-query-path-basis';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261112-1810';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
 export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string; manageNo: string }> = [
-	{ version: '2026.10.24-visit-release-guard', manageNo: '20261024-1930' },
+	{ version: '2026.11.12-purchase-query-path-basis', manageNo: '20261112-1810' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =
@@ -16,3 +16,4 @@ export function isVisitPathCapableRelease(version: string | null | undefined, ma
 	if (!v || !m) return false;
 	return VISIT_PATH_CAPABLE_AGENT_RELEASES.some((release) => release.version === v && release.manageNo === m);
 }
+

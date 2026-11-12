@@ -65208,7 +65208,7 @@ COLLECTOR_MODE_REQUIRED_CAPABILITY: dict[str, str] = {
     "store_visit_path_cdp": "store_visit_path_cdp",
 }
 COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
-    ("2026.10.24-visit-release-guard", "20261024-1930"): frozenset({"store_visit_path_cdp"}),
+    ("2026.11.12-purchase-query-path-basis", "20261112-1810"): frozenset({"store_visit_path_cdp"}),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}
@@ -76128,5 +76128,6 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="0.0.0.0", port=8000)
+
 
 
