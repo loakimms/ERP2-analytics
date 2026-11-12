@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { AdsDateControls, type AdsDateState } from './AdsDateControls';
+import { toYmd } from './dateRangeUtils';
 
 describe('AdsDateControls', () => {
 	it('달력 모달은 좌측=전월, 우측=당월(기준: 종료일 month)을 기본으로 보여준다', () => {
@@ -122,6 +123,28 @@ describe('AdsDateControls', () => {
 		expect(screen.getByText('최근 90일')).toBeTruthy();
 		expect(screen.getByText('최근 180일')).toBeTruthy();
 		expect(screen.getByText('최근 1년')).toBeTruthy();
+	});
+
+	it('직접 비교 기간은 분석 기간 모달이 아니라 별도 비교 기간 모달에서 수정한다', () => {
+		const onChange = vi.fn();
+		const base: AdsDateState = {
+			range: { from: new Date('2026-01-10T00:00:00'), to: new Date('2026-01-11T00:00:00') },
+			compareMode: 'prev_day',
+		};
+
+		render(<AdsDateControls value={base} onChange={onChange} />);
+
+		fireEvent.change(screen.getByTitle('비교 기준'), { target: { value: 'custom' } });
+		expect(screen.getByRole('dialog', { name: '비교 기간 선택' })).toBeTruthy();
+
+		fireEvent.change(screen.getByLabelText('비교 시작일'), { target: { value: '2026-01-01' } });
+		fireEvent.change(screen.getByLabelText('비교 종료일'), { target: { value: '2026-01-02' } });
+		fireEvent.click(screen.getByRole('button', { name: '비교기간 적용' }));
+
+		const lastCall = onChange.mock.calls.at(-1)?.[0] as AdsDateState;
+		expect(lastCall.compareMode).toBe('custom');
+		expect(toYmd(lastCall.compareRange!.from)).toBe('2026-01-01');
+		expect(toYmd(lastCall.compareRange!.to)).toBe('2026-01-02');
 	});
 });
 

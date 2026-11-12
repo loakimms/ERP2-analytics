@@ -103,6 +103,7 @@ type Props = {
 
 export function AdsDateControls(props: Props): JSX.Element {
 	const [open, setOpen] = useState(false);
+	const [compareOpen, setCompareOpen] = useState(false);
 	const value = props.value ?? loadAdsDateState();
 	const persistState = (s: AdsDateState) => {
 		if (props.persist !== false) saveAdsDateState(s);
@@ -111,6 +112,12 @@ export function AdsDateControls(props: Props): JSX.Element {
 	const [draft, setDraft] = useState<AdsDateState>(() => value);
 	const [draftStart, setDraftStart] = useState<Date>(() => normalizeRange(value.range).from);
 	const [draftEnd, setDraftEnd] = useState<Date | null>(() => normalizeRange(value.range).to);
+	const [compareDraftStart, setCompareDraftStart] = useState<Date>(() => {
+		return resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange).from;
+	});
+	const [compareDraftEnd, setCompareDraftEnd] = useState<Date>(() => {
+		return resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange).to;
+	});
 
 	const now = useMemo(() => new Date(), []);
 	const today = useMemo(() => toLocalStartOfDay(now), [now]);
@@ -133,6 +140,10 @@ export function AdsDateControls(props: Props): JSX.Element {
 		const e = toYmd(draftEnd ?? draftStart);
 		return draftEnd ? `${s} ~ ${e}` : `${s} ~ ${e} (종료일 선택중)`;
 	}, [draftStart, draftEnd]);
+
+	const compareDraftLabel = useMemo(() => {
+		return `${toYmd(compareDraftStart)} ~ ${toYmd(compareDraftEnd)}`;
+	}, [compareDraftStart, compareDraftEnd]);
 
 	const toggleOpen = () => {
 		const next = !open;
@@ -167,6 +178,29 @@ export function AdsDateControls(props: Props): JSX.Element {
 		setDraftStart(r.from);
 		setDraftEnd(r.to);
 		setOpen(false);
+	};
+
+	const openCompareModal = () => {
+		const cr = resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange);
+		setCompareDraftStart(cr.from);
+		setCompareDraftEnd(cr.to);
+		setCompareOpen(true);
+	};
+
+	const cancelCompare = () => {
+		const cr = resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange);
+		setCompareDraftStart(cr.from);
+		setCompareDraftEnd(cr.to);
+		setCompareOpen(false);
+	};
+
+	const applyCompare = () => {
+		const customRange = normalizeRange({ from: compareDraftStart, to: compareDraftEnd });
+		const next = { ...value, compareMode: 'custom' as CompareMode, compareRange: customRange };
+		props.onChange(next);
+		persistState(next);
+		setDraft(next);
+		setCompareOpen(false);
 	};
 
 	const setPresetRange = (r: DateRange) => {
@@ -240,18 +274,22 @@ export function AdsDateControls(props: Props): JSX.Element {
 
 				{props.fixedCompareLabel ? null : <select
 					className="ads-compare-select"
-					value={draft.compareMode}
+					value={value.compareMode}
 					onChange={(e) => {
 						const v = String(e.target.value) as CompareMode;
 						const customRange = v === 'custom'
-							? (draft.compareRange ?? value.compareRange ?? shiftRange(normalizeRange(value.range), 'prev_day'))
-							: draft.compareRange;
+							? (value.compareRange ?? shiftRange(normalizeRange(value.range), 'prev_day'))
+							: value.compareRange;
 						setDraft((prev) => ({ ...prev, compareMode: v, compareRange: customRange }));
 						// 열려있지 않은 상태에서도 즉시 반영(UX)
-						if (!open) {
-							const next = { ...value, compareMode: v, compareRange: customRange };
-							props.onChange(next);
-							persistState(next);
+						const next = { ...value, compareMode: v, compareRange: customRange };
+						props.onChange(next);
+						persistState(next);
+						if (v === 'custom') {
+							const cr = normalizeRange(customRange ?? shiftRange(normalizeRange(value.range), 'prev_day'));
+							setCompareDraftStart(cr.from);
+							setCompareDraftEnd(cr.to);
+							setCompareOpen(true);
 						}
 					}}
 					title="비교 기준"
@@ -261,6 +299,18 @@ export function AdsDateControls(props: Props): JSX.Element {
 					<option value="prev_month">전달</option>
 					<option value="custom">직접</option>
 				</select>}
+
+				{props.fixedCompareLabel || value.compareMode !== 'custom' ? null : (
+					<button
+						type="button"
+						className="btn-ghost"
+						onClick={openCompareModal}
+						aria-label="compare-date-range"
+						title="비교 기간 직접 설정"
+					>
+						비교기간 설정
+					</button>
+				)}
 			</div>
 
 			{open && (
@@ -308,70 +358,6 @@ export function AdsDateControls(props: Props): JSX.Element {
 								<div style={{ fontSize: 11, color: '#9ca3af' }}>
 									{draftLabel}
 								</div>
-							</div>
-
-							<div style={{ marginBottom: 12, border: '1px solid rgba(148,163,184,0.18)', borderRadius: 12, padding: 10, background: 'rgba(15,23,42,0.55)' }}>
-								<div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-									<div>
-										<div style={{ fontSize: 12, fontWeight: 900, color: '#e5e7eb' }}>비교 기간</div>
-										<div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>
-											기본은 전일/전주/전달 자동 비교이며, 필요할 때만 직접 기간을 지정합니다.
-										</div>
-									</div>
-									<select
-										className="ads-compare-select"
-										value={draft.compareMode}
-										onChange={(e) => {
-											const v = String(e.target.value) as CompareMode;
-											setDraft((prev) => ({
-												...prev,
-												compareMode: v,
-												compareRange: v === 'custom' ? (prev.compareRange ?? shiftRange(normalizeRange(prev.range), 'prev_day')) : prev.compareRange,
-											}));
-										}}
-									>
-										<option value="prev_day">전일 자동</option>
-										<option value="prev_week">전주 자동</option>
-										<option value="prev_month">전달 자동</option>
-										<option value="custom">직접 설정</option>
-									</select>
-								</div>
-								{draft.compareMode === 'custom' ? (
-									<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8, marginTop: 10 }}>
-										<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
-											비교 시작일
-											<input
-												className="input"
-												type="date"
-												value={toYmd(normalizeRange(draft.compareRange ?? shiftRange(normalizeRange(draft.range), 'prev_day')).from)}
-												onChange={(e) => {
-													const d = fromYmd(e.target.value);
-													if (!d) return;
-													setDraft((prev) => {
-														const current = normalizeRange(prev.compareRange ?? shiftRange(normalizeRange(prev.range), 'prev_day'));
-														return { ...prev, compareRange: normalizeRange({ from: d, to: current.to }) };
-													});
-												}}
-											/>
-										</label>
-										<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
-											비교 종료일
-											<input
-												className="input"
-												type="date"
-												value={toYmd(normalizeRange(draft.compareRange ?? shiftRange(normalizeRange(draft.range), 'prev_day')).to)}
-												onChange={(e) => {
-													const d = fromYmd(e.target.value);
-													if (!d) return;
-													setDraft((prev) => {
-														const current = normalizeRange(prev.compareRange ?? shiftRange(normalizeRange(prev.range), 'prev_day'));
-														return { ...prev, compareRange: normalizeRange({ from: current.from, to: d }) };
-													});
-												}}
-											/>
-										</label>
-									</div>
-								) : null}
 							</div>
 
 							<div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
@@ -470,6 +456,62 @@ export function AdsDateControls(props: Props): JSX.Element {
 							<div className="ads-range-actions">
 								<button type="button" className="btn-ghost" onClick={cancel}>취소</button>
 								<button type="button" className="btn-primary" onClick={apply}>적용</button>
+							</div>
+						</div>
+					</div>
+				</div>
+			)}
+
+			{compareOpen && (
+				<div className="ads-range-popover" role="dialog" aria-label="비교 기간 선택">
+					<div className="ads-range-popover-body" style={{ maxWidth: 520 }}>
+						<div className="ads-calendar">
+							<div className="ads-calendar-head">
+								<div>
+									<div style={{ fontSize: 12, fontWeight: 900 }}>비교 기간 직접 설정</div>
+									<div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>
+										분석 기간과 별도로 비교할 시작일/종료일을 지정합니다.
+									</div>
+								</div>
+								<div style={{ fontSize: 11, color: '#9ca3af' }}>{compareDraftLabel}</div>
+							</div>
+
+							<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+								<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
+									비교 시작일
+									<input
+										className="input"
+										type="date"
+										value={toYmd(compareDraftStart)}
+										onChange={(e) => {
+											const d = fromYmd(e.target.value);
+											if (!d) return;
+											const next = normalizeRange({ from: d, to: compareDraftEnd });
+											setCompareDraftStart(next.from);
+											setCompareDraftEnd(next.to);
+										}}
+									/>
+								</label>
+								<label style={{ display: 'grid', gap: 4, fontSize: 11, color: '#9ca3af', fontWeight: 900 }}>
+									비교 종료일
+									<input
+										className="input"
+										type="date"
+										value={toYmd(compareDraftEnd)}
+										onChange={(e) => {
+											const d = fromYmd(e.target.value);
+											if (!d) return;
+											const next = normalizeRange({ from: compareDraftStart, to: d });
+											setCompareDraftStart(next.from);
+											setCompareDraftEnd(next.to);
+										}}
+									/>
+								</label>
+							</div>
+
+							<div className="ads-range-actions">
+								<button type="button" className="btn-ghost" onClick={cancelCompare}>취소</button>
+								<button type="button" className="btn-primary" onClick={applyCompare}>비교기간 적용</button>
 							</div>
 						</div>
 					</div>
