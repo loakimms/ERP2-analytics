@@ -321,7 +321,7 @@ function Get-ReleaseSnapshotFile($Baseline, [string] $RelativePath) {
 }
 function Get-EmbeddedHostAgentRelease([string] $InstallerPath) {
   $text = Get-Content -LiteralPath $InstallerPath -Raw
-  $m = [regex]::Match($text, '\$agentScript = \[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@''\r?\n([\s\S]*?)\r?\n''@\)\)')
+  $m = [regex]::Match($text, '\$agentScriptBase64\s*=\s*@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@')
   if (-not $m.Success) { throw "Embedded Host Agent block not found in NAS installer: $InstallerPath" }
   $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', '')))
   $v = [regex]::Match($decoded, '(?m)^\$AgentVersion = "([^"]+)"')
