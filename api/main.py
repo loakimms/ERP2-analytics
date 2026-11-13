@@ -65220,6 +65220,7 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.13-purchase-query-session-reuse", "20261113-1431"): frozenset({"store_visit_path_cdp"}),
     ("2026.11.13-purchase-query-session-reuse-installer-fix", "20261113-1450"): frozenset({"store_visit_path_cdp"}),
     ("2026.11.13-purchase-query-session-reuse-installer-marker", "20261113-1456"): frozenset({"store_visit_path_cdp"}),
+    ("2026.11.13-purchase-query-session-reuse-installer-comment-fix", "20261113-1508"): frozenset({"store_visit_path_cdp"}),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}
