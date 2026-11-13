@@ -18651,7 +18651,21 @@ def _review_reply_workbench_hold_reasons(review_row, draft_row) -> list[str]:
         if reason == "sensitive_review":
             reasons.extend(f"sensitive:{code}" for code in verdict.get("sensitive") or [])
         elif reason == "quality_check_failed":
-            reasons.extend(f"quality:{code}" for code in (verdict.get("quality") or {}).get("blocking") or [])
+            quality = verdict.get("quality") or {}
+            repurchase_details: list[str] = []
+            for violation in ((quality.get("policy") or {}).get("violations") or []):
+                if str((violation or {}).get("rule") or "") != "REPURCHASE_OVEREMPHASIS":
+                    continue
+                repurchase_details.extend(
+                    f"POLICY_{str(detail)}"
+                    for detail in ((violation or {}).get("detail") or [])
+                    if str(detail or "").strip()
+                )
+            for code in (quality.get("blocking") or []):
+                if code == "POLICY_REPURCHASE_OVEREMPHASIS" and repurchase_details:
+                    reasons.extend(f"quality:{detail}" for detail in repurchase_details)
+                else:
+                    reasons.append(f"quality:{code}")
         else:
             reasons.append(reason)
     return reasons

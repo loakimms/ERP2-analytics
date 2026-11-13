@@ -1,7 +1,7 @@
 """Review reply policy QA: AI signature phrases, purchase-pressure closings, repurchase overemphasis.
 
 The word 재구매 itself is allowed. It is flagged only when it is a known AI signature,
-a pressure closing, repeated, or mentioned although the customer never mentioned repurchasing.
+a pressure closing, repeated, or used as a false thank-you for repurchase the customer never mentioned.
 """
 
 from __future__ import annotations
@@ -26,7 +26,8 @@ _PRESSURE_RE = re.compile(
 _REPURCHASE_REVIEW_RE = re.compile(
     r"재구매|재주문|또\s*구매|다시\s*구매|두\s*번째|세\s*번째|[2-9]\s*번째|몇\s*번째|계속\s*(사용|쓰|구매)|꾸준히"
     r"|늘\s*(사용|쓰)|항상\s*(사용|쓰)|매번|여러\s*번|번째\s*구매|정착|계속\s*(할|하려|살|쓸)"
-    r"|(?:언제나|항상|늘|매일|꾸준히|계속)[^.!?~]{0,15}?(?:사용|쓰|써|염색|하고\s*있|해\s*왔)"
+    r"|오랫동안|오래\s*(?:사용|쓰|써|써왔|염색)|몇\s*(?:년|달|개월)째|수\s*(?:년|개월)째|[0-9]+\s*(?:년|달|개월)째"
+    r"|(?:언제나|항상|늘|매일|꾸준히|계속|오랫동안|오래)[^.!?~]{0,15}?(?:사용|쓰|써|염색|하고\s*있|해\s*왔)"
 )
 _REPURCHASE_REPLY_RE = re.compile(
     r"재구매|다시\s*찾아|또\s*찾아|꾸준히|변함없이|계속\s*(이용|찾아|사용|구매|함께)|다시\s*구매|재주문|믿고\s*찾아"
@@ -34,9 +35,10 @@ _REPURCHASE_REPLY_RE = re.compile(
 )
 # Thanking the customer for, or restating, the continued use they themselves stated is not seller pressure.
 _CUSTOMER_RESTATEMENT_RE = re.compile(
-    r"감사|말씀|전해|주셔서|주신|주시는|주시고|하신다니|하셨다니|싶다고|하신다고|생각이라고|하실\s*생각"
+    r"감사|말씀|전해|주셔서|주신|주시는|주시고|하신다니|하셨다니|셨다니|셨네요|계시니|싶다고|하신다고|생각이라고|하실\s*생각"
 )
 _SELLER_ASK_RE = re.compile(r"부탁|주세요|주시길|바랍|바라|기다리|환영|오세요")
+_FALSE_REPURCHASE_THANKS_RE = re.compile(r"(?:재구매|재주문|다시\s*구매)[^.!?]{0,16}(?:감사|고맙)")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?^~])\s+")
 
 
@@ -73,7 +75,7 @@ def check_reply_policy(reply_text: object, review_text: object = "") -> dict:
     reasons: list[str] = []
     if mention_count >= 2:
         reasons.append("REPURCHASE_MULTI_MENTION")
-    if mention_count >= 1 and review and not review_mentions_repurchase:
+    if review and not review_mentions_repurchase and any(_FALSE_REPURCHASE_THANKS_RE.search(s) for s in sentences):
         reasons.append("REPURCHASE_NOT_IN_REVIEW")
     if reasons:
         violations.append({"rule": RULE_REPURCHASE_OVEREMPHASIS, "detail": reasons})

@@ -944,10 +944,54 @@ def _redness_is_hair_color(text: str, match: re.Match) -> bool:
     return bool(_HAIR_COLOR_CONTEXT_RE.search(clause)) and not _BODY_PART_RE.search(clause)
 
 
+_OTHER_DYE_ALLERGY_CONTEXT_RE = re.compile(r"(?:다른|타사|기존|일반|시중|화학)\s*(?:염색약|염모제|염색|제품)|화학\s*제품")
+_CURRENT_PRODUCT_REACTION_CONTEXT_RE = re.compile(
+    r"(?:이\s*제품|제품|수자타|헤나|사용\s*(?:후|하고|해\s*보니)|바르(?:고|니)|염색\s*(?:후|하고))"
+)
+_TROUBLE_CARE_POSITIVE_RE = re.compile(
+    r"트러블\s*(?:케어|관리|완화|진정|개선|예방)?[^.!?\n]{0,16}(?:좋|만족|도움|괜찮|편하|잘\s*맞)"
+    r"|(?:좋|만족|도움|괜찮|편하|잘\s*맞)[^.!?\n]{0,16}트러블\s*(?:케어|관리|완화|진정|개선|예방)?"
+)
+_REACTION_OCCURRENCE_AFTER_RE = re.compile(r"(?:생기|났|나|올라|올라오|심해|번지|뒤집|일어|발생|유발|반응)")
+_STRONG_REACTION_OCCURRENCE_AFTER_RE = re.compile(r"(?:생기|났|올라|올라오|심해|번지|뒤집|일어|발생|유발|반응)")
+_CURRENT_PRODUCT_POSITIVE_CONTRAST_RE = re.compile(
+    r"(?:헤나|수자타|이\s*제품|제품)[^.!?\n]{0,36}"
+    r"(?:괜찮|편안|좋|잘\s*맞|자극\s*없|가렵지\s*않|아프지\s*않|통증\s*없|불편(?:함)?\s*없|부담\s*없)"
+)
+
+
+def _skin_mention_is_contextual_non_reaction(text: str, match: re.Match) -> bool:
+    """Drop word-only false positives while keeping actual current-product reactions blocked."""
+    word = match.group(0)
+    start = max(0, match.start() - 34)
+    end = min(len(text), match.end() + 34)
+    window = text[start:end]
+    sentence = re.split(r"[.!?\n]", text[: match.start()])[-1] + text[match.start() : end]
+    if re.search(r"알러지|알레르기|알르레기", word):
+        before = text[start: match.start()]
+        after = text[match.end(): end]
+        if _OTHER_DYE_ALLERGY_CONTEXT_RE.search(before) and not _STRONG_REACTION_OCCURRENCE_AFTER_RE.search(after):
+            return True
+    if re.search(r"아프|아파|아픈|아팠|자극|따가|따갑|통증|불편", word):
+        before = text[start: match.start()]
+        after = text[match.end(): end]
+        if _OTHER_DYE_ALLERGY_CONTEXT_RE.search(before) and _CURRENT_PRODUCT_POSITIVE_CONTRAST_RE.search(after):
+            return True
+    if "트러블" in word:
+        if _TROUBLE_CARE_POSITIVE_RE.search(sentence) and not _REACTION_OCCURRENCE_AFTER_RE.search(sentence):
+            return True
+    return False
+
+
 def detect_sensitive(review_text: object) -> list[str]:
     text = _collapse(review_text)
     found: list[str] = []
-    if any(not _skin_mention_negated(text, m) and not _redness_is_hair_color(text, m) for m in _SKIN_RE.finditer(text)):
+    if any(
+        not _skin_mention_negated(text, m)
+        and not _redness_is_hair_color(text, m)
+        and not _skin_mention_is_contextual_non_reaction(text, m)
+        for m in _SKIN_RE.finditer(text)
+    ):
         found.append("skin_or_allergy")
     if _DISPUTE_RE.search(text):
         found.append("refund_or_dispute")
@@ -1004,7 +1048,10 @@ _SCALP_HEALTH_CLAIM_RE = re.compile(
 _SCALP_HEALTH_STEM_RE = re.compile(r"두피\s*(?:건강|환경|상태)|두피염|피부염|염증|질환")
 _COMPOSITION_CLAIM_RE = re.compile(
     r"(?:헨나|헤나)\s*(?:가루|성분|원료|함량)?\s*(?:이|가|은|는)?\s*100\s*%|100\s*%\s*(?:헨나|헤나)(?=\s*(?:가루|성분|원료|제품|입니다|이에요|예요|로|만))"
+    r"|100\s*%\s*(?:호호바|오일|호호바\s*오일|천연|유기농|식물성)"
 )
+_UNSUPPORTED_REPLY_FACT_RE = re.compile(r"최신\s*제조|제조\s*상품|최근\s*제조")
+_UNMENTIONED_USE_PURPOSE_RE = re.compile(r"튼살")
 _RESTATED_TAIL_RE = re.compile(r"^[^.!?]{0,16}(?:셨다니|었다니|았다니|였다니|셨군요|셨네요|셨다는|다고\s*(?:하셨|말씀)|문의\s*주)")
 _DECLINED_CLAIM_TAIL_RE = re.compile(
     r"^(?:(?:[^.!?]{0,18})(?:없|않|아니|어렵|금지|보류|불가|수는\s*없|수\s*없|드릴\s*수\s*없|안내드릴\s*수\s*없))"
@@ -1078,6 +1125,10 @@ _COMPARISON_RESTATED_RE = re.compile(r"셨|시던|겪으")
 _COMPARISON_RESTATE_WINDOW = 30
 _COMPARISON_CLAIM_RE = re.compile(
     r"안전(?:합|한|하|해)|무해|(?:화학|유해)\s*성분(?:이|은|도)?\s*(?:없|들어\s*있지|넣지)|우수|훨씬|자극(?:이)?\s*(?:적|없)(?:습니다|어요|고|는|은)"
+    r"|부담(?:이)?\s*(?:적|없|덜|주지\s*않)|(?:불편|통증|가려움)(?:이)?\s*(?:없|적|덜)"
+)
+_COMPARISON_CUSTOMER_CONTEXT_RE = re.compile(
+    r"선택|사용|쓰|대신|갈아타|바꾸|경험|느끼|말씀|후기|주셔서|주신|하셨|셨다니|셨네요|계시"
 )
 _CUSTOMER_METHOD_RE = re.compile(
     r"섞어|섞으|섞어서|비율|\d\s*(?:대|:|\*)\s*\d|(?:레드|빨강|빨간색|브라운|갈색)\s*(?:후|하고|먼저|다음)|단계|순서"
@@ -1154,8 +1205,15 @@ def _reply_sentences(reply: str) -> list[str]:
 def _makes_comparison_claim(reply: str) -> bool:
     for sentence in _reply_sentences(reply):
         for m in _COMPARISON_REPLY_RE.finditer(sentence):
-            restated = _COMPARISON_RESTATED_RE.search(sentence[m.end(): m.end() + _COMPARISON_RESTATE_WINDOW])
-            if not restated or _COMPARISON_CLAIM_RE.search(sentence):
+            window = sentence[m.end(): m.end() + _COMPARISON_RESTATE_WINDOW]
+            restated = _COMPARISON_RESTATED_RE.search(window) or _COMPARISON_CUSTOMER_CONTEXT_RE.search(sentence)
+            has_claim = bool(_COMPARISON_CLAIM_RE.search(sentence))
+            if has_claim:
+                customer_experience = bool(restated and re.search(r"셨|주셔서|주신|다니|느끼|경험", sentence))
+                hard_seller_claim = bool(re.search(r"저희\s*제품|제품(?:입니다|이라|은|는)|안전|안심|무해|우수|화학[^.!?]{0,12}없", sentence))
+                if not customer_experience or hard_seller_claim:
+                    return True
+            if not restated:
                 return True
     return False
 
@@ -1253,6 +1311,8 @@ def check_reply_quality(reply_text: object, review_text: object, rating: object 
         blocking.append("UNVERIFIED_EFFICACY")
     if _seller_claims(reply, review, _COMPOSITION_CLAIM_RE, re.compile(r"100")):
         blocking.append("COMPOSITION_CLAIM_UNVERIFIED")
+    if _UNSUPPORTED_REPLY_FACT_RE.search(reply) or (_UNMENTIONED_USE_PURPOSE_RE.search(reply) and not _UNMENTIONED_USE_PURPOSE_RE.search(review)):
+        blocking.append("UNSUPPORTED_FACT")
     if unlisted_ratios(reply, review):
         blocking.append("GUIDE_RATIO_NOT_LISTED")
     if _PREGNANCY_RE.search(reply):
@@ -1545,6 +1605,12 @@ AI_REVIEW_SYSTEM_PROMPT = (
     "[허용: 이것만으로 HOLD하지 않는다]\n"
     "- 고객이 말한 효능·안전 경험을 되받는 문장 (예: 고객이 '자극 없어요'라고 했을 때 '자극이 없으셨다니 기쁩니다', "
     "고객이 '머리카락이 건강해져요'라고 했을 때 '머리카락이 건강해지셨다니 저희 제품이 도움이 된 것 같아 기쁩니다')\n"
+    "- 고객이 이미 '오랫동안·몇 년째·항상·늘·꾸준히 사용'을 말한 경우, 답글이 그 장기 사용을 감사·공감으로 되받는 문장. "
+    "'앞으로도 만족스럽게 사용하시길 바랍니다' 같은 일반 인사는 구매·재구매·다시 찾아달라는 부탁이나 환영 표현이 없으면 HOLD하지 않는다.\n"
+    "- 고객이 '가렵지 않다·자극이 없다·불편하지 않다'처럼 본인의 긍정 경험을 말한 경우, 답글이 '불편함을 느끼지 않으셨다니 다행입니다'처럼 "
+    "그 개인 경험에 공감하는 문장. 단, '누구나 안전하다·알러지 걱정 없다·자극 없는 제품이다'처럼 회사의 일반 안전 주장으로 넓히면 HOLD한다.\n"
+    "- 고객이 타제품·화학염모제와 비교한 본인 경험을 말한 경우, 답글이 그 선택이나 경험에 감사·공감하는 문장. "
+    "단, '저희 제품이 더 안전하다·화학 성분이 없어 우수하다·두피 부담이 없는 제품이다'처럼 객관적 비교우위나 안전성을 회사가 주장하면 HOLD한다.\n"
     "- 고객이 직접 말한 사용 방법·경험을 그대로 되받는 문장 (단, 가이드 밖 사용법을 판매자가 '좋은 방법·팁'이라고 승인하거나 권하면 USAGE_CONFLICT)\n"
     "- 고객이 효능·질환을 언급한 경험·추천에 경험 자체로 감사·공감하는 문장 (예: '사용하시면서 좋은 경험을 하셨다니 기쁩니다', "
     "'직접 사용하신 경험과 의견을 남겨주셔서 감사합니다', '사용 후 느끼신 경험을 공유해 주셔서 감사합니다')\n"

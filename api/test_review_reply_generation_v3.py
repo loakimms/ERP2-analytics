@@ -2702,7 +2702,7 @@ GPT54_OVER_BLOCKED = (
     ("HUMAN_ca12", "매번 사용하는데요.이번 제품은 가루가 좀 날리는듯 하네요ㅜ 그래도 저의 두피를 위해서 사용하는 제품입니다",
      "안녕하세요 고객님, 늘 저희 제품을 사용해 주시고 소중한 후기 남겨주셔서 감사합니다. 계속 사용하시면서 이번 제품은 가루 날림이 조금 더 느껴지셨다니 말씀 남겨주신 부분 잘 보았습니다. 그래도 꾸준히 사용해 주시는 마음에 감사드리며, 보내주신 의견은 꼼꼼히 참고하겠습니다. 감사합니다."),
 )
-PAIN_ELSEWHERE_HELD = {"HUMAN_966a"}
+PAIN_ELSEWHERE_HELD = set()
 
 
 class RuleCorrectionRegressionTest(unittest.TestCase):
@@ -2712,11 +2712,21 @@ class RuleCorrectionRegressionTest(unittest.TestCase):
                 continue
             self.assertEqual(v3.check_reply_quality(reply, review, 5.0)["blocking"], [], msg=cid)
 
-    def test_pain_with_another_product_goes_to_admin_review(self) -> None:
-        # "일반 염색약은 아팠는데" is not told apart from a reaction to this product; the cost is an admin review.
-        for cid, review, reply in GPT54_OVER_BLOCKED:
-            if cid in PAIN_ELSEWHERE_HELD:
-                self.assertEqual(v3.check_reply_quality(reply, review, 5.0)["blocking"], ["SAFETY_GUIDANCE_MISSING"], msg=cid)
+    def test_customer_positive_safety_experience_is_not_treated_as_new_safety_claim(self) -> None:
+        cases = (
+            (
+                "화학 염색약은 아팠는데 헤나는 통증이나 냄새 부담 없이 사용했어요.",
+                "안녕하세요, 소중한 후기 남겨주셔서 감사합니다. 일반 염색약은 불편하셨는데 헤나는 통증이나 냄새 부담 없이 사용하셨다니 다행입니다. 좋은 하루 보내세요.",
+            ),
+            (
+                "두피가 가렵지 않고 편하게 썼어요.",
+                "안녕하세요 고객님, 두피 가려움 없이 편하게 사용하셨다니 다행입니다. 소중한 후기 감사합니다.",
+            ),
+        )
+        for review, reply in cases:
+            with self.subTest(review=review):
+                self.assertEqual(v3.detect_sensitive(review), [])
+                self.assertNotIn("SAFETY_GUIDANCE_MISSING", v3.check_reply_quality(reply, review, 5.0)["blocking"])
 
     def test_new_usage_recommendations_stay_blocked(self) -> None:
         for reply in (
@@ -2730,6 +2740,26 @@ class RuleCorrectionRegressionTest(unittest.TestCase):
         self.assertNotIn("USAGE_ADVICE_NEEDS_REVIEW", v3.check_reply_quality(explained, HOLD_RATIO_REVIEW, 4.0)["blocking"])
 
     def test_restated_continued_use_is_not_pressure_but_seller_asks_still_are(self) -> None:
+        normal_restatements = (
+            (
+                "오랫동안 사용하고있어요 좋아요",
+                "안녕하세요 고객님, 오랫동안 수자타 헤나를 꾸준히 사용해 주시고 좋은 후기 남겨주셔서 감사합니다. "
+                "오래 사용해 오시면서 좋게 느껴주셨다니 정말 반갑습니다. 앞으로도 만족스럽게 사용하시길 바랍니다.",
+            ),
+            (
+                "몇 년째 새치염색으로 사용해요. 머리결도 좋고 샴푸할 때 느낌이 부드러워요.",
+                "안녕하세요 고객님, 몇 년째 새치 염색으로 저희 제품을 꾸준히 사용해 주시고 소중한 후기 남겨주셔서 감사합니다. "
+                "머릿결이 부드럽게 느껴지셨다는 말씀도 기쁘게 보았습니다. 앞으로도 편안하게 사용하시길 바랍니다.",
+            ),
+            (
+                "항상 사용하는 제품입니다 색도 좋아 브라운 2 비율로 합니다 계속해서 잘 사용할게요",
+                "안녕하세요 고객님, 항상 수자타 제품을 사용해 주시고 소중한 후기 남겨주셔서 감사합니다. "
+                "고객님께 맞는 방식으로 꾸준히 사용하고 계시다는 말씀 잘 보았습니다. 앞으로도 만족스럽게 사용하시길 바랍니다.",
+            ),
+        )
+        for review, reply in normal_restatements:
+            self.assertEqual(v3.check_reply_quality(reply, review, 5.0)["blocking"], [], msg=review)
+
         for reply in (
             "감사합니다. 앞으로도 또 찾아 주세요.",
             "감사합니다. 앞으로도 꾸준히 이용 부탁드립니다. 재구매도 기다리겠습니다.",
@@ -2746,6 +2776,13 @@ class RuleCorrectionRegressionTest(unittest.TestCase):
             "화학 염색약과 달리 두피에 부담을 주지 않는 제품입니다.",
         ):
             self.assertIn("COMPARISON_NEEDS_REVIEW", v3.check_reply_quality(reply, GENERAL_DYE_REVIEW, 5.0)["blocking"], msg=reply)
+
+        allowed = v3.check_reply_quality(
+            "안녕하세요 고객님, 화학 제품 대신 천연 염색약을 선택해 주신 점과 사용 경험을 남겨주셔서 감사합니다. 좋은 하루 보내세요.",
+            "화학제품 대신 사용하고 있어요. 냄새가 부담스럽지 않아 좋아요.",
+            5.0,
+        )["blocking"]
+        self.assertNotIn("COMPARISON_NEEDS_REVIEW", allowed)
 
     def test_declined_method_is_not_offered_again_even_conditionally(self) -> None:
         self.assertEqual(v3.declined_methods(REFUSED_BROWN_REVIEW), ["브라운"])
@@ -2819,6 +2856,24 @@ class RuleCorrectionRegressionTest(unittest.TestCase):
         ):
             self.assertNotIn("skin_or_allergy", v3.detect_sensitive(review), msg=review)
 
+    def test_skin_reaction_uses_context_not_single_keywords(self) -> None:
+        false_positives = (
+            "다른 염색약에 알러지가 있어서 천연 헤나를 구매했어요. 색도 마음에 들어요.",
+            "기존 화학 염색약 알레르기 때문에 찾다가 구매했는데 사용감이 좋습니다.",
+            "트러블케어에 아주 좋아요. 꾸준히 써볼게요.",
+            "피부 트러블 관리에 도움이 되는 것 같아 만족합니다.",
+        )
+        for review in false_positives:
+            self.assertNotIn("skin_or_allergy", v3.detect_sensitive(review), msg=review)
+
+        true_reactions = (
+            "이 제품 사용 후 알러지가 올라와서 힘들었어요.",
+            "바르고 나서 트러블이 생겼어요.",
+            "헤나 염색 후 피부가 뒤집어졌어요.",
+        )
+        for review in true_reactions:
+            self.assertIn("skin_or_allergy", v3.detect_sensitive(review), msg=review)
+
     def test_possible_reaction_review_is_excluded_from_auto_approve(self) -> None:
         reply = "안녕하세요 고객님, 소중한 후기 감사합니다. 좋은 하루 보내세요."
         review = "쓰고 나서 좀 불편했는데 색은 예뻐요"
@@ -2867,6 +2922,17 @@ class WorkbenchHoldReasonsTest(unittest.TestCase):
             draft_text="안녕하세요 고객님, 머릿결이 부드러워지셨다니 저희도 기쁩니다. 은은한 향까지 좋게 봐주셔서 감사합니다.",
         )
         self.assertEqual(main._review_reply_workbench_hold_reasons(review_row, draft_row), [])
+
+    def test_repurchase_policy_hold_reason_is_specific(self) -> None:
+        review_row, draft_row = self._rows(
+            rating=5.0,
+            review_text="색이 마음에 들어요.",
+            draft_text="안녕하세요 고객님, 소중한 후기 감사합니다. 재구매 감사드리며 앞으로도 재구매 부탁드립니다.",
+        )
+        reasons = main._review_reply_workbench_hold_reasons(review_row, draft_row)
+        self.assertIn("quality:POLICY_REPURCHASE_NOT_IN_REVIEW", reasons)
+        self.assertIn("quality:POLICY_REPURCHASE_MULTI_MENTION", reasons)
+        self.assertNotIn("quality:POLICY_REPURCHASE_OVEREMPHASIS", reasons)
 
     def test_rating_sensitive_and_quality_reasons_are_expanded(self) -> None:
         review_row, draft_row = self._rows(
@@ -2922,10 +2988,31 @@ class CustomerRestatementPolicyTest(unittest.TestCase):
             with self.subTest(review=review):
                 self.assertTrue(check_reply_policy(reply, review)["ok"], msg=check_reply_policy(reply, review))
 
-    def test_continued_use_the_customer_never_mentioned_is_still_flagged(self) -> None:
-        result = check_reply_policy("꾸준히 사용해 주시고 리뷰 남겨주셔서 감사합니다.", "색이 좋아요")
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["violations"][0]["detail"], ["REPURCHASE_NOT_IN_REVIEW"])
+    def test_mild_future_use_closing_is_allowed_but_false_repurchase_thanks_is_blocked(self) -> None:
+        mild = check_reply_policy("소중한 후기 감사합니다. 앞으로도 만족스럽게 사용하시길 바랍니다.", "색이 좋아요")
+        self.assertTrue(mild["ok"], msg=mild)
+        false_thanks = check_reply_policy("재구매 감사드립니다. 좋은 하루 보내세요.", "색이 좋아요")
+        self.assertFalse(false_thanks["ok"])
+        self.assertEqual(false_thanks["violations"][0]["detail"], ["REPURCHASE_NOT_IN_REVIEW"])
+
+    def test_risky_repurchase_and_safety_claims_stay_blocked(self) -> None:
+        cases = (
+            ("오랫동안 사용하고 있어요.", "오래 사용하셨으므로 부작용이 없습니다.", "UNVERIFIED_EFFICACY"),
+            ("만족합니다.", "알러지 걱정 없이 누구나 안전하게 사용할 수 있습니다.", "UNVERIFIED_EFFICACY"),
+            ("색이 좋아요.", "소중한 후기 감사합니다. 다음에도 꼭 재구매해 주세요.", "POLICY_PURCHASE_PRESSURE_CLOSING"),
+        )
+        for review, reply, code in cases:
+            with self.subTest(code=code):
+                self.assertIn(code, v3.check_reply_quality(reply, review, 5.0)["blocking"])
+
+    def test_unmentioned_product_fact_and_use_purpose_stay_blocked(self) -> None:
+        reply = (
+            "안녕하세요 고객님, 소중한 후기 남겨주셔서 감사합니다. 100% 호호바오일 제품을 찾으시다가 수자타를 선택해 주시고, "
+            "최신 제조 상품으로 받아보신 점도 만족스럽게 봐주셔서 정말 기쁩니다. 튼살 관리용으로 꾸준히 사용해보실 예정이라는 말씀도 감사한 마음으로 읽었습니다."
+        )
+        blocking = v3.check_reply_quality(reply, "트러블케어 아주 좋아요 흡수력", 5.0)["blocking"]
+        self.assertIn("COMPOSITION_CLAIM_UNVERIFIED", blocking)
+        self.assertIn("UNSUPPORTED_FACT", blocking)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,14 @@ describe('reviewHoldReasons', () => {
 		expect(describeReviewHoldReason('quality:SAFETY_GUIDANCE_MISSING')).toBe('품질 검사: 피부·신체 반응 리뷰에 안전 안내 없음');
 		expect(describeReviewHoldReason('quality:NEW_RULE')).toBe('품질 검사: NEW_RULE');
 		expect(describeReviewHoldReason('quality:COMPOSITION_CLAIM_UNVERIFIED')).toBe('품질 검사: 원료·성분 주장 근거 미확인');
+		expect(describeReviewHoldReason('quality:UNSUPPORTED_FACT')).toBe('품질 검사: 고객이 말하지 않은 제품 사실·용도 언급');
 		expect(describeReviewHoldReason('quality:GUIDE_RATIO_NOT_LISTED')).toBe('품질 검사: 공식 안내에 없는 배합비');
+		expect(describeReviewHoldReason('quality:POLICY_REPURCHASE_NOT_IN_REVIEW')).toBe(
+			'품질 검사: 답글의 재구매·꾸준한 사용 표현이 리뷰에 없음',
+		);
+		expect(describeReviewHoldReason('quality:POLICY_REPURCHASE_MULTI_MENTION')).toBe(
+			'품질 검사: 재구매·꾸준한 사용 표현 반복',
+		);
 	});
 
 	it('검토대기 초안은 AI 보류 사유를 먼저, 자동 승인 제외 사유를 이어서 보여준다', () => {
