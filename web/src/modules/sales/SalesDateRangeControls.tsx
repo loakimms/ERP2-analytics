@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import {
@@ -78,6 +78,8 @@ export function SalesDateRangeControls(props: Props): JSX.Element {
 	const [startViewMonth, setStartViewMonth] = useState<Date>(() => startOfMonth(currentRange.from));
 	const [endViewMonth, setEndViewMonth] = useState<Date>(() => startOfMonth(currentRange.to));
 	const rootRef = useRef<HTMLDivElement | null>(null);
+	const rangeButtonRef = useRef<HTMLButtonElement | null>(null);
+	const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
 
 	useEffect(() => {
 		if (open) return;
@@ -96,6 +98,42 @@ export function SalesDateRangeControls(props: Props): JSX.Element {
 		document.addEventListener('mousedown', onPointerDown);
 		return () => document.removeEventListener('mousedown', onPointerDown);
 	}, [open]);
+
+	const updatePopoverFrame = useCallback(() => {
+		if (typeof window === 'undefined') return;
+		const anchor = rangeButtonRef.current ?? rootRef.current;
+		if (!anchor) return;
+		const rect = anchor.getBoundingClientRect();
+		const viewportWidth = Math.max(320, window.innerWidth || document.documentElement.clientWidth || 1024);
+		const viewportHeight = Math.max(360, window.innerHeight || document.documentElement.clientHeight || 768);
+		const margin = 20;
+		const gap = 10;
+		const preferredWidth = props.compact ? 760 : 980;
+		const width = Math.max(280, Math.min(preferredWidth, viewportWidth - margin * 2));
+		const maxLeft = Math.max(margin, viewportWidth - width - margin);
+		const left = Math.min(Math.max(rect.right - width, margin), maxLeft);
+		let top = rect.bottom + gap;
+		let maxHeight = viewportHeight - top - margin;
+		const spaceAbove = rect.top - margin - gap;
+		if (maxHeight < 320 && spaceAbove > maxHeight) {
+			maxHeight = Math.min(spaceAbove, viewportHeight - margin * 2);
+			top = Math.max(margin, rect.top - gap - maxHeight);
+		}
+		maxHeight = Math.max(280, Math.min(maxHeight, viewportHeight - margin * 2));
+		setPopoverStyle({ left, top, width, maxHeight });
+	}, [props.compact]);
+
+	useLayoutEffect(() => {
+		if (!open) return;
+		updatePopoverFrame();
+		const onFrameChange = () => updatePopoverFrame();
+		window.addEventListener('resize', onFrameChange);
+		window.addEventListener('scroll', onFrameChange, true);
+		return () => {
+			window.removeEventListener('resize', onFrameChange);
+			window.removeEventListener('scroll', onFrameChange, true);
+		};
+	}, [open, updatePopoverFrame]);
 
 	const draftLabel = useMemo(() => {
 		const s = toYmd(draftStart);
@@ -162,7 +200,7 @@ export function SalesDateRangeControls(props: Props): JSX.Element {
 				<button type="button" className="btn-ghost ads-nav-btn" onClick={() => shiftByPeriod(-1)} title="이전 기간" disabled={props.disabled}>
 					‹
 				</button>
-				<button type="button" className="ads-range-btn" onClick={toggleOpen} aria-label={rangeAriaLabel} disabled={props.disabled}>
+				<button type="button" className="ads-range-btn" onClick={toggleOpen} aria-label={rangeAriaLabel} disabled={props.disabled} ref={rangeButtonRef}>
 					{formatRangeLabel(currentRange)}
 				</button>
 				<button type="button" className="btn-ghost ads-nav-btn" onClick={() => shiftByPeriod(1)} title="다음 기간" disabled={props.disabled}>
@@ -171,7 +209,7 @@ export function SalesDateRangeControls(props: Props): JSX.Element {
 			</div>
 
 			{open ? (
-				<div className={`ads-range-popover${props.compact ? ' sales-range-popover' : ''}`} role="dialog" aria-label={`${title} 선택`}>
+				<div className={`ads-range-popover${props.compact ? ' sales-range-popover' : ''}`} role="dialog" aria-label={`${title} 선택`} style={popoverStyle}>
 					<div className={`ads-range-popover-body${props.compact ? ' sales-range-popover-body' : ''}`} data-testid="sales-date-range-popover-body">
 						<div className={`ads-presets${props.compact ? ' sales-range-presets' : ''}`}>
 							<div className="ads-presets-col">

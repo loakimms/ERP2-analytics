@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-purchase-query-session-reuse-installer-comment-fix"
-$AgentManageNo = "20261113-1508"
+$AgentVersion = "2026.11.13-review-auto-post-agent-bridge"
+$AgentManageNo = "20261113-1621"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -1393,6 +1393,39 @@ function Submit-CollectorResults([string]$ApiBaseUrl, [string]$JobId, [string]$B
 	$body = @{ results = @($Results) } | ConvertTo-Json -Depth 30 -Compress
 	Invoke-RestMethod -Method Post -Uri ($ApiBaseUrl.TrimEnd("/") + "/search-rank/page-metrics/local-collector/jobs/$JobId/results") -ContentType "application/json" -Headers $headers -Body $body -TimeoutSec 180 | Out-Null
 	return $true
+}
+
+function Invoke-ReviewReplyDailyAutoPost([string]$ApiBaseUrl, [string]$BearerToken, [string]$DeviceId, [int]$CdpPort, [array]$DraftIds = @(), [string]$ScopeToken = "") {
+	if ([string]::IsNullOrWhiteSpace($ApiBaseUrl)) { throw "apiBaseUrl_required" }
+	$clientIp = Get-PrimaryLocalIpv4
+	if ([string]::IsNullOrWhiteSpace($clientIp)) { throw "client_ip_unavailable" }
+	$startUrl = "https://sell.smartstore.naver.com/#/review/search"
+	$chromeAction = Start-HostChrome -port $CdpPort -startUrl $startUrl -profileDir "Default"
+	$ready = Wait-CdpReady -port $CdpPort -timeoutMs 7000
+	if (-not $ready) { throw "cdp_port_not_open" }
+	$headers = New-CollectorApiHeaders -BearerToken $BearerToken -ContentType "application/json"
+	$headers["x-erp2-client-ip"] = $clientIp
+	$body = @{
+		device_id = $DeviceId
+		client_ip = $clientIp
+		cdp_port = $CdpPort
+		draft_ids = @($DraftIds)
+		scope_token = $ScopeToken
+		source = "host_agent_review_reply_daily_auto_post"
+	} | ConvertTo-Json -Depth 12 -Compress
+	$response = Invoke-RestMethod -Method Post -Uri ($ApiBaseUrl.TrimEnd("/") + "/reviews/reply-drafts/daily-auto-post/run") -Headers $headers -Body $body -TimeoutSec 900
+	return @{
+		ok = $true
+		chromeAction = $chromeAction
+		clientIp = $clientIp
+		response = $response
+		candidates = [int]($response.candidates ?? 0)
+		posted = [int]($response.posted ?? 0)
+		existing_reply_synced = [int]($response.existing_reply_synced ?? 0)
+		blocked = [int]($response.blocked ?? 0)
+		failed = [int]($response.failed ?? 0)
+		via = "review_reply_daily_auto_post_cdp"
+	}
 }
 
 function Submit-CollectorPartialResults([string]$ApiBaseUrl, [string]$JobId, [string]$BearerToken, [array]$Results) {
@@ -7800,6 +7833,27 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 	$mode = ([string]($Job.mode ?? "page_metrics")).Trim().ToLowerInvariant()
 	if ([string]::IsNullOrWhiteSpace($jobId) -or $urls.Count -eq 0) { return }
 	Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url "" -Status "CLAIMED" -Note "background_collector_claimed" -BearerToken $BearerToken | Out-Null
+	if ($mode -eq "review_reply_daily_auto_post_cdp") {
+		$url = [string]($urls[0] ?? "erp2://review-reply-daily-auto-post")
+		$draftIds = @()
+		try { $draftIds = @($Job.params.draft_ids) } catch { $draftIds = @() }
+		$scopeToken = ""
+		try { $scopeToken = [string]($Job.params.scope_token ?? "") } catch { $scopeToken = "" }
+		try {
+			Write-BackgroundStatus @{ running = $true; state = "REVIEW_REPLY_AUTO_POST"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; chromeProfileDir = $script:HostChromeProfileDir; chromeProfileLabel = $script:HostChromeProfileLabel }
+			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RUNNING" -Note "review_reply_daily_auto_post_start" -BearerToken $BearerToken | Out-Null
+			$metrics = Invoke-ReviewReplyDailyAutoPost -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -DeviceId $DeviceId -CdpPort $CdpPort -DraftIds $draftIds -ScopeToken $scopeToken
+			Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @(@{ url = $url; ok = $true; metrics = $metrics }) | Out-Null
+			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("review_reply_daily_auto_post_done: posted={0}, existing={1}, failed={2}" -f $metrics.posted, $metrics.existing_reply_synced, $metrics.failed) -BearerToken $BearerToken | Out-Null
+		} catch {
+			$msg = $_.Exception.Message
+			try {
+				Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @(@{ url = $url; ok = $false; error = $msg; metrics = @{ error = $msg; via = "review_reply_daily_auto_post_cdp" } }) | Out-Null
+			} catch {}
+			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("review_reply_daily_auto_post_failed: " + $msg) -BearerToken $BearerToken | Out-Null
+		}
+		return
+	}
 	if ($mode -eq "shopping_rank_mobile_organic_cdp") {
 		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
 		$url = [string]($urls[0] ?? "https://msearch.shopping.naver.com/search")

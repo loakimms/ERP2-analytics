@@ -486,13 +486,14 @@ body {
 }
 
 .ads-range-popover {
-  position: absolute;
-  top: calc(100% + 10px);
-  right: 0;
+  position: fixed;
   /* 진행바(ProgressCard)가 sticky + z-index로 올라오더라도
      날짜 선택 팝오버는 항상 최상단에서 클릭 가능해야 한다. */
-  z-index: 200;
+  z-index: 1200;
   width: min(980px, calc(100vw - 40px));
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 40px);
+  overflow: auto;
   border: 1px solid rgba(148, 163, 184, 0.16);
   border-radius: 14px;
   background: rgba(2, 6, 23, 0.98);
@@ -507,10 +508,8 @@ body {
 }
 
 .sales-range-popover {
-  left: 0;
-  right: auto;
-  width: min(760px, calc(100vw - 120px));
-  max-width: calc(100vw - 120px);
+  width: min(760px, calc(100vw - 40px));
+  max-width: calc(100vw - 40px);
   max-height: calc(100vh - 140px);
   overflow: auto;
 }

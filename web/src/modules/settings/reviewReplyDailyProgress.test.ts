@@ -54,6 +54,22 @@ describe('reviewReplyDailyProgress', () => {
 		expect(formatReviewReplyDailySummary({ targets: 1, generated: 1, auto_approval: { enabled: false }, auto_posting: { enabled: false } })).toBe(
 			'대상 1건 · 초안 생성 1건 → 자동 승인 꺼짐 → 자동 게시 꺼짐',
 		);
+		expect(
+			formatReviewReplyDailySummary({
+				targets: 2,
+				generated: 2,
+				auto_approval: { enabled: true, approved: 1, held_for_admin: 1 },
+				auto_posting: { enabled: true, candidates: 1, posted: 0, failed: 0, stopped_reason: 'client_pc_cdp_required' },
+			}),
+		).toBe('대상 2건 · 초안 생성 2건 → 자동 승인 1건 · 사람 검토 1건 → 게시 0/1건 → 자동 게시는 로그인된 운영 PC Host Agent 연결이 확인되면 진행합니다');
+		expect(
+			formatReviewReplyDailySummary({
+				targets: 2,
+				generated: 2,
+				auto_approval: { enabled: true, approved: 1, held_for_admin: 1 },
+				auto_posting: { enabled: true, candidates: 1, posted: 0, failed: 0, stopped_reason: 'collector_pc_queued' },
+			}),
+		).toBe('대상 2건 · 초안 생성 2건 → 자동 승인 1건 · 사람 검토 1건 → 게시 0/1건 → 자동 게시를 운영 PC Host Agent 작업으로 넘겼습니다');
 		expect(formatReviewReplyDailySummary({ reason: 'x' })).toBeNull();
 	});
 });

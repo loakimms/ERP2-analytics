@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.11.13-purchase-query-session-reuse-installer-comment-fix';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261113-1508';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.11.13-review-auto-post-agent-bridge';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261113-1621';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -17,6 +17,7 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.11.13-purchase-query-session-reuse-installer-fix', manageNo: '20261113-1450' },
 	{ version: '2026.11.13-purchase-query-session-reuse-installer-marker', manageNo: '20261113-1456' },
 	{ version: '2026.11.13-purchase-query-session-reuse-installer-comment-fix', manageNo: '20261113-1508' },
+	{ version: '2026.11.13-review-auto-post-agent-bridge', manageNo: '20261113-1621' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =

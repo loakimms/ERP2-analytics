@@ -18131,6 +18131,9 @@ def _list_review_reply_daily_draft_targets(
 
 
 REVIEW_REPLY_DAILY_AUTOMATION_LOCK = threading.Lock()
+REVIEW_REPLY_DAILY_AUTO_POST_SCOPE_LOCK = threading.Lock()
+REVIEW_REPLY_DAILY_AUTO_POST_SCOPES: dict[str, dict] = {}
+REVIEW_REPLY_DAILY_AUTO_POST_SCOPE_TTL_SECONDS = 6 * 60 * 60
 # Only these run modes require today's successful reviews_collect; manual runs only wait for an active collect.
 REVIEW_REPLY_DAILY_AUTOMATION_COLLECT_GATED_MODES = {"schedule", "after_collect"}
 REVIEW_REPLY_AUTO_POST_INTERVAL_SEC = 3.0
@@ -18185,6 +18188,33 @@ def _review_reply_daily_collect_gate(db: Session, *, run_mode: str) -> dict:
     return {"ok": True, "collect_job_id": collect_job_id}
 
 
+def _review_reply_collect_job_device_id(db: Session, collect_job_id: str) -> str | None:
+    job_id = str(collect_job_id or "").strip()
+    if not job_id:
+        return None
+    with PAGE_METRICS_COLLECTOR_JOB_LOCK:
+        memory_job = PAGE_METRICS_COLLECTOR_JOBS.get(job_id)
+        if isinstance(memory_job, dict):
+            for key in ("claimed_by", "created_by_device_id"):
+                value = str(memory_job.get(key) or "").strip()
+                if value:
+                    return value
+    row = _find_orchestration_job_for_collector(db, job_id, active_only=False)
+    if row is None:
+        return None
+    detail = _collection_json_loads(getattr(row, "detail_json", None)) or {}
+    if not isinstance(detail, dict):
+        return None
+    public = detail.get("collector_job")
+    if not isinstance(public, dict):
+        return None
+    for key in ("claimed_by", "created_by_device_id"):
+        value = str(public.get(key) or "").strip()
+        if value:
+            return value
+    return None
+
+
 def _trigger_review_reply_daily_draft_after_collect(db: Session, *, collect_job_id: str) -> None:
     try:
         cfg = _collection_task_config(db, "review_reply_daily_draft")
@@ -18193,10 +18223,15 @@ def _trigger_review_reply_daily_draft_after_collect(db: Session, *, collect_job_
     except Exception as exc:
         print(f"[review-reply-daily] after-collect trigger check failed: {type(exc).__name__}")
         return
+    collector_device_id = _review_reply_collect_job_device_id(db, collect_job_id)
 
     def _run() -> None:
         try:
-            _collection_run_task("review_reply_daily_draft", CollectionRunPayload(mode="after_collect"), run_mode="after_collect")
+            _collection_run_task(
+                "review_reply_daily_draft",
+                CollectionRunPayload(mode="after_collect", collector_device_id=collector_device_id),
+                run_mode="after_collect",
+            )
         except Exception as exc:
             print(f"[review-reply-daily] after-collect run failed (collect_job_id={collect_job_id}): {exc}")
 
@@ -18840,8 +18875,26 @@ def _record_review_reply_auto_post_outcome(db: Session, draft_id: str, outcome: 
     db.commit()
 
 
-def _review_reply_daily_auto_post(db: Session, *, cdp_url_override: str | None = None, progress=None) -> dict:
-    draft_ids = _list_review_reply_auto_post_draft_ids(db)
+def _review_reply_daily_auto_post(
+    db: Session, *, cdp_url_override: str | None = None, progress=None, draft_ids_override: list[str] | None = None
+) -> dict:
+    if draft_ids_override is None:
+        draft_ids = _list_review_reply_auto_post_draft_ids(db)
+    else:
+        allowed = [str(v or "").strip() for v in draft_ids_override if str(v or "").strip()]
+        if allowed:
+            rows = (
+                db.query(ReviewReplyDraft.draft_id)
+                .filter(ReviewReplyDraft.draft_id.in_(allowed))
+                .filter(ReviewReplyDraft.status == "approved")
+                .filter(ReviewReplyDraft.published_at.is_(None))
+                .filter(ReviewReplyDraft.prompt_version == review_reply_v3.PROMPT_VERSION)
+                .order_by(ReviewReplyDraft.generated_at.asc(), ReviewReplyDraft.draft_id.asc())
+                .all()
+            )
+            draft_ids = [str(r[0]) for r in rows]
+        else:
+            draft_ids = []
     posted = 0
     post_body_verified = 0
     existing_reply_synced = 0
@@ -19021,6 +19074,115 @@ def _review_reply_daily_auto_post(db: Session, *, cdp_url_override: str | None =
     }
 
 
+def _review_reply_daily_auto_post_client_pc_required(db: Session) -> dict:
+    draft_ids = _list_review_reply_auto_post_draft_ids(db)
+    return {
+        "enabled": True,
+        "candidates": len(draft_ids),
+        "posted": 0,
+        "post_body_verified": 0,
+        "existing_reply_synced": 0,
+        "blocked": 0,
+        "failed": 0,
+        "stopped_reason": "client_pc_cdp_required",
+        "seller_center_readiness": {"ready": False, "reason": "client_pc_host_agent_required"},
+        "blocked_reasons": {},
+        "errors": {},
+        "skipped": True,
+    }
+
+
+def _prune_review_reply_daily_auto_post_scopes(now: float | None = None) -> None:
+    ts = time.time() if now is None else float(now)
+    expired = [
+        token
+        for token, scope in REVIEW_REPLY_DAILY_AUTO_POST_SCOPES.items()
+        if ts - float(scope.get("created_at") or 0) > REVIEW_REPLY_DAILY_AUTO_POST_SCOPE_TTL_SECONDS
+    ]
+    for token in expired:
+        REVIEW_REPLY_DAILY_AUTO_POST_SCOPES.pop(token, None)
+
+
+def _register_review_reply_daily_auto_post_scope(draft_ids: list[str]) -> str | None:
+    ids = [str(v or "").strip() for v in draft_ids if str(v or "").strip()]
+    if not ids:
+        return None
+    token = secrets.token_urlsafe(18)
+    with REVIEW_REPLY_DAILY_AUTO_POST_SCOPE_LOCK:
+        _prune_review_reply_daily_auto_post_scopes()
+        REVIEW_REPLY_DAILY_AUTO_POST_SCOPES[token] = {"draft_ids": ids, "created_at": time.time()}
+    return token
+
+
+def _review_reply_daily_auto_post_scope_draft_ids(scope_token: object, draft_ids: object) -> list[str]:
+    token = str(scope_token or "").strip()
+    requested = [str(v or "").strip() for v in draft_ids if str(v or "").strip()] if isinstance(draft_ids, list) else []
+    if not token or not requested:
+        return []
+    with REVIEW_REPLY_DAILY_AUTO_POST_SCOPE_LOCK:
+        _prune_review_reply_daily_auto_post_scopes()
+        scope = REVIEW_REPLY_DAILY_AUTO_POST_SCOPES.get(token)
+        allowed = set(str(v or "").strip() for v in (scope or {}).get("draft_ids") or [] if str(v or "").strip())
+    if not allowed:
+        return []
+    # Keep the queued order, but never expand beyond the server-issued scope.
+    return [draft_id for draft_id in requested if draft_id in allowed]
+
+
+def _queue_review_reply_daily_auto_post_collector_job(
+    db: Session, *, collector_device_id: str | None = None, draft_ids: list[str] | None = None
+) -> dict:
+    draft_ids = (
+        [str(v or "").strip() for v in draft_ids if str(v or "").strip()]
+        if draft_ids is not None
+        else _list_review_reply_auto_post_draft_ids(db)
+    )
+    if not draft_ids:
+        return {
+            "enabled": True,
+            "candidates": 0,
+            "posted": 0,
+            "post_body_verified": 0,
+            "existing_reply_synced": 0,
+            "blocked": 0,
+            "failed": 0,
+            "stopped_reason": None,
+            "blocked_reasons": {},
+            "errors": {},
+        }
+    scope_token = _register_review_reply_daily_auto_post_scope(draft_ids)
+    job = create_page_metrics_collector_job(
+        PageMetricsCollectorJobCreate(
+            urls=["erp2://review-reply-daily-auto-post"],
+            mode="review_reply_daily_auto_post_cdp",
+            target_date=_today_kst().isoformat(),
+            created_by_device_id=str(collector_device_id or "").strip() or None,
+            params={
+                "candidate_count": len(draft_ids),
+                "draft_ids": draft_ids,
+                "scope_token": scope_token,
+                "source": "review_reply_daily_draft",
+            },
+        )
+    )
+    return {
+        "enabled": True,
+        "candidates": len(draft_ids),
+        "posted": 0,
+        "post_body_verified": 0,
+        "existing_reply_synced": 0,
+        "blocked": 0,
+        "failed": 0,
+        "stopped_reason": "collector_pc_queued",
+        "seller_center_readiness": {"ready": None, "reason": "collector_pc_deferred"},
+        "blocked_reasons": {},
+        "errors": {},
+        "queued": True,
+        "collector_job": job,
+        "scope_token": scope_token,
+    }
+
+
 REVIEW_REPLY_DAILY_PROGRESS_STAGES = ("generate", "approve", "post")
 
 
@@ -19049,7 +19211,9 @@ def _review_reply_daily_write_progress(stage: str, current: int, total: int, cou
         pass
 
 
-def _run_review_reply_daily_draft(*, run_mode: str, cdp_url_override: str | None = None) -> dict:
+def _run_review_reply_daily_draft(
+    *, run_mode: str, cdp_url_override: str | None = None, auto_post_collector_device_id: str | None = None
+) -> dict:
     date_from, date_to = review_reply_v3.daily_draft_window(_today_kst())
     base = {
         "date_from": date_from.isoformat(),
@@ -19065,14 +19229,25 @@ def _run_review_reply_daily_draft(*, run_mode: str, cdp_url_override: str | None
         return {**base, "ok": True, "status": "SKIPPED", "reason": "daily_automation_already_running", "rows_written": 0}
     try:
         return _run_review_reply_daily_draft_locked(
-            run_mode=run_mode, base=base, date_from=date_from, date_to=date_to, cdp_url_override=cdp_url_override
+            run_mode=run_mode,
+            base=base,
+            date_from=date_from,
+            date_to=date_to,
+            cdp_url_override=cdp_url_override,
+            auto_post_collector_device_id=auto_post_collector_device_id,
         )
     finally:
         REVIEW_REPLY_DAILY_AUTOMATION_LOCK.release()
 
 
 def _run_review_reply_daily_draft_locked(
-    *, run_mode: str, base: dict, date_from: date, date_to: date, cdp_url_override: str | None = None
+    *,
+    run_mode: str,
+    base: dict,
+    date_from: date,
+    date_to: date,
+    cdp_url_override: str | None = None,
+    auto_post_collector_device_id: str | None = None,
 ) -> dict:
     generated = 0
     failed = 0
@@ -19141,15 +19316,42 @@ def _run_review_reply_daily_draft_locked(
             if config["auto_approve"]
             else {"enabled": False}
         )
-        posting = (
-            _review_reply_daily_auto_post(db, cdp_url_override=cdp_url_override, progress=_review_reply_daily_write_progress)
-            if config["auto_post"]
-            else {"enabled": False}
-        )
+        approved_generated_draft_ids: list[str] = []
+        if generated_draft_ids:
+            rows = (
+                db.query(ReviewReplyDraft.draft_id)
+                .filter(ReviewReplyDraft.draft_id.in_(generated_draft_ids))
+                .filter(ReviewReplyDraft.status == "approved")
+                .filter(ReviewReplyDraft.published_at.is_(None))
+                .all()
+            )
+            approved_generated_draft_ids = [str(r[0]) for r in rows]
+        if config["auto_post"]:
+            posting = (
+                _review_reply_daily_auto_post(
+                    db,
+                    cdp_url_override=cdp_url_override,
+                    progress=_review_reply_daily_write_progress,
+                    draft_ids_override=approved_generated_draft_ids,
+                )
+                if cdp_url_override
+                else _queue_review_reply_daily_auto_post_collector_job(
+                    db,
+                    collector_device_id=auto_post_collector_device_id,
+                    draft_ids=approved_generated_draft_ids,
+                )
+            )
+        else:
+            posting = {"enabled": False}
     posting_attempted = int(posting.get("posted") or 0) + int(posting.get("failed") or 0) + int(posting.get("existing_reply_synced") or 0)
+    posting_stopped_reason = str(posting.get("stopped_reason") or "").strip()
+    posting_skipped_for_client_pc = posting_stopped_reason == "client_pc_cdp_required"
+    posting_deferred_to_collector = posting_stopped_reason == "collector_pc_queued"
     if not selected and not posting_attempted and not posting.get("stopped_reason"):
         status = "SKIPPED"
-    elif failed == 0 and not posting.get("failed") and not posting.get("stopped_reason"):
+    elif failed == 0 and not posting.get("failed") and (
+        not posting_stopped_reason or posting_skipped_for_client_pc or posting_deferred_to_collector
+    ):
         status = "SUCCESS"
     elif generated > 0 or int(posting.get("posted") or 0) > 0:
         status = "PARTIAL"
@@ -19852,7 +20054,11 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
                 cdp_url_override = _host_cdp_override_url_from_request(
                     request, explicit_ip=request.headers.get("x-erp2-client-ip")
                 )
-        return _run_review_reply_daily_draft(run_mode=run_mode, cdp_url_override=cdp_url_override)
+        return _run_review_reply_daily_draft(
+            run_mode=run_mode,
+            cdp_url_override=cdp_url_override,
+            auto_post_collector_device_id=collector_device_id,
+        )
     if task_id == "review_daily_backfill":
         with SessionLocal() as db:
             days = max(1, min(365, (date_to - date_from).days + 1))
@@ -28151,6 +28357,66 @@ def _run_review_reply_bulk_submit_job(
                 detail=str(exc or "reply_bulk_submit_failed"),
                 finished=True,
             )
+
+
+@app.post("/reviews/reply-drafts/daily-auto-post/run", response_model=dict)
+def run_review_reply_daily_auto_post_from_collector(
+    request: Request,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+):
+    collector_authorized = _valid_collector_worker_token(request)
+    if not collector_authorized:
+        require_role_level(request, minimum="ops_admin")
+    payload0 = payload if isinstance(payload, dict) else {}
+    device_id = str(payload0.get("device_id") or "").strip()
+    release = _collector_note_agent_release(device_id, request) if device_id else _collector_agent_release(request)
+    required_capability = "review_reply_auto_post_cdp"
+    if collector_authorized and not _collector_release_supports(release, required_capability):
+        raise HTTPException(status_code=409, detail="UNSUPPORTED_AGENT_CAPABILITY")
+    cdp_url_override = _host_cdp_override_url_from_request(
+        request,
+        explicit_ip=(request.headers.get("x-erp2-client-ip") or payload0.get("client_ip")),
+    )
+    if not cdp_url_override:
+        raise HTTPException(status_code=409, detail="client_pc_cdp_required")
+    try:
+        parsed = urlparse(cdp_url_override)
+        host = str(parsed.hostname or "").strip()
+        port = int(parsed.port or 9223)
+    except Exception:
+        host = ""
+        port = 9223
+    if not host or not _probe_cdp_json_version_sync(host=host, port=port, timeout_sec=1.2):
+        raise HTTPException(status_code=409, detail="client_pc_cdp_not_reachable")
+    draft_ids_override = _review_reply_daily_auto_post_scope_draft_ids(
+        payload0.get("scope_token"),
+        payload0.get("draft_ids"),
+    )
+    result = _review_reply_daily_auto_post(db, cdp_url_override=cdp_url_override, draft_ids_override=draft_ids_override)
+    failed = int(result.get("failed") or 0)
+    posted = int(result.get("posted") or 0)
+    existing_synced = int(result.get("existing_reply_synced") or 0)
+    blocked = int(result.get("blocked") or 0)
+    candidates = int(result.get("candidates") or 0)
+    stopped_reason = str(result.get("stopped_reason") or "").strip()
+    if failed > 0 or stopped_reason:
+        status = "PARTIAL" if posted > 0 or existing_synced > 0 or blocked > 0 else "FAILED"
+    else:
+        status = "SUCCESS"
+    return {
+        "ok": status != "FAILED",
+        "status": status,
+        "device_id": device_id or None,
+        "agent_release": list(release) if release else None,
+        "cdp_ready": True,
+        "candidates": candidates,
+        "posted": posted,
+        "existing_reply_synced": existing_synced,
+        "blocked": blocked,
+        "failed": failed,
+        "auto_posting": result,
+    }
 
 
 @app.post("/reviews/reply-drafts/bulk-submit/start", response_model=ReviewReplyDraftBulkSubmitJobResponse)
@@ -64827,7 +65093,7 @@ def _upsert_gfa_creative_detail_from_metrics(db: Session, *, url: str, metrics: 
 @app.post("/search-rank/page-metrics/local-collector/jobs", response_model=dict)
 def create_page_metrics_collector_job(payload: PageMetricsCollectorJobCreate):
     mode = (payload.mode or "page_metrics").strip() or "page_metrics"
-    max_urls = 120 if mode in {"purchase_keywords_cdp", "purchase_search_query_cdp"} else 24 if mode == "store_visit_path_cdp" else 200 if mode == "gfa_creative_detail_cdp" else 80 if mode == "gfa_performance_report_cdp" else 20 if mode in {"review_reply_backfill_cdp", "ads_searchword_report_cdp", "ads_creative_report_cdp"} else 1 if mode in {"reviews_excel_cdp", "gfa_campaign_inventory_cdp", "gfa_adgroup_inventory_cdp", "ad_rank_diagnosis_cdp"} else 50
+    max_urls = 120 if mode in {"purchase_keywords_cdp", "purchase_search_query_cdp"} else 24 if mode == "store_visit_path_cdp" else 200 if mode == "gfa_creative_detail_cdp" else 80 if mode == "gfa_performance_report_cdp" else 20 if mode in {"review_reply_backfill_cdp", "ads_searchword_report_cdp", "ads_creative_report_cdp"} else 1 if mode in {"reviews_excel_cdp", "review_reply_daily_auto_post_cdp", "gfa_campaign_inventory_cdp", "gfa_adgroup_inventory_cdp", "ad_rank_diagnosis_cdp"} else 50
     urls = list(dict.fromkeys([(u or "").strip() for u in (payload.urls or []) if (u or "").strip()]))[:max_urls]
     if not urls:
         raise HTTPException(status_code=400, detail="urls_required")
@@ -64881,6 +65147,8 @@ def _page_metrics_task_id_for_mode(mode: str) -> str:
         if mode0 == "reviews_excel_cdp"
         else "review_reply_backfill"
         if mode0 == "review_reply_backfill_cdp"
+        else "review_reply_daily_draft"
+        if mode0 == "review_reply_daily_auto_post_cdp"
         else "page_metrics_cdp"
     )
 
@@ -65206,6 +65474,7 @@ def _collector_public_from_orchestration(row: CollectionJobRun | None, job_id: s
 UNSUPPORTED_AGENT_CAPABILITY = "UNSUPPORTED_AGENT_CAPABILITY"
 COLLECTOR_MODE_REQUIRED_CAPABILITY: dict[str, str] = {
     "store_visit_path_cdp": "store_visit_path_cdp",
+    "review_reply_daily_auto_post_cdp": "review_reply_auto_post_cdp",
 }
 COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.12-purchase-query-path-basis", "20261112-1810"): frozenset({"store_visit_path_cdp"}),
@@ -65221,6 +65490,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.13-purchase-query-session-reuse-installer-fix", "20261113-1450"): frozenset({"store_visit_path_cdp"}),
     ("2026.11.13-purchase-query-session-reuse-installer-marker", "20261113-1456"): frozenset({"store_visit_path_cdp"}),
     ("2026.11.13-purchase-query-session-reuse-installer-comment-fix", "20261113-1508"): frozenset({"store_visit_path_cdp"}),
+    ("2026.11.13-review-auto-post-agent-bridge", "20261113-1621"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp"}
+    ),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}
@@ -66309,6 +66581,41 @@ def submit_page_metrics_collector_results(
         job_mode,
         _collection_parse_date(target_date) or _today_kst(),
     )
+
+    if job_mode == "review_reply_daily_auto_post_cdp":
+        saved = 0
+        failed = 0
+        auto_posting: dict = {}
+        for item in results:
+            metrics = dict(item.metrics or {})
+            response = metrics.get("response")
+            if isinstance(response, dict):
+                auto_posting = response.get("auto_posting") if isinstance(response.get("auto_posting"), dict) else response
+            if (not item.ok) or item.error or metrics.get("error"):
+                failed += 1
+            else:
+                saved += int(metrics.get("posted") or metrics.get("existing_reply_synced") or 0)
+        with PAGE_METRICS_COLLECTOR_JOB_LOCK:
+            if job:
+                job["status"] = "DONE" if failed == 0 else "PARTIAL"
+                job["results"] = [item.dict() for item in results]
+                job["updated_at"] = datetime.now(ZoneInfo("Asia/Seoul")).isoformat()
+                public = _collector_job_public(job)
+            else:
+                public = {"job_id": job_id, "mode": job_mode, "status": "DONE" if failed == 0 else "PARTIAL"}
+        _finish_orchestration_from_collector(
+            db,
+            job_id=job_id,
+            task_id="review_reply_daily_draft",
+            target_from=collector_target_date,
+            target_to=collector_target_date,
+            public=public,
+            saved=saved,
+            failed=failed,
+            extra_detail={"auto_posting": auto_posting},
+            allow_empty_success=True,
+        )
+        return {**public, "saved": saved, "failed": failed, "auto_posting": auto_posting}
 
     if job_mode in ("shopping_rank_cdp", "shopping_rank_mobile_organic_cdp"):
         target = collector_target_date

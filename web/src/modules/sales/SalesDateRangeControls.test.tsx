@@ -54,4 +54,37 @@ describe('SalesDateRangeControls', () => {
 		expect(screen.getByRole('dialog', { name: '조회 기간 선택' })).toHaveClass('sales-range-popover');
 		expect(screen.getByTestId('sales-date-range-popover-body')).toHaveClass('sales-range-popover-body');
 	});
+
+	it('팝오버가 화면 오른쪽 밖으로 나가지 않도록 위치를 보정한다', () => {
+		const onChange = vi.fn();
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+
+		render(<SalesDateRangeControls fromYmd="2026-03-29" toYmd="2026-03-29" onChange={onChange} compact />);
+
+		const rangeButton = screen.getByRole('button', { name: 'sales-date-range' });
+		Object.defineProperty(rangeButton, 'getBoundingClientRect', {
+			configurable: true,
+			value: () => ({
+				x: 850,
+				y: 80,
+				width: 150,
+				height: 32,
+				top: 80,
+				right: 1000,
+				bottom: 112,
+				left: 850,
+				toJSON: () => ({}),
+			}),
+		});
+
+		fireEvent.click(rangeButton);
+
+		const dialog = screen.getByRole('dialog', { name: '조회 기간 선택' });
+		const left = Number.parseFloat(dialog.style.left);
+		const width = Number.parseFloat(dialog.style.width);
+		expect(left).toBeGreaterThanOrEqual(20);
+		expect(left + width).toBeLessThanOrEqual(1004);
+		expect(dialog.style.position).toBe('');
+	});
 });

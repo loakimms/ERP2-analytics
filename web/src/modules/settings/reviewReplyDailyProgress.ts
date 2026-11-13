@@ -34,6 +34,8 @@ const STAGE_COUNT_LABELS: Record<ReviewReplyDailyStage, Array<[string, string]>>
 };
 
 const STOP_REASON_LABEL: Record<string, string> = {
+	client_pc_cdp_required: '자동 게시는 로그인된 운영 PC Host Agent 연결이 확인되면 진행합니다',
+	collector_pc_queued: '자동 게시를 운영 PC Host Agent 작업으로 넘겼습니다',
 	seller_center_not_ready: '판매자센터 연결이 준비되지 않아 게시를 시작하지 않았습니다',
 	consecutive_failures: '연속 실패로 게시를 중단했습니다',
 	submit_click_uncertain: '게시 클릭 결과를 확인할 수 없어 중단했습니다',
