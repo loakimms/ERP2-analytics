@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-purchase-query-session-reuse"
-$AgentManageNo = "20261113-1431"
+$AgentVersion = "2026.11.13-purchase-query-session-reuse-installer-fix"
+$AgentManageNo = "20261113-1450"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -193,7 +193,11 @@ function Invoke-SafeSelfUpdate([hashtable]$Body) {
 	if ($bundledVersion -ne $expectedVersion -or $bundledManageNo -ne $expectedManageNo) {
 		throw ("installer_release_mismatch: bundled=" + $bundledVersion + "/" + $bundledManageNo + " expected=" + $expectedVersion + "/" + $expectedManageNo)
 	}
-	$embedded = [regex]::Match($text, '\$agentScript\s*=\s*\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@\)\)')
+	$embedded = [regex]::Match($text, '\$agentScriptBase64\s*=\s*@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@')
+	if (-not $embedded.Success) {
+		# 1353 이하 Agent와 호환되는 설치본 검증용 블록도 허용한다.
+		$embedded = [regex]::Match($text, '\$agentScript\s*=\s*\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@\)\)')
+	}
 	if (-not $embedded.Success) { throw "installer_embedded_agent_missing" }
 	$decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($embedded.Groups[1].Value -replace '\s+', '')))
 	$embeddedVersion = [regex]::Match($decoded, '(?m)^\$AgentVersion\s*=\s*"([^"]+)"').Groups[1].Value

@@ -18,6 +18,7 @@ describe('isVisitPathCapableRelease', () => {
 		expect(isVisitPathCapableRelease('2026.11.13-review-calendar-pick', '20261113-1348')).toBe(true);
 		expect(isVisitPathCapableRelease('2026.11.13-self-update-restart', '20261113-1353')).toBe(true);
 		expect(isVisitPathCapableRelease('2026.11.13-purchase-query-session-reuse', '20261113-1431')).toBe(true);
+		expect(isVisitPathCapableRelease('2026.11.13-purchase-query-session-reuse-installer-fix', '20261113-1450')).toBe(true);
 	});
 
 	it('requires the required Host Agent release to be visit-path capable', () => {
@@ -42,6 +43,7 @@ describe('isVisitPathCapableRelease', () => {
 		expect(isVisitPathCapableRelease('2026.11.13-review-calendar-pick', '20261113-1322')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.13-self-update-restart', '20261113-1348')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.13-purchase-query-session-reuse', '20261113-1353')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.11.13-purchase-query-session-reuse-installer-fix', '20261113-1431')).toBe(false);
 		expect(isVisitPathCapableRelease('', '20261112-1810')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.12-purchase-query-path-basis', null)).toBe(false);
 		expect(isVisitPathCapableRelease(undefined, undefined)).toBe(false);
@@ -59,6 +61,7 @@ describe('isVisitPathCapableRelease', () => {
 			{ version: '2026.11.13-review-calendar-pick', manageNo: '20261113-1348' },
 			{ version: '2026.11.13-self-update-restart', manageNo: '20261113-1353' },
 			{ version: '2026.11.13-purchase-query-session-reuse', manageNo: '20261113-1431' },
+			{ version: '2026.11.13-purchase-query-session-reuse-installer-fix', manageNo: '20261113-1450' },
 		]);
 	});
 });
