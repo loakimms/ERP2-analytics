@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.11.13-purchase-query-session-reuse-installer-fix';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261113-1450';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.11.13-purchase-query-session-reuse-installer-marker';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261113-1456';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -15,6 +15,7 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.11.13-self-update-restart', manageNo: '20261113-1353' },
 	{ version: '2026.11.13-purchase-query-session-reuse', manageNo: '20261113-1431' },
 	{ version: '2026.11.13-purchase-query-session-reuse-installer-fix', manageNo: '20261113-1450' },
+	{ version: '2026.11.13-purchase-query-session-reuse-installer-marker', manageNo: '20261113-1456' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =
