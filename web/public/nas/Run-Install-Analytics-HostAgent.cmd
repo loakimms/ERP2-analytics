@@ -189,8 +189,8 @@ function Resolve-AnalyticsRepoRoot {
 
 $taskName = "ERP2-Analytics Host Agent"
 $taskNameEnsure = "ERP2-Analytics Host Agent (ensure)"
-$bundledAgentVersion = "2026.11.13-review-excel-self-update"
-$bundledAgentManageNo = "20261113-0849"
+$bundledAgentVersion = "2026.11.13-review-query-date-runtime"
+$bundledAgentManageNo = "20261113-1256"
 
 $pwsh = Resolve-PowerShellExe
 

@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-review-excel-self-update"
-$AgentManageNo = "20261113-0849"
+$AgentVersion = "2026.11.13-review-query-date-runtime"
+$AgentManageNo = "20261113-1256"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -5891,6 +5891,8 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const norm = (v) => String(v || '').replace(/\s+/g, '').trim();
   const textOf = (el) => String((el && (el.innerText || el.textContent || el.value)) || '');
+  const stageLog = [];
+  const note = (msg) => { stageLog.push(msg); };
   const resolveReviewDocument = () => {
     const frames = Array.from(document.querySelectorAll('iframe'));
     const docs = [{ d: document, isFrame: false }];
@@ -5935,6 +5937,7 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
     const s = String(ymd || '').replace(/-/g, '.').trim();
     return s && !s.endsWith('.') ? s + '.' : s;
   };
+  const digits = (value) => String(value || '').replace(/\D+/g, '').slice(0, 8);
   const setNativeValue = (el, value) => {
     const win = el.ownerDocument?.defaultView || window;
     const proto = el instanceof win.HTMLTextAreaElement ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
@@ -5944,15 +5947,53 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
     el.dispatchEvent(new win.Event('change', { bubbles: true }));
     el.dispatchEvent(new win.Event('blur', { bubbles: true }));
   };
+  const syncAngularDateScope = () => {
+    try {
+      const form = doc.querySelector('form[name="vm.searchForm"]') || doc.querySelector('form');
+      const scope = form && window.angular?.element ? window.angular.element(form).scope?.() : null;
+      const parentScope = scope?.[String.fromCharCode(36) + 'parent'] || null;
+      const vm = scope?.vm || parentScope?.vm || null;
+      const data = vm?.searchFormData?.viewData || vm?.searchFormData || null;
+      if (!data) return false;
+      const pairs = [
+        ['searchStartDate', dateFrom], ['searchEndDate', dateTo],
+        ['startDate', dateFrom], ['endDate', dateTo],
+        ['fromDate', dateFrom], ['toDate', dateTo],
+        ['dateFrom', dateFrom], ['dateTo', dateTo],
+      ];
+      let changed = false;
+      for (const [key, value] of pairs) {
+        if (Object.prototype.hasOwnProperty.call(data, key)) {
+          data[key] = value;
+          changed = true;
+        }
+      }
+      const applyAsync = scope?.[String.fromCharCode(36) + 'applyAsync'] || parentScope?.[String.fromCharCode(36) + 'applyAsync'];
+      if (typeof applyAsync === 'function') applyAsync.call(scope || parentScope);
+      return changed;
+    } catch (e) {
+      return false;
+    }
+  };
   const inputs = Array.from(doc.querySelectorAll('input')).filter((el) => {
-    const s = String(el.value || el.placeholder || el.getAttribute('aria-label') || '');
+    const s = String(el.value || el.placeholder || el.getAttribute('aria-label') || el.name || el.id || '');
     return /\d{4}[.-]\d{2}[.-]\d{2}|날짜|시작|종료|기간/i.test(s);
   });
   const dateInputs = inputs.filter((el) => !String(el.type || '').match(/hidden|checkbox|radio/i)).slice(0, 2);
   if (dateInputs.length >= 2) {
     setNativeValue(dateInputs[0], fmtDot(dateFrom));
     setNativeValue(dateInputs[1], fmtDot(dateTo));
+    note('review_date_inputs_set');
     await sleep(600);
+  }
+  const angularSynced = syncAngularDateScope();
+  if (angularSynced) note('review_angular_date_scope_set');
+  const dateValues = dateInputs.map((el) => String(el.value || '').trim());
+  if (dateInputs.length < 2) {
+    return { ok: false, clicked: false, human_action_required: true, human_action_reason: 'review_date_inputs_not_found', date_from: dateFrom, date_to: dateTo, page_url: location.href, frame_url: resolved.url, title, body_sample: bodyText.slice(0, 700), stage_log: stageLog, error: 'review_date_inputs_not_found', via: 'smartstore_review_excel_cdp' };
+  }
+  if (digits(dateValues[0]) !== digits(dateFrom) || digits(dateValues[1]) !== digits(dateTo)) {
+    return { ok: false, clicked: false, human_action_required: true, human_action_reason: 'review_date_not_applied', date_from: dateFrom, date_to: dateTo, period_values: dateValues, page_url: location.href, frame_url: resolved.url, title, body_sample: bodyText.slice(0, 700), stage_log: stageLog, error: 'review_date_not_applied', via: 'smartstore_review_excel_cdp' };
   }
   const controls = () => Array.from(doc.querySelectorAll('button,a,[role="button"],input[type="button"],input[type="submit"]'))
     .filter((el) => !el.disabled && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
@@ -6002,6 +6043,7 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
     return /download/i.test(hay) && /excel|xlsx|review|리뷰/i.test(hay);
   };
   const searched = await clickExactButton((x) => looksLikeSearchButton(x) && /submit|button/i.test(x.type || 'button'), 5000);
+  note(searched ? 'review_search_clicked' : 'review_search_button_not_found');
   await sleep(2500);
   const clicked = await clickExactButton(looksLikeReviewExcelDownload, 10000);
   await sleep(800);
@@ -6009,14 +6051,14 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
   const noReviews = /해당\s*(날짜|기간).*리뷰가\s*없|리뷰가\s*없습니다|조회된\s*리뷰가\s*없|검색\s*결과가\s*없/i.test(afterDownloadClickText);
   if (noReviews) {
     const acknowledged = await clickExactButton((x) => x.text === '확인' || x.text === '닫기', 5000);
-    return { ok: true, clicked, acknowledged, no_reviews: true, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, frame_url: resolved.url, title, body_sample: afterDownloadClickText.slice(0, 700), error: null, via: 'smartstore_review_excel_cdp' };
+    return { ok: true, clicked, acknowledged, no_reviews: true, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, frame_url: resolved.url, title, body_sample: afterDownloadClickText.slice(0, 700), stage_log: stageLog, error: null, via: 'smartstore_review_excel_cdp' };
   }
   const confirmed = /리뷰\s*다운로드|다운로드.*계속|계속하시겠습니까|활용에\s*유의/i.test(afterDownloadClickText)
     ? await clickExactButton((x) => x.text === '확인' || x.text === '동의' || x.text === '계속', 5000)
     : false;
   await sleep(1000);
   const button_sample = controls().slice(-30).map((el) => norm(textOf(el)).slice(0, 80)).filter(Boolean);
-  return { ok: clicked, clicked, confirmed, searched, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, frame_url: resolved.url, title, body_sample: (doc.body?.innerText || bodyText).slice(0, 700), button_sample, error: clicked ? null : 'review_excel_download_button_not_found', via: 'smartstore_review_excel_cdp' };
+  return { ok: clicked, clicked, confirmed, searched, date_from: dateFrom, date_to: dateTo, human_action_required: false, page_url: location.href, frame_url: resolved.url, title, body_sample: (doc.body?.innerText || bodyText).slice(0, 700), button_sample, stage_log: stageLog, error: clicked ? null : 'review_excel_download_button_not_found', via: 'smartstore_review_excel_cdp' };
 })()
 "@
 	$evaluated = @(Invoke-CdpEvaluate -port $port -expression $expression -timeoutMs 60000) | Select-Object -Last 1
@@ -10128,6 +10170,10 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
 		$pageUrl = "https://sell.smartstore.naver.com/#/insight/store-analytics/query"
 		foreach ($rawUrl in $urls) {
+			if (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken) {
+				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $null -Status "CANCELLED" -Note "user_cancelled" -BearerToken $BearerToken | Out-Null
+				return
+			}
 			$url = [string]($rawUrl ?? "")
 			if ([string]::IsNullOrWhiteSpace($url)) { continue }
 			$range = Get-PurchaseSearchQueryRangeFromUrl $url
@@ -10220,6 +10266,12 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 				} catch {
 					$msg = $_.Exception.Message
 					Write-BackgroundStatus @{ running = $true; state = "ERROR_PURCHASE_SEARCH_QUERY"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
+					if ($msg -match "cdp_eval_timeout|cdp_eval_no_response|cdp_websocket_not_found|cdp_page_not_found|Inspected target navigated or closed" -and $attempt -lt 3) {
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("purchase_search_query_cdp_timeout_retry: attempt={0}; error={1}" -f $attempt, $msg) -BearerToken $BearerToken | Out-Null
+						try { Invoke-CdpNavigate -port $CdpPort -url $pageUrl } catch {}
+						Start-Sleep -Seconds (2 + $attempt)
+						continue
+					}
 					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
 					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $msg -BearerToken $BearerToken | Out-Null
 					$done = $true
