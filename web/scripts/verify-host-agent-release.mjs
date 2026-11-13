@@ -33,7 +33,7 @@ const bundledManageNo = extract('NAS installer $bundledAgentManageNo', installer
 const embeddedAgentBase64 = extract(
 	'NAS installer embedded host-agent.ps1',
 	installerText,
-	/\$agentScript\s*=\s*\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@'\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n'@\)\)/,
+	/\$agentScriptBase64\s*=\s*@'\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n'@/,
 );
 const embeddedAgentText = Buffer.from(embeddedAgentBase64.replace(/\s+/g, ''), 'base64').toString('utf8');
 const embeddedAgentVersion = extract('NAS installer embedded $AgentVersion', embeddedAgentText, /^\$AgentVersion\s*=\s*"([^"]+)"/m);

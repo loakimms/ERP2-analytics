@@ -10,21 +10,17 @@ const agentBytes = fs.readFileSync(agentPath);
 const b64 = agentBytes.toString('base64').replace(/(.{120})/g, '$1\r\n').replace(/\r\n$/, '');
 let text = fs.readFileSync(installerPath, 'utf8');
 
-const pattern = /\$agentScript(?:\$agentScript)?\s*=\s*\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@'\r?\n[\s\S]*?\r?\n'@\)\)/;
+const pattern = /\$agentScriptBase64\s*=\s*@'\r?\n[\s\S]*?\r?\n'@/;
 if (!pattern.test(text)) {
   console.error('embed block not found');
   process.exit(1);
 }
 
-const replacement = `$agentScript = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(@'\r\n${b64}\r\n'@))`;
+const replacement = `$agentScriptBase64 = @'\r\n${b64}\r\n'@`;
 text = text.replace(pattern, replacement);
-if (text.includes('$agentScript$agentScript')) {
-  console.error('broken duplicate still present');
-  process.exit(1);
-}
 fs.writeFileSync(installerPath, text, 'utf8');
 
-const m = text.match(/\$agentScript = \[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@'\r?\n([\s\S]*?)\r?\n'@\)\)/);
+const m = text.match(/\$agentScriptBase64\s*=\s*@'\r?\n([\s\S]*?)\r?\n'@/);
 if (!m) {
   console.error('verify embed failed');
   process.exit(1);
