@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-nas-self-update"
-$AgentManageNo = "20261113-1322"
+$AgentVersion = "2026.11.13-self-update-restart"
+$AgentManageNo = "20261113-1353"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -202,15 +202,64 @@ function Invoke-SafeSelfUpdate([hashtable]$Body) {
 		throw ("installer_embedded_release_mismatch: embedded=" + $embeddedVersion + "/" + $embeddedManageNo + " expected=" + $expectedVersion + "/" + $expectedManageNo)
 	}
 	$pwsh = Resolve-PowerShellExe
+	$installDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
+	$installedAgent = Join-Path $installDir "tools\host-agent.ps1"
+	$logPath = Join-Path $updateDir "self-update-restart.log"
+	$helper = Join-Path $updateDir ("host-agent-self-update-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".ps1")
+	$helperScript = @"
+`$ErrorActionPreference = "Stop"
+`$pwsh = @'
+$pwsh
+'@
+`$installer = @'
+$tmp
+'@
+`$installedAgent = @'
+$installedAgent
+'@
+`$logPath = @'
+$logPath
+'@
+`$port = $Port
+`$cdpPort = $CdpPort
+function Write-UpdateLog([string]`$message) {
+  try { ("[{0}] {1}" -f (Get-Date).ToString("s"), `$message) | Add-Content -LiteralPath `$logPath -Encoding UTF8 } catch {}
+}
+try {
+  Start-Sleep -Seconds 1
+  Write-UpdateLog "installer start"
+  & `$pwsh -NoProfile -ExecutionPolicy Bypass -File `$installer -Port `$port -CdpPort `$cdpPort -NoPause *> `$logPath
+  if (`$LASTEXITCODE -ne 0) { throw ("installer_exit_" + `$LASTEXITCODE) }
+  Write-UpdateLog "installer done"
+  try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/collector/background/stop" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("background stop ignored: " + `$_.Exception.Message) }
+  try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/shutdown" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("shutdown ignored: " + `$_.Exception.Message) }
+  Start-Sleep -Seconds 2
+  `$currentPid = `$PID
+  try {
+    Get-CimInstance Win32_Process | Where-Object {
+      `$cmd = [string](`$_.CommandLine)
+      -not [string]::IsNullOrWhiteSpace(`$cmd) -and
+      [int]`$_.ProcessId -ne [int]`$currentPid -and
+      `$cmd -like "*host-agent.ps1*" -and
+      `$cmd -like ("*-Port {0}*" -f `$port)
+    } | ForEach-Object { try { Stop-Process -Id ([int]`$_.ProcessId) -Force -ErrorAction SilentlyContinue } catch {} }
+  } catch { Write-UpdateLog ("process cleanup ignored: " + `$_.Exception.Message) }
+  Start-Sleep -Seconds 1
+  Write-UpdateLog "agent start"
+  Start-Process -FilePath `$pwsh -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",`$installedAgent,"-Port",`$port,"-CdpPort",`$cdpPort) -WindowStyle Hidden | Out-Null
+  Write-UpdateLog "agent start requested"
+} catch {
+  Write-UpdateLog ("self-update failed: " + `$_.Exception.Message)
+  exit 1
+}
+"@
+	Set-Content -LiteralPath $helper -Value $helperScript -Encoding UTF8
 	Start-Process -FilePath $pwsh -ArgumentList @(
 		"-NoProfile",
 		"-ExecutionPolicy", "Bypass",
-		"-File", $tmp,
-		"-Port", $Port,
-		"-CdpPort", $CdpPort,
-		"-NoPause"
+		"-File", $helper
 	) -WindowStyle Hidden | Out-Null
-	return @{ ok = $true; action = "self-update"; installer = $tmp; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
+	return @{ ok = $true; action = "self-update"; installer = $tmp; restartHelper = $helper; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
 }
 
 function Get-QueryMap($ctx) {
@@ -5949,6 +5998,44 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
     return s && !s.endsWith('.') ? s + '.' : s;
   };
   const digits = (value) => String(value || '').replace(/\D+/g, '').slice(0, 8);
+  const readDateInputs = () => Array.from(doc.querySelectorAll('input.date-picker-input')).filter((el) => !String(el.type || '').match(/hidden|checkbox|radio/i));
+  const pickCalendarDay = async (idx, ymd) => {
+    const [y, m, d] = String(ymd || '').split('-').map((v) => Number(v));
+    if (!y || !m || !d) return 'date_invalid';
+    const target = y * 12 + (m - 1);
+    const input = readDateInputs()[idx];
+    if (!input) return 'date_input_missing';
+    input.scrollIntoView({ block: 'center', inline: 'center' });
+    input.click();
+    await sleep(500);
+    for (let i = 0; i < 40; i += 1) {
+      const pop = doc.querySelector('.react-datepicker');
+      if (!pop) {
+        input.click();
+        await sleep(500);
+        continue;
+      }
+      const cells = Array.from(pop.querySelectorAll('.react-datepicker__day')).filter((el) => !String(el.className || '').includes('outside-month'));
+      const cell = cells.find((el) => String(el.textContent || '').trim() === String(d));
+      if (cell) {
+        if (cell.getAttribute('aria-disabled') === 'true' || String(cell.className || '').includes('--disabled')) return 'date_disabled';
+        cell.click();
+        await sleep(600);
+        return 'ok';
+      }
+      const sample = cells.map((el) => el.getAttribute('aria-label') || '').find(Boolean)
+        || String(pop.querySelector('.react-datepicker__current-month')?.textContent || '');
+      const mm = sample.match(/(\d{4})년\s*(\d{1,2})월/) || sample.match(/(\d{4})\s*(\d{1,2})/);
+      if (!mm) return 'calendar_month_unknown';
+      const cur = Number(mm[1]) * 12 + (Number(mm[2]) - 1);
+      const navLabel = cur > target ? '이전 달로 이동' : '다음 달로 이동';
+      const nav = Array.from(pop.querySelectorAll('button')).find((b) => (b.getAttribute('aria-label') || '') === navLabel);
+      if (!nav || nav.disabled) return 'calendar_nav_unavailable';
+      nav.click();
+      await sleep(350);
+    }
+    return 'calendar_date_not_found';
+  };
   const setNativeValue = (el, value) => {
     const win = el.ownerDocument?.defaultView || window;
     const proto = el instanceof win.HTMLTextAreaElement ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
@@ -5986,16 +6073,27 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
       return false;
     }
   };
-  const inputs = Array.from(doc.querySelectorAll('input')).filter((el) => {
+  let dateInputs = readDateInputs();
+  if (dateInputs.length < 2) {
+    const inputs = Array.from(doc.querySelectorAll('input')).filter((el) => {
     const s = String(el.value || el.placeholder || el.getAttribute('aria-label') || el.name || el.id || '');
     return /\d{4}[.-]\d{2}[.-]\d{2}|날짜|시작|종료|기간/i.test(s);
-  });
-  const dateInputs = inputs.filter((el) => !String(el.type || '').match(/hidden|checkbox|radio/i)).slice(0, 2);
+    });
+    dateInputs = inputs.filter((el) => !String(el.type || '').match(/hidden|checkbox|radio/i)).slice(0, 2);
+  }
   if (dateInputs.length >= 2) {
-    setNativeValue(dateInputs[0], fmtDot(dateFrom));
-    setNativeValue(dateInputs[1], fmtDot(dateTo));
-    note('review_date_inputs_set');
-    await sleep(600);
+    const startPick = await pickCalendarDay(0, dateFrom);
+    note('review_calendar_start:' + startPick);
+    const endPick = await pickCalendarDay(1, dateTo);
+    note('review_calendar_end:' + endPick);
+    dateInputs = readDateInputs().slice(0, 2);
+    let dateValuesAfterCalendar = dateInputs.map((el) => String(el.value || '').trim());
+    if (digits(dateValuesAfterCalendar[0]) !== digits(dateFrom) || digits(dateValuesAfterCalendar[1]) !== digits(dateTo)) {
+      setNativeValue(dateInputs[0], fmtDot(dateFrom));
+      setNativeValue(dateInputs[1], fmtDot(dateTo));
+      note('review_date_inputs_set_fallback');
+      await sleep(600);
+    }
   }
   const angularSynced = syncAngularDateScope();
   if (angularSynced) note('review_angular_date_scope_set');

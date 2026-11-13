@@ -65215,6 +65215,8 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.13-review-excel-self-update", "20261113-0849"): frozenset({"store_visit_path_cdp"}),
     ("2026.11.13-review-query-date-runtime", "20261113-1256"): frozenset({"store_visit_path_cdp"}),
     ("2026.11.13-nas-self-update", "20261113-1322"): frozenset({"store_visit_path_cdp"}),
+    ("2026.11.13-review-calendar-pick", "20261113-1348"): frozenset({"store_visit_path_cdp"}),
+    ("2026.11.13-self-update-restart", "20261113-1353"): frozenset({"store_visit_path_cdp"}),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}

@@ -15,6 +15,8 @@ describe('isVisitPathCapableRelease', () => {
 		expect(isVisitPathCapableRelease('2026.11.13-review-excel-self-update', '20261113-0849')).toBe(true);
 		expect(isVisitPathCapableRelease('2026.11.13-review-query-date-runtime', '20261113-1256')).toBe(true);
 		expect(isVisitPathCapableRelease('2026.11.13-nas-self-update', '20261113-1322')).toBe(true);
+		expect(isVisitPathCapableRelease('2026.11.13-review-calendar-pick', '20261113-1348')).toBe(true);
+		expect(isVisitPathCapableRelease('2026.11.13-self-update-restart', '20261113-1353')).toBe(true);
 	});
 
 	it('requires the required Host Agent release to be visit-path capable', () => {
@@ -36,6 +38,8 @@ describe('isVisitPathCapableRelease', () => {
 		expect(isVisitPathCapableRelease('2026.11.13-review-excel-iframe-priority', '20261113-0045')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.13-review-excel-self-update', '20261113-0050')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.13-review-query-date-runtime', '20261113-0849')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.11.13-review-calendar-pick', '20261113-1322')).toBe(false);
+		expect(isVisitPathCapableRelease('2026.11.13-self-update-restart', '20261113-1348')).toBe(false);
 		expect(isVisitPathCapableRelease('', '20261112-1810')).toBe(false);
 		expect(isVisitPathCapableRelease('2026.11.12-purchase-query-path-basis', null)).toBe(false);
 		expect(isVisitPathCapableRelease(undefined, undefined)).toBe(false);
@@ -50,6 +54,8 @@ describe('isVisitPathCapableRelease', () => {
 			{ version: '2026.11.13-review-excel-self-update', manageNo: '20261113-0849' },
 			{ version: '2026.11.13-review-query-date-runtime', manageNo: '20261113-1256' },
 			{ version: '2026.11.13-nas-self-update', manageNo: '20261113-1322' },
+			{ version: '2026.11.13-review-calendar-pick', manageNo: '20261113-1348' },
+			{ version: '2026.11.13-self-update-restart', manageNo: '20261113-1353' },
 		]);
 	});
 });

@@ -127,7 +127,7 @@ $policy = if ($local.Guide -and $nas.Guide) { if ($local.Guide -eq $nas.Guide) {
 $imgKnown = (@($local.Api.Layers).Count -gt 0 -and @($local.Web.Layers).Count -gt 0 -and @($nas.Api.Layers).Count -gt 0 -and @($nas.Web.Layers).Count -gt 0)
 $image = if ($imgKnown) { if ((Test-SameList $local.Api.Layers $nas.Api.Layers) -and (Test-SameList $local.Web.Layers $nas.Web.Layers)) { 'MATCH' } else { 'DIFFERENT' } } else { 'UNKNOWN' }
 $all = @($code, $policy, $image)
-$full = if (($all | Where-Object { $_ -ne 'MATCH' }).Count -eq 0) { 'FULL MATCH' } elseif ($all -contains 'MISMATCH' -or $all -contains 'DIFFERENT') { 'NOT FULL MATCH' } else { 'UNKNOWN' }
+$full = if (@($all | Where-Object { $_ -ne 'MATCH' }).Count -eq 0) { 'FULL MATCH' } elseif ($all -contains 'MISMATCH' -or $all -contains 'DIFFERENT') { 'NOT FULL MATCH' } else { 'UNKNOWN' }
 
 function Short([string] $s, [int] $n = 16) { if (-not $s) { return '-' }; $s = $s -replace '^sha256:', ''; return $s.Substring(0, [Math]::Min($n, $s.Length)) }
 function LayerDiff($A, $B) { if (@($A).Count -eq 0 -or @($B).Count -eq 0) { return '-' }; $same = 0; for ($i = 0; $i -lt [Math]::Min(@($A).Count, @($B).Count); $i++) { if ($A[$i] -eq $B[$i]) { $same++ } else { break } }; return "$same/$([Math]::Max(@($A).Count, @($B).Count)) 층 일치" }

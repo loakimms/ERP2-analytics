@@ -58,8 +58,8 @@ function newerRepoVersionResponse() {
 		ok: true,
 		json: vi.fn().mockResolvedValue({
 			ok: true,
-			agentVersion: '2026.10.09-local-repo',
-			agentManageNo: '20261009-0001',
+			agentVersion: '2026.11.13-local-repo-plus',
+			agentManageNo: '20261113-9999',
 			installMode: 'repo',
 			menuSyncSupported: true,
 			capabilities: { menuSync: true },
