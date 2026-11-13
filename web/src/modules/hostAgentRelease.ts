@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.11.13-self-update-restart';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261113-1353';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.11.13-purchase-query-session-reuse';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261113-1431';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -13,6 +13,7 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.11.13-nas-self-update', manageNo: '20261113-1322' },
 	{ version: '2026.11.13-review-calendar-pick', manageNo: '20261113-1348' },
 	{ version: '2026.11.13-self-update-restart', manageNo: '20261113-1353' },
+	{ version: '2026.11.13-purchase-query-session-reuse', manageNo: '20261113-1431' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =

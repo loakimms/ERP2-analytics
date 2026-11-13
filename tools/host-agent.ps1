@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-self-update-restart"
-$AgentManageNo = "20261113-1353"
+$AgentVersion = "2026.11.13-purchase-query-session-reuse"
+$AgentManageNo = "20261113-1431"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -10278,6 +10278,8 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 	if ($mode -eq "purchase_search_query_cdp") {
 		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
 		$pageUrl = "https://sell.smartstore.naver.com/#/insight/store-analytics/query"
+		$purchaseSearchQueryLoggedIn = $false
+		$purchaseSearchQueryPageReady = $false
 		foreach ($rawUrl in $urls) {
 			if (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken) {
 				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $null -Status "CANCELLED" -Note "user_cancelled" -BearerToken $BearerToken | Out-Null
@@ -10297,11 +10299,11 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 				try {
 					Write-BackgroundStatus @{ running = $true; state = "SCRAPING_PURCHASE_SEARCH_QUERY"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
 					$smartstoreWarmupUrl = "https://accounts.commerce.naver.com/login?url=https%3A%2F%2Fsell.smartstore.naver.com%2F%23%2Flogin-callback"
-					$startUrl = if ($attempt -eq 1) { $smartstoreWarmupUrl } else { $pageUrl }
+					$startUrl = if (-not $purchaseSearchQueryLoggedIn -and $attempt -eq 1) { $smartstoreWarmupUrl } else { $pageUrl }
 					$chromeAction = Start-HostChrome -port $CdpPort -startUrl $startUrl -profileDir "Default"
 					$ready = Wait-CdpReady -port $CdpPort -timeoutMs 7000
 					if (-not $ready) { throw "cdp_port_not_open" }
-					if ($attempt -eq 1) {
+					if (-not $purchaseSearchQueryLoggedIn) {
 						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $smartstoreWarmupUrl -Status "RETRYING" -Note "smartstore_login_warmup_start" -BearerToken $BearerToken | Out-Null
 						try {
 							Invoke-CdpNavigate -port $CdpPort -url $smartstoreWarmupUrl
@@ -10311,9 +10313,17 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						if (-not (Wait-HostChromeLoginOrCancel -port $CdpPort -targetUrl $pageUrl -TimeoutSec 3600 -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -DeviceId $DeviceId -JobId $jobId -Url $smartstoreWarmupUrl)) { return }
 						Hide-HostChrome -port $CdpPort | Out-Null
 						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $pageUrl -Status "RETRYING" -Note "smartstore_login_warmup_done" -BearerToken $BearerToken | Out-Null
+						$purchaseSearchQueryLoggedIn = $true
+						$purchaseSearchQueryPageReady = $false
 					}
-					Invoke-CdpNavigate -port $CdpPort -url $pageUrl
-					Start-Sleep -Seconds 7
+					if (-not $purchaseSearchQueryPageReady -or $attempt -gt 1) {
+						Invoke-CdpNavigate -port $CdpPort -url $pageUrl
+						Start-Sleep -Seconds 7
+						$purchaseSearchQueryPageReady = $true
+					} else {
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $pageUrl -Status "RUNNING" -Note ("purchase_search_query_reuse_query_page: {0}~{1}" -f $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+						Start-Sleep -Seconds 1
+					}
 					Invoke-CdpSetDownloadBehavior -port $CdpPort -downloadPath (Get-DownloadsDirectory)
 					$downloadStartedAt = Get-Date
 					$metricsItems = @(Invoke-PurchaseSearchQueryExcelDownload -port $CdpPort -dateFrom $dateFrom -dateTo $dateTo)
@@ -10335,6 +10345,8 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						if (-not (Wait-HostChromeLoginOrCancel -port $CdpPort -targetUrl $pageUrl -TimeoutSec 3600 -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -DeviceId $DeviceId -JobId $jobId -Url $url)) { return }
 						Hide-HostChrome -port $CdpPort | Out-Null
 						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note "login_completed_resume" -BearerToken $BearerToken | Out-Null
+						$purchaseSearchQueryLoggedIn = $true
+						$purchaseSearchQueryPageReady = $false
 						continue
 					}
 					$queryStageLog = @(Get-MetricValue $metrics "stage_log")
@@ -10371,12 +10383,14 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 					}
 					$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
 					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("purchase_search_query_cdp_uploaded: {0}~{1}" -f $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+					$purchaseSearchQueryPageReady = $true
 					$done = $true
 				} catch {
 					$msg = $_.Exception.Message
 					Write-BackgroundStatus @{ running = $true; state = "ERROR_PURCHASE_SEARCH_QUERY"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
 					if ($msg -match "cdp_eval_timeout|cdp_eval_no_response|cdp_websocket_not_found|cdp_page_not_found|Inspected target navigated or closed" -and $attempt -lt 3) {
 						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("purchase_search_query_cdp_timeout_retry: attempt={0}; error={1}" -f $attempt, $msg) -BearerToken $BearerToken | Out-Null
+						$purchaseSearchQueryPageReady = $false
 						try { Invoke-CdpNavigate -port $CdpPort -url $pageUrl } catch {}
 						Start-Sleep -Seconds (2 + $attempt)
 						continue
