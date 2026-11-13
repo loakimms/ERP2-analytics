@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-review-query-date-runtime"
-$AgentManageNo = "20261113-1256"
+$AgentVersion = "2026.11.13-nas-self-update"
+$AgentManageNo = "20261113-1322"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -101,6 +101,17 @@ function Test-AllowedBrowserOrigin([string]$Origin) {
 	if ($hostName -in @("localhost", "127.0.0.1")) { return $true }
 	$ip = $null
 	if (-not [System.Net.IPAddress]::TryParse($hostName, [ref]$ip)) { return $false }
+	if ($ip.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return $false }
+	$b = $ip.GetAddressBytes()
+	return ($b[0] -eq 10) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168)
+}
+
+function Test-AllowedInstallerHost([string]$HostName) {
+	if ([string]::IsNullOrWhiteSpace($HostName)) { return $false }
+	$normalized = ([string]$HostName).ToLowerInvariant()
+	if ($normalized -in @("localhost", "127.0.0.1")) { return $true }
+	$ip = $null
+	if (-not [System.Net.IPAddress]::TryParse($normalized, [ref]$ip)) { return $false }
 	if ($ip.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { return $false }
 	$b = $ip.GetAddressBytes()
 	return ($b[0] -eq 10) -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168)
@@ -169,7 +180,7 @@ function Invoke-SafeSelfUpdate([hashtable]$Body) {
 	try { $uri = [Uri]$installerUrl } catch { throw "installerUrl_invalid" }
 	if (-not $uri.IsAbsoluteUri -or $uri.Scheme -notin @("http", "https")) { throw "installerUrl_scheme_not_allowed" }
 	$hostName = ([string]$uri.Host).ToLowerInvariant()
-	if ($hostName -notin @("localhost", "127.0.0.1")) { throw "installerUrl_host_not_allowed" }
+	if (-not (Test-AllowedInstallerHost $hostName)) { throw "installerUrl_host_not_allowed" }
 	if (([string]$uri.AbsolutePath) -notmatch '/nas/Install-Analytics-HostAgent\.ps1$') { throw "installerUrl_path_not_allowed" }
 
 	$updateDir = Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent\updates"
@@ -10704,7 +10715,7 @@ function Get-CollectorBackgroundBridgeHtml {
 
       const runCommand = async (command) => {
         const name = String(command && command.command || '').trim();
-        if (!['status', 'start', 'stop'].includes(name)) {
+        if (!['status', 'start', 'stop', 'selfUpdate'].includes(name)) {
           throw new Error('unsupported_collector_bridge_command');
         }
         if (name === 'status') {
@@ -10721,6 +10732,22 @@ function Get-CollectorBackgroundBridgeHtml {
           const res = await fetch('/collector/background/stop', { method: 'POST', cache: 'no-store' });
           const data = await res.json().catch(() => ({}));
           if (!res.ok || data.ok !== true) throw new Error(String(data.error || `stop_http_${res.status}`));
+          return { ok: true, result: data };
+        }
+        if (name === 'selfUpdate') {
+          const body = {
+            installerUrl: String(command.installerUrl || ''),
+            expectedVersion: String(command.expectedVersion || ''),
+            expectedManageNo: String(command.expectedManageNo || ''),
+          };
+          const res = await fetch('/self-update', {
+            method: 'POST',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.ok !== true) throw new Error(String(data.error || `self_update_http_${res.status}`));
           return { ok: true, result: data };
         }
         const body = {

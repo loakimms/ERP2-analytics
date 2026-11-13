@@ -100,10 +100,10 @@ describe('DataCollectionView period collection contracts', () => {
 			return new Response(
 				JSON.stringify({
 					ok: true,
-					agentVersion: '2026.11.13-review-query-date-runtime',
-					agentManageNo: '20261113-1256',
-					collectorVersion: '2026.11.13-review-query-date-runtime',
-					collectorManageNo: '20261113-1256',
+					agentVersion: '2026.11.13-nas-self-update',
+					agentManageNo: '20261113-1322',
+					collectorVersion: '2026.11.13-nas-self-update',
+					collectorManageNo: '20261113-1322',
 				}),
 				{ status: 200 },
 			);
