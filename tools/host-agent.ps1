@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.13-review-auto-post-agent-bridge"
-$AgentManageNo = "20261113-1621"
+$AgentVersion = "2026.11.15-online-sales-togle-filter-fix"
+$AgentManageNo = "20261115-2325"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -754,9 +754,11 @@ function Start-HostChrome([int]$port, [string]$startUrl, [string]$profileDir, [b
 			else { Show-HostChrome -port $port | Out-Null }
 			return "reused"
 		}
-		Write-Warn ("CDP Chrome profile mismatch on port {0}; restarting with requested profile label={1}, dir={2}" -f $port, $script:HostChromeProfileLabel, $profileDir)
-		Stop-HostChromeDebugPort -port $port | Out-Null
-		Start-Sleep -Seconds 2
+		Write-Warn ("CDP Chrome profile mismatch on port {0}; reusing existing CDP window without forced restart. requestedProfileLabel={1}, requestedProfileDir={2}" -f $port, $script:HostChromeProfileLabel, $profileDir)
+		Ensure-CdpPageTarget -port $port -startUrl $startUrl | Out-Null
+		if ($Background) { Hide-HostChrome -port $port | Out-Null }
+		else { Show-HostChrome -port $port | Out-Null }
+		return "reused_existing_cdp_profile_mismatch"
 	}
 	$conflict = Get-RegularChromeUserDataDirConflict -userDataDir $script:HostChromeUserDataDir -port $port
 	if ($conflict) {
@@ -818,6 +820,15 @@ function Ensure-CdpPageTarget([int]$port, [string]$startUrl = "") {
 	$page = $tabs | Where-Object { $_.type -eq "page" -and $_.webSocketDebuggerUrl } | Select-Object -First 1
 	if (-not $page) { throw "cdp_page_not_found" }
 	return $page
+}
+
+function Get-CdpPageByUrlPattern([int]$port, [string]$Pattern) {
+	$tabs = @(Get-CdpRawTabs -port $port)
+	$page = $tabs | Where-Object {
+		$_.type -eq "page" -and $_.webSocketDebuggerUrl -and [string]($_.url ?? "") -match $Pattern
+	} | Select-Object -First 1
+	if ($page) { return $page }
+	throw "cdp_page_not_found_for_pattern:$Pattern"
 }
 
 function Wait-CdpReady([int]$port, [int]$timeoutMs = 6000) {
@@ -1163,6 +1174,22 @@ function Invoke-CdpTrustedMouseClick([int]$port, [double]$X, [double]$Y) {
 	Invoke-CdpPageCommand -port $port -method "Input.dispatchMouseEvent" -params @{
 		type = "mouseReleased"; x = $X; y = $Y; button = "left"; buttons = 0; clickCount = 1
 	} -id 9313 -timeoutMs 5000 | Out-Null
+}
+
+function Invoke-CdpTrustedMouseClickOnPage($Page, [double]$X, [double]$Y) {
+	$wsUrl = [string]($Page.webSocketDebuggerUrl ?? "")
+	if ([string]::IsNullOrWhiteSpace($wsUrl)) { throw "cdp_websocket_not_found" }
+	Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Input.dispatchMouseEvent" -params @{
+		type = "mouseMoved"; x = $X; y = $Y; button = "none"; buttons = 0
+	} -id 9321 -timeoutMs 5000 | Out-Null
+	Start-Sleep -Milliseconds 80
+	Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Input.dispatchMouseEvent" -params @{
+		type = "mousePressed"; x = $X; y = $Y; button = "left"; buttons = 1; clickCount = 1
+	} -id 9322 -timeoutMs 5000 | Out-Null
+	Start-Sleep -Milliseconds 120
+	Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Input.dispatchMouseEvent" -params @{
+		type = "mouseReleased"; x = $X; y = $Y; button = "left"; buttons = 0; clickCount = 1
+	} -id 9323 -timeoutMs 5000 | Out-Null
 }
 
 function Invoke-CdpSetDownloadBehavior([int]$port, [string]$downloadPath) {
@@ -1527,6 +1554,21 @@ function Get-PurchaseSearchQueryRangeFromUrl([string]$Url) {
 		if ($Url -match "analyticsQueryDateTo=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateTo = $Matches[1] }
 		if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom) -and $Url -match "analyticsCollectDate=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateFrom = $Matches[1] }
 		if ([string]::IsNullOrWhiteSpace([string]$out.dateTo) -and $Url -match "date=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateTo = $Matches[1] }
+	} catch {}
+	if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom)) { $out.dateFrom = (Get-Date).AddDays(-1).ToString("yyyy-MM-dd") }
+	if ([string]::IsNullOrWhiteSpace([string]$out.dateTo)) { $out.dateTo = [string]$out.dateFrom }
+	return $out
+}
+
+function Get-OnlineSalesRangeFromUrl([string]$Url, [string]$Prefix) {
+	$out = @{ dateFrom = ""; dateTo = "" }
+	try {
+		$fromKey = [regex]::Escape($Prefix + "DateFrom")
+		$toKey = [regex]::Escape($Prefix + "DateTo")
+		if ($Url -match ($fromKey + "=([0-9]{4}-[0-9]{2}-[0-9]{2})")) { $out.dateFrom = $Matches[1] }
+		if ($Url -match ($toKey + "=([0-9]{4}-[0-9]{2}-[0-9]{2})")) { $out.dateTo = $Matches[1] }
+		if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom) -and $Url -match "start_date=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateFrom = $Matches[1] }
+		if ([string]::IsNullOrWhiteSpace([string]$out.dateTo) -and $Url -match "end_date=([0-9]{4}-[0-9]{2}-[0-9]{2})") { $out.dateTo = $Matches[1] }
 	} catch {}
 	if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom)) { $out.dateFrom = (Get-Date).AddDays(-1).ToString("yyyy-MM-dd") }
 	if ([string]::IsNullOrWhiteSpace([string]$out.dateTo)) { $out.dateTo = [string]$out.dateFrom }
@@ -2955,6 +2997,548 @@ function Submit-PurchaseSearchQueryUpload([string]$ApiBaseUrl, [string]$BearerTo
 		try { $detail = [string]$_.ErrorDetails.Message } catch {}
 		if ([string]::IsNullOrWhiteSpace($detail)) { try { $detail = [string]$_.Exception.Message } catch {} }
 		throw ("purchase_search_query_upload_failed: " + $detail)
+	}
+}
+
+function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]$dateTo) {
+	if ($dateFrom -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "coupang_date_from_invalid" }
+	if ($dateTo -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "coupang_date_to_invalid" }
+	if ($dateFrom -ne $dateTo) { throw "coupang_single_day_required" }
+	$targetUrl = "https://wing.coupang.com/tenants/business-insight/sales-analysis?start_date=$dateFrom&end_date=$dateTo"
+	$expression = @'
+(async () => {
+  const dateFrom = "__DATE_FROM__";
+  const dateTo = "__DATE_TO__";
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const compact = (v) => String(v || "").replace(/\s+/g, "");
+  const textOf = (el) => String((el && (el.innerText || el.textContent || el.value || el.getAttribute("aria-label"))) || "");
+  const stageLog = [];
+  const mark = (stage, extra = {}) => {
+    stageLog.push(Object.assign({ stage, at: new Date().toISOString() }, extra));
+  };
+  const visible = (el) => {
+    if (!el || el.disabled) return false;
+    const s = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || 1) > 0.05 && r.width > 1 && r.height > 1;
+  };
+  const controls = () => Array.from(document.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter(visible);
+  const clickables = () => Array.from(document.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit'],div,li,span")).filter(visible);
+  const fail = (extra) => Object.assign({ ok: false, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "coupang_wing_sales_excel_cdp" }, extra);
+  const bodyText = String(document.body?.innerText || "");
+  if (/xauth\.coupang\.com|로그인|아이디|비밀번호/i.test(location.href + " " + bodyText.slice(0, 800))) {
+    const loginButton = controls().find((el) => /로그인|login/i.test(compact(textOf(el))))
+      || document.querySelector("form button, form [role='button'], button[type='submit'], input[type='submit'], button");
+    if (loginButton && visible(loginButton)) {
+      try { loginButton.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+      await sleep(250);
+      const r = loginButton.getBoundingClientRect();
+      const x = Math.max(1, Math.min(window.innerWidth - 1, r.left + r.width / 2));
+      const y = Math.max(1, Math.min(window.innerHeight - 1, r.top + r.height / 2));
+      mark("coupang_login_trusted_click_required", { x: Math.round(x), y: Math.round(y), source: "button" });
+      return fail({ human_action_required: true, human_action_reason: "coupang_login_trusted_click_required", error: "coupang_login_trusted_click_required", login_click_required: true, login_click_x: x, login_click_y: y, stage_log: stageLog });
+    }
+    if (/xauth\.coupang\.com|판매자\s*로그인|Sign\s*in\s*to\s*seller/i.test(location.href + " " + bodyText.slice(0, 1200))) {
+      const passwordInput = document.querySelector("input[type='password'], input[autocomplete='current-password']");
+      const pr = passwordInput && visible(passwordInput) ? passwordInput.getBoundingClientRect() : null;
+      const x0 = pr ? (pr.left + pr.width / 2) : (window.innerWidth / 2);
+      const y0 = pr ? (pr.bottom + 37) : Math.min(360, window.innerHeight * 0.55);
+      const x = Math.max(1, Math.min(window.innerWidth - 1, x0));
+      const y = Math.max(1, Math.min(window.innerHeight - 1, y0));
+      mark("coupang_login_trusted_click_required", { x: Math.round(x), y: Math.round(y), source: pr ? "password_relative" : "fallback_center" });
+      return fail({ human_action_required: true, human_action_reason: "coupang_login_trusted_click_required", error: "coupang_login_trusted_click_required", login_click_required: true, login_click_x: x, login_click_y: y, stage_log: stageLog });
+    }
+    return fail({ human_action_required: true, human_action_reason: "login_required", error: "login_required" });
+  }
+  for (let i = 0; i < 20; i += 1) {
+    if (/옵션목록|판매분석|엑셀\s*다운로드|상품별\s*판매/i.test(String(document.body?.innerText || ""))) break;
+    await sleep(1000);
+  }
+  const disableStaleOverlays = () => {
+    // Coupang leaves a transparent dropdown overlay behind in some sessions; it blocks real clicks.
+    document.querySelectorAll("._overlay_1lrpb_1").forEach((el) => {
+      try { el.style.pointerEvents = "none"; } catch (e) {}
+    });
+  };
+  const click = async (el) => {
+    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    await sleep(250);
+    disableStaleOverlays();
+    try { el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", isPrimary: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true, pointerType: "mouse", isPrimary: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", isPrimary: true, button: 0 })); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse", isPrimary: true, button: 0 })); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); } catch (e) {}
+    el.click();
+    await sleep(700);
+  };
+  const findByText = (regex) => controls().find((el) => regex.test(compact(textOf(el))));
+  const rectOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  };
+  const describe = (el) => {
+    if (!el) return null;
+    const r = rectOf(el);
+    return {
+      tag: el.tagName || "",
+      text: String(textOf(el) || "").replace(/\s+/g, " ").trim().slice(0, 120),
+      cls: String(el.className || "").slice(0, 160),
+      title: String(el.getAttribute?.("title") || "").slice(0, 80),
+      rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) },
+    };
+  };
+  const looksLikeCoupangOptionExcelButton = (el) => {
+    const txt = compact(textOf(el));
+    const r = rectOf(el);
+    const hay = txt + " " + compact(String(el.className || "")) + " " + compact(String(el.getAttribute?.("title") || ""));
+    if (txt !== "엑셀다운로드" && !/excel/i.test(hay)) return false;
+    if (/모바일앱|Android|iOS/i.test(txt + " " + hay)) return false;
+    if (r.x < 200 || r.w < 10 || r.w > 240 || r.h < 10 || r.h > 90) return false;
+    const sectionText = compact(String(el.closest?.("div[class*='content-area'], div[class*='main'], section")?.innerText || ""));
+    return /옵션목록|판매된옵션|매출높은순/.test(sectionText);
+  };
+  const excelIcon = Array.from(document.querySelectorAll("[title='excel'], [aria-label*='excel' i], [class*='excel' i]")).find(visible);
+  const findExcelDownload = () => {
+    let candidates = clickables().filter(looksLikeCoupangOptionExcelButton);
+    if (candidates.length === 0) {
+      const icon = Array.from(document.querySelectorAll("[title='excel'], [aria-label*='excel' i], [class*='excel' i]")).find(visible);
+      if (icon) {
+        for (let cur = icon; cur; cur = cur.parentElement) {
+          if (looksLikeCoupangOptionExcelButton(cur)) {
+            candidates.push(cur);
+            break;
+          }
+        }
+      }
+    }
+    candidates = Array.from(new Set(candidates));
+    candidates.sort((a, b) => {
+      const ca = String(a.className || "");
+      const cb = String(b.className || "");
+      const aContainer = /_container_/.test(ca) && !/_wrapper_/.test(ca) ? 1 : 0;
+      const bContainer = /_container_/.test(cb) && !/_wrapper_/.test(cb) ? 1 : 0;
+      if (aContainer !== bContainer) return bContainer - aContainer;
+      const ra = rectOf(a);
+      const rb = rectOf(b);
+      return (ra.w * ra.h) - (rb.w * rb.h);
+    });
+    return candidates[0] || null;
+  };
+  const findProductSales = () => clickables()
+    .filter((el) => {
+      if (compact(textOf(el)) !== "상품별판매") return false;
+      const r = rectOf(el);
+      return r.w >= 60 && r.w <= 220 && r.h >= 28 && r.h <= 80;
+    })
+    .sort((a, b) => {
+      const ra = rectOf(a);
+      const rb = rectOf(b);
+      return (rb.w * rb.h) - (ra.w * ra.h);
+    })[0];
+  let download = null;
+  for (let i = 0; i < 20; i += 1) {
+    disableStaleOverlays();
+    download = findExcelDownload();
+    if (download) {
+      mark("coupang_excel_button_ready", { button: describe(download), attempt: i + 1 });
+      break;
+    }
+    await sleep(500);
+  }
+  if (!download) return fail({ error: "coupang_excel_download_button_not_found", sample: bodyText.slice(0, 500), stage_log: stageLog });
+  let productSales = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    disableStaleOverlays();
+    await click(download);
+    for (let wait = 1; wait <= 10; wait += 1) {
+      await sleep(500);
+      disableStaleOverlays();
+      productSales = findProductSales();
+      if (productSales) break;
+    }
+    mark(productSales ? "coupang_product_sales_menu_found" : "coupang_product_sales_menu_not_found", {
+      attempt,
+      button: describe(download),
+      productSales: describe(productSales),
+      bodySample: String(document.body?.innerText || "").slice(0, 500),
+    });
+    if (productSales) break;
+  }
+  if (!productSales) return fail({ error: "coupang_product_sales_menu_not_found", stage_log: stageLog, body_sample: String(document.body?.innerText || "").slice(0, 900) });
+  if (productSales) {
+    await click(productSales);
+    await sleep(2000);
+    mark("coupang_product_sales_clicked");
+  }
+  return { ok: true, clicked: true, product_sales_clicked: true, stage_log: stageLog, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "coupang_wing_sales_excel_cdp" };
+})()
+'@
+	$expression = $expression.Replace("__DATE_FROM__", $dateFrom).Replace("__DATE_TO__", $dateTo)
+	$page = Ensure-CdpPageTarget -port $port -startUrl $targetUrl
+	$evaluated = @(Invoke-CdpEvaluateOnPage -Page $page -expression $expression -timeoutMs 60000) | Select-Object -Last 1
+	Write-Output -NoEnumerate $evaluated
+}
+
+function Invoke-TogleProductStatsDownload([int]$port, [string]$dateFrom, [string]$dateTo) {
+	if ($dateFrom -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "togle_date_from_invalid" }
+	if ($dateTo -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "togle_date_to_invalid" }
+	$targetUrl = "https://www.togle.io/app/orders/process/sent"
+	$expression = @'
+(async () => {
+  const dateFrom = "__DATE_FROM__";
+  const dateTo = "__DATE_TO__";
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const compact = (v) => String(v || "").replace(/\s+/g, "");
+  const textOf = (el) => String((el && (el.innerText || el.textContent || el.value || el.getAttribute("aria-label"))) || "");
+  const visible = (el) => {
+    if (!el || el.disabled) return false;
+    const s = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || 1) > 0.05 && r.width > 1 && r.height > 1;
+  };
+  const controls = () => Array.from(document.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit'],label")).filter(visible);
+  const fail = (extra) => Object.assign({ ok: false, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "togle_sent_orders_excel_cdp" }, extra);
+  let bodyText = String(document.body?.innerText || "");
+  for (let i = 0; i < 20; i += 1) {
+    const currentText = String(document.body?.innerText || "");
+    const hasPasswordNow = Array.from(document.querySelectorAll("input[type='password'], input[autocomplete='current-password']")).some(visible);
+    if (/\/login|아이디|비밀번호|로그인|password|sign\s*in|발송완료|출고내역서|엑셀\s*다운로드/i.test(location.href + " " + currentText.slice(0, 1600)) || hasPasswordNow) {
+      bodyText = currentText;
+      break;
+    }
+    await sleep(1000);
+    bodyText = currentText;
+  }
+  const hasVisiblePasswordInput = Array.from(document.querySelectorAll("input[type='password'], input[autocomplete='current-password']")).some(visible);
+  const loginPageLike = /\/login|아이디|비밀번호|로그인|password|sign\s*in/i.test(location.href + " " + bodyText.slice(0, 1200)) || hasVisiblePasswordInput;
+  if (loginPageLike) {
+    const loginButton = controls().find((el) => /로그인|login/i.test(compact(textOf(el))))
+      || Array.from(document.querySelectorAll("button[type='submit'],input[type='submit'],button,a,[role='button']")).filter(visible).find((el) => /로그인|login|signin|sign\s*in/i.test(compact(textOf(el)) + " " + String(el.getAttribute("aria-label") || "")))
+      || Array.from(document.querySelectorAll("button[type='submit'],input[type='submit']")).filter(visible)[0];
+    if (loginButton && visible(loginButton)) {
+      try { loginButton.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+      await sleep(250);
+      const r = loginButton.getBoundingClientRect();
+      return fail({
+        human_action_required: true,
+        human_action_reason: "login_required",
+        error: "togle_login_trusted_click_required",
+        login_click_required: true,
+        login_click_x: Math.round(r.left + r.width / 2),
+        login_click_y: Math.round(r.top + r.height / 2),
+        login_click_source: "login_button"
+      });
+    }
+    return fail({ human_action_required: true, human_action_reason: "login_required", error: "togle_login_button_not_found" });
+  }
+  if (/\/login|아이디|비밀번호|로그인/i.test(location.href + " " + bodyText.slice(0, 800))) {
+    return fail({ human_action_required: true, human_action_reason: "login_required", error: "login_required" });
+  }
+  for (let i = 0; i < 20; i += 1) {
+    if (/발송완료|출고내역서|엑셀\s*다운로드/i.test(String(document.body?.innerText || ""))) break;
+    await sleep(1000);
+  }
+  const click = async (el) => {
+    try { el.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+    await sleep(150);
+    try { el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", isPrimary: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true, pointerType: "mouse", isPrimary: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", isPrimary: true, button: 0 })); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse", isPrimary: true, button: 0 })); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); } catch (e) {}
+    el.click();
+    await sleep(700);
+  };
+  const findText = (regex) => controls().find((el) => regex.test(compact(textOf(el))));
+  const dateRangeLabel = () => {
+    const now = new Date();
+    const fmt = (d) => {
+      const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+      return z.toISOString().slice(0, 10);
+    };
+    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    if (dateFrom === dateTo && dateFrom === fmt(now)) return /오늘/;
+    if (dateFrom === dateTo && dateFrom === fmt(yesterday)) return /어제/;
+    return null;
+  };
+  const preInputs = Array.from(document.querySelectorAll("input")).filter(visible);
+  const basisInput = preInputs.find((el) => /오늘\s*기준|변경\s*시\s*클릭|\d{4}-\d{2}-\d{2}/i.test(String(el.value || el.placeholder || "")));
+  const rangeValue = dateFrom + " ~ " + dateTo;
+  const basisText = String((basisInput && (basisInput.value || basisInput.placeholder)) || "");
+  const shortcutApplied = (() => {
+    const shortcut = dateRangeLabel();
+    return shortcut ? shortcut.test(compact(basisText)) : false;
+  })();
+  const requestedRangeKey = dateFrom + "~" + dateTo;
+  const dateStepDoneForRequestedRange = window.__erp2TogleDateStep === "done" && window.__erp2TogleDateRangeKey === requestedRangeKey;
+  if (window.__erp2TogleDateRangeKey && window.__erp2TogleDateRangeKey !== requestedRangeKey) {
+    window.__erp2TogleDateStep = "";
+  }
+  window.__erp2TogleDateRangeKey = requestedRangeKey;
+  const dateAlreadyApplied = dateStepDoneForRequestedRange || shortcutApplied || new RegExp(dateFrom.replace(/-/g, "[-/.]") + ".*" + dateTo.replace(/-/g, "[-/.]")).test(String(document.body?.innerText || ""));
+  const dateControl = basisInput
+    || findText(/오늘기준|변경시클릭|\d{4}-\d{2}-\d{2}/)
+    || Array.from(document.querySelectorAll("button,a,[role='button'],div,span,input")).filter(visible).find((el) => /오늘\s*기준|변경\s*시\s*클릭|\d{4}-\d{2}-\d{2}/i.test(textOf(el) + " " + String(el.value || el.placeholder || "")));
+  const clearTogleShipmentDateRange = async () => {
+    const roots = Array.from(document.querySelectorAll(".mdrp-root")).filter(visible);
+    const nonOrderRoots = roots.filter((root) => !/주문일/i.test(textOf(root)));
+    let cleared = false;
+    for (const root of nonOrderRoots) {
+      const rootText = textOf(root) + " " + Array.from(root.querySelectorAll("input")).map((el) => String(el.value || el.placeholder || "")).join(" ");
+      if (!/출력일|발송일|오늘\s*기준|변경\s*시\s*클릭|\d{4}-\d{2}-\d{2}/i.test(rootText)) continue;
+      const pickerVm = root.__vue__;
+      const filterVm = pickerVm && pickerVm.$parent && pickerVm.$parent.$parent;
+      const gridVm = filterVm && filterVm.$parent;
+      if (filterVm && typeof filterVm.onDateUpdated === "function") {
+        try {
+          filterVm.onDateUpdated([null, null]);
+          cleared = true;
+        } catch (e) {}
+      }
+      const clearButton = Array.from(root.querySelectorAll("button,a,[role='button'],i,span,div"))
+        .filter(visible)
+        .find((el) => /close|clear|삭제|초기화|cancel|times|x/i.test(textOf(el) + " " + String(el.className || "") + " " + String(el.getAttribute?.("aria-label") || "")));
+      if (clearButton) {
+        try { clearButton.click(); cleared = true; } catch (e) {}
+      }
+      if (gridVm && typeof gridVm._onSearch === "function") {
+        try { gridVm._onSearch(); } catch (e) {}
+      }
+    }
+    if (cleared) await sleep(700);
+    return cleared;
+  };
+  const applyTogleOrderDateRange = async () => {
+    const roots = Array.from(document.querySelectorAll(".mdrp-root")).filter(visible);
+    const orderDateRoot = roots.find((root) => /주문일/i.test(textOf(root))) || roots[0];
+    const pickerVm = orderDateRoot && orderDateRoot.__vue__;
+    const filterVm = pickerVm && pickerVm.$parent && pickerVm.$parent.$parent;
+    const gridVm = filterVm && filterVm.$parent;
+    if (!filterVm || typeof filterVm.onDateUpdated !== "function") {
+      return { ok: false, error: "togle_order_date_filter_vm_not_found" };
+    }
+    try {
+      filterVm.onDateUpdated([dateFrom, dateTo]);
+    } catch (e) {
+      return { ok: false, error: "togle_order_date_update_failed", detail: String(e && (e.message || e)) };
+    }
+    await sleep(300);
+    const filterApplied = String(filterVm.startDate || "") === dateFrom && String(filterVm.endDate || "") === dateTo;
+    if (!filterApplied) {
+      return { ok: false, error: "togle_order_date_filter_not_applied", startDate: String(filterVm.startDate || ""), endDate: String(filterVm.endDate || "") };
+    }
+    if (gridVm && typeof gridVm._onSearch === "function") {
+      try { gridVm._onSearch(); } catch (e) { return { ok: false, error: "togle_order_date_search_failed", detail: String(e && (e.message || e)) }; }
+      await sleep(1800);
+    } else {
+      const searchButton = findText(/조회|검색/);
+      if (searchButton) await click(searchButton);
+    }
+    const href = String(location.href || "");
+    const compactBody = compact(String(document.body?.innerText || ""));
+    const visibleApplied = new RegExp(dateFrom.replace(/-/g, "[-/.]") + ".*" + dateTo.replace(/-/g, "[-/.]")).test(compactBody);
+    const queryApplied = href.includes(dateFrom) || href.includes(dateFrom.replace(/-/g, "%2D")) || href.includes((dateFrom + "T").replace(/-/g, "%2D"));
+    window.__erp2TogleDateStep = "done";
+    return { ok: true, filterApplied, visibleApplied, queryApplied, startDate: String(filterVm.startDate || ""), endDate: String(filterVm.endDate || ""), href };
+  };
+  let dateRangeApplied = dateAlreadyApplied;
+  let dateApplyResult = null;
+  const shipmentDateCleared = await clearTogleShipmentDateRange();
+  if (shipmentDateCleared) {
+    window.__erp2TogleDateStep = "";
+    dateRangeApplied = false;
+  }
+  if (!dateRangeApplied) {
+    dateApplyResult = await applyTogleOrderDateRange();
+    if (dateApplyResult.ok) dateRangeApplied = true;
+  }
+  if (!dateRangeApplied) {
+    const calendarOpen = /월\s*2026|2026|오늘|최근일주일|최근2개월|이번달/i.test(String(document.body?.innerText || ""));
+    const findCalendarDay = (iso) => {
+      const parts = iso.split("-").map((v) => Number(v));
+      const month = parts[1];
+      const day = String(parts[2]);
+      const candidates = Array.from(document.querySelectorAll("button,a,[role='button'],td,div,span"))
+        .filter(visible)
+        .filter((el) => compact(textOf(el)) === day)
+        .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+        .filter((x) => x.rect.width > 4 && x.rect.height > 4 && x.rect.top > 150)
+        .sort((a, b) => a.rect.left - b.rect.left);
+      if (candidates.length <= 0) return null;
+      const nowMonth = new Date().getMonth() + 1;
+      if (month === nowMonth) return candidates[0].el;
+      if (month === ((nowMonth % 12) + 1)) return candidates[candidates.length - 1].el;
+      return candidates[0].el;
+    };
+    if (calendarOpen) {
+      const shortcut = dateRangeLabel();
+      if (shortcut) {
+        const quick = Array.from(document.querySelectorAll("button,a,[role='button'],td,div,span"))
+          .filter(visible)
+          .find((el) => shortcut.test(compact(textOf(el))) && el.getBoundingClientRect().top > 150);
+        if (quick) {
+          try { quick.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+          await sleep(150);
+          const r = quick.getBoundingClientRect();
+          window.__erp2TogleDateStep = "done";
+          return fail({ human_action_required: true, human_action_reason: "togle_date_quick_click_required", error: "togle_date_quick_click_required", date_click_required: true, date_click_x: Math.round(r.left + r.width / 2), date_click_y: Math.round(r.top + r.height / 2), date_click_source: "date_quick" });
+        }
+      }
+      if (dateFrom === dateTo) {
+        const dayEl = findCalendarDay(dateFrom);
+        if (dayEl) {
+          try { dayEl.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+          await sleep(150);
+          const r = dayEl.getBoundingClientRect();
+          window.__erp2TogleDateStep = "done";
+          return fail({ human_action_required: true, human_action_reason: "togle_date_same_day_double_click_required", error: "togle_date_same_day_double_click_required", date_click_required: true, date_click_double: true, date_click_x: Math.round(r.left + r.width / 2), date_click_y: Math.round(r.top + r.height / 2), date_click_source: "date_same_day" });
+        }
+      }
+      const step = window.__erp2TogleDateStep === "start_done" ? "end" : "start";
+      const targetIso = step === "start" ? dateFrom : dateTo;
+      const dayEl = findCalendarDay(targetIso);
+      if (dayEl) {
+        try { dayEl.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+        await sleep(150);
+        const r = dayEl.getBoundingClientRect();
+        window.__erp2TogleDateStep = step === "start" ? "start_done" : "done";
+        return fail({ human_action_required: true, human_action_reason: "togle_date_cell_click_required", error: "togle_date_cell_click_required", date_click_required: true, date_click_x: Math.round(r.left + r.width / 2), date_click_y: Math.round(r.top + r.height / 2), date_click_source: "date_" + step });
+      }
+    }
+    if (!calendarOpen && dateControl) {
+      try { dateControl.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+      await sleep(150);
+      const r = dateControl.getBoundingClientRect();
+      return fail({ human_action_required: true, human_action_reason: "togle_date_control_click_required", error: "togle_date_control_click_required", date_click_required: true, date_click_x: Math.round(r.left + r.width / 2), date_click_y: Math.round(r.top + r.height / 2), date_click_source: "date_control" });
+    }
+  }
+  const inputs = Array.from(document.querySelectorAll("input")).filter(visible);
+  const dateInputs = inputs.filter((el) => /date|날짜|기간|시작|종료|일시/i.test(String(el.type + " " + el.placeholder + " " + el.className + " " + el.value)));
+  if (!dateRangeApplied) {
+    const targetDateInput = basisInput || dateInputs.find((el) => /오늘\s*기준|변경\s*시\s*클릭/i.test(String(el.value || el.placeholder || ""))) || dateInputs[0];
+    if (targetDateInput) {
+      targetDateInput.focus();
+      const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      if (nativeSetter) nativeSetter.call(targetDateInput, rangeValue);
+      else targetDateInput.value = rangeValue;
+      targetDateInput.dispatchEvent(new Event("input", { bubbles: true }));
+      targetDateInput.dispatchEvent(new Event("change", { bubbles: true }));
+      targetDateInput.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", code: "Enter" }));
+      await sleep(700);
+    }
+  }
+  const search = findText(/조회|검색/);
+  if (search) { await click(search); await sleep(1500); }
+  const download = findText(/엑셀다운로드|다운로드/);
+  if (!download) return fail({ error: "togle_excel_download_button_not_found", sample: String(document.body?.innerText || "").slice(0, 500) });
+  await click(download);
+  for (let i = 0; i < 15; i += 1) {
+    if (/출고내역서\s*다운로드|상품별\s*판매\s*다운로드/i.test(String(document.body?.innerText || ""))) break;
+    await sleep(500);
+  }
+  const outbound = findText(/출고내역서다운로드/);
+  if (!outbound) return fail({ error: "togle_sent_excel_menu_not_found", sample: String(document.body?.innerText || "").slice(0, 800) });
+  await click(outbound);
+
+  const visibleDialogs = () => Array.from(document.querySelectorAll(".q-dialog,.q-card,[role='dialog'],.modal")).filter(visible);
+  const findSentOrdersShopDialog = () => visibleDialogs().find((el) => /출고내역서\s*엑셀\s*다운로드|출고내역서에\s*포함될\s*주문|전체\s*선택|선택\s*해제/i.test(textOf(el)));
+  for (let i = 0; i < 20; i += 1) {
+    const dialog = findSentOrdersShopDialog();
+    if (dialog && /스마트스토어|쿠팡|로아글로벌|확인/i.test(textOf(dialog))) break;
+    await sleep(500);
+  }
+  const shopDialog = findSentOrdersShopDialog();
+  if (!shopDialog) return fail({ error: "togle_sent_shop_dialog_not_found", sample: String(document.body?.innerText || "").slice(0, 800) });
+  const excludeMatchers = [
+    /스마트스토어[\s\S]*thesujata004/i,
+    /로아글로벌\s*주식회사/i,
+    /R\)?\s*기타\s*미용실/i,
+    /쿠팡[\s\S]*A00084013/i,
+  ];
+  const clickExcludedMallRows = async () => {
+    let clicked = 0;
+    const candidates = Array.from(shopDialog.querySelectorAll("label,li,div,tr")).filter(visible);
+    for (const rx of excludeMatchers) {
+      const row = candidates.find((el) => rx.test(textOf(el)));
+      if (!row) continue;
+      const checkbox = row.querySelector?.("input[type='checkbox']");
+      if (checkbox && checkbox.checked === false) continue;
+      const target = checkbox || row;
+      try { target.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
+      target.click();
+      clicked += 1;
+      await sleep(200);
+    }
+    return clicked;
+  };
+  // 쇼핑몰 선택 모달은 기본 전체 선택 상태로 두고, 서버 업로드 단계에서 제외 쇼핑몰을 필터링한다.
+  // 행 내부 컨트롤을 잘못 클릭하면 택배사 선택 메뉴 등이 열릴 수 있어 여기서는 선택 상태를 바꾸지 않는다.
+  const excludedClicked = 0;
+  const confirmShop = Array.from(shopDialog.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter(visible).find((el) => /^확인$/i.test(compact(textOf(el))))
+    || Array.from(shopDialog.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter(visible).find((el) => /확인/i.test(compact(textOf(el))));
+  if (!confirmShop) return fail({ error: "togle_sent_shop_confirm_not_found", excluded_clicked: excludedClicked, sample: String(document.body?.innerText || "").slice(0, 800) });
+  await click(confirmShop);
+
+  const findFinalDownloadDialog = () => visibleDialogs().find((el) => {
+    const t = textOf(el);
+    if (/쇼핑몰\s*선택|출고내역서에\s*포함될\s*주문|전체\s*선택|선택\s*해제/i.test(t)) return false;
+    return /다운로드|양식\s*선택|개인정보|확인/i.test(t);
+  });
+  for (let i = 0; i < 40; i += 1) {
+    const finalDialog = findFinalDownloadDialog();
+    if (finalDialog && /확인/i.test(textOf(finalDialog))) break;
+    await sleep(500);
+  }
+  const finalDialog = findFinalDownloadDialog();
+  if (!finalDialog) return fail({ error: "togle_sent_final_dialog_not_found", excluded_clicked: excludedClicked, sample: String(document.body?.innerText || "").slice(0, 800) });
+  const finalConfirm = Array.from(finalDialog.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter(visible).reverse().find((el) => /^확인$/i.test(compact(textOf(el))))
+    || Array.from(finalDialog.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter(visible).reverse().find((el) => /확인/i.test(compact(textOf(el))));
+  if (!finalConfirm) return fail({ error: "togle_sent_final_confirm_not_found", excluded_clicked: excludedClicked, sample: String(document.body?.innerText || "").slice(0, 800) });
+  await click(finalConfirm);
+  return { ok: true, clicked: true, excluded_clicked: excludedClicked, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "togle_sent_orders_excel_cdp" };
+})()
+'@
+	$expression = $expression.Replace("__DATE_FROM__", $dateFrom).Replace("__DATE_TO__", $dateTo)
+	$page = Ensure-CdpPageTarget -port $port -startUrl $targetUrl
+	$evaluated = @(Invoke-CdpEvaluateOnPage -Page $page -expression $expression -timeoutMs 60000) | Select-Object -Last 1
+	Write-Output -NoEnumerate $evaluated
+}
+
+function Submit-CoupangWingSalesUpload([string]$ApiBaseUrl, [string]$BearerToken, [string]$FilePath, [string]$DateFrom, [string]$DateTo) {
+	if ([string]::IsNullOrWhiteSpace($ApiBaseUrl) -or [string]::IsNullOrWhiteSpace($FilePath)) { throw "upload_required_args_missing" }
+	$headers = New-CollectorApiHeaders -BearerToken $BearerToken
+	$uri = $ApiBaseUrl.TrimEnd("/") + "/sales/import/coupang-wing"
+	try {
+		return Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -Form @{ file = Get-Item -LiteralPath $FilePath; date_from = $DateFrom; date_to = $DateTo } -TimeoutSec 180
+	} catch {
+		$detail = ""
+		try { $detail = [string]$_.ErrorDetails.Message } catch {}
+		if ([string]::IsNullOrWhiteSpace($detail)) { try { $detail = [string]$_.Exception.Message } catch {} }
+		throw ("coupang_wing_upload_failed: " + $detail)
+	}
+}
+
+function Submit-TogleProductStatsUpload([string]$ApiBaseUrl, [string]$BearerToken, [string]$FilePath, [string]$DateFrom = "", [string]$DateTo = "") {
+	if ([string]::IsNullOrWhiteSpace($ApiBaseUrl) -or [string]::IsNullOrWhiteSpace($FilePath)) { throw "upload_required_args_missing" }
+	$headers = New-CollectorApiHeaders -BearerToken $BearerToken
+	$uri = $ApiBaseUrl.TrimEnd("/") + "/sales/import/togle-product-stats"
+	try {
+		$form = @{ file = Get-Item -LiteralPath $FilePath }
+		if (-not [string]::IsNullOrWhiteSpace($DateFrom)) { $form["date_from"] = $DateFrom }
+		if (-not [string]::IsNullOrWhiteSpace($DateTo)) { $form["date_to"] = $DateTo }
+		return Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -Form $form -TimeoutSec 180
+	} catch {
+		$detail = ""
+		try { $detail = [string]$_.ErrorDetails.Message } catch {}
+		if ([string]::IsNullOrWhiteSpace($detail)) { try { $detail = [string]$_.Exception.Message } catch {} }
+		throw ("togle_product_stats_upload_failed: " + $detail)
 	}
 }
 
@@ -10222,6 +10806,225 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null
 		return
 	}
+	if ($mode -eq "sales_coupang_wing_metrics_cdp") {
+		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
+		$pageUrlBase = "https://wing.coupang.com/tenants/business-insight/sales-analysis"
+		foreach ($rawUrl in $urls) {
+			$url = [string]($rawUrl ?? "")
+			if ([string]::IsNullOrWhiteSpace($url)) { continue }
+			$range = Get-OnlineSalesRangeFromUrl -Url $url -Prefix "analyticsCoupang"
+			$dateFrom = [string]$range.dateFrom
+			$dateTo = [string]$range.dateTo
+			$attempt = 0
+			$done = $false
+			while ($attempt -lt 3 -and -not $done) {
+				$attempt += 1
+				try {
+					if ($dateFrom -ne $dateTo) { throw "coupang_single_day_required" }
+					$pageUrl = $pageUrlBase + "?start_date=" + $dateFrom + "&end_date=" + $dateTo
+					Write-BackgroundStatus @{ running = $true; state = "SCRAPING_COUPANG_WING_SALES"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $pageUrl; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
+					# Coupang Wing's React dropdown does not reliably open while the CDP window is hidden.
+					$reuseCurrentLoginPage = $false
+					try {
+						if (Wait-CdpReady -port $CdpPort -timeoutMs 800) {
+							$tabs0 = @(Get-CdpRawTabs -port $CdpPort)
+							$page0 = $tabs0 | Where-Object { $_.type -eq "page" -and $_.webSocketDebuggerUrl } | Select-Object -First 1
+							$currentUrl0 = [string]($page0.url ?? "")
+							$reuseCurrentLoginPage = ($currentUrl0 -match "xauth\.coupang\.com|/seller/login-actions/")
+						}
+					} catch {}
+					if ($reuseCurrentLoginPage) {
+						Show-HostChrome -port $CdpPort | Out-Null
+					} else {
+						Start-HostChrome -port $CdpPort -startUrl $pageUrl -profileDir "Default" -Background $false | Out-Null
+					}
+					$ready = Wait-CdpReady -port $CdpPort -timeoutMs 7000
+					if (-not $ready) { throw "cdp_port_not_open" }
+					# Start-HostChrome already ensures the target page. Avoid a second navigate that resets the React view.
+					Start-Sleep -Seconds 7
+					Invoke-CdpSetDownloadBehavior -port $CdpPort -downloadPath (Get-DownloadsDirectory)
+					$downloadStartedAt = Get-Date
+					$metricsItems = @(Invoke-CoupangWingSalesDownload -port $CdpPort -dateFrom $dateFrom -dateTo $dateTo)
+					$metrics = if ($metricsItems.Count -gt 0) { $metricsItems[$metricsItems.Count - 1] } else { @{} }
+					if ($metrics -is [array] -and $metrics.Count -gt 0) { $metrics = $metrics[$metrics.Count - 1] }
+					if ($null -eq $metrics) { throw "coupang_wing_cdp_empty_result" }
+					if (Test-CollectorHumanActionRequired $metrics) {
+						$reason = [string](Get-MetricValue $metrics "human_action_reason")
+						if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "human_action_required" }
+						if ((Get-MetricValue $metrics "login_click_required") -eq $true -and $attempt -lt 3) {
+							$xClick = [double](Get-MetricValue $metrics "login_click_x")
+							$yClick = [double](Get-MetricValue $metrics "login_click_y")
+							Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("coupang_login_trusted_click: attempt={0}" -f $attempt) -BearerToken $BearerToken | Out-Null
+							Invoke-CdpTrustedMouseClick -port $CdpPort -X $xClick -Y $yClick
+							Start-Sleep -Seconds (3 + $attempt)
+							continue
+						}
+						if ((Get-MetricValue $metrics "login_auto_submitted") -eq $true -or $reason -eq "login_auto_submitted_retry") {
+							Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note "coupang_login_auto_submitted_retry" -BearerToken $BearerToken | Out-Null
+							Start-Sleep -Seconds (4 + $attempt)
+							continue
+						}
+						Show-HostChrome -port $CdpPort | Out-Null
+						$collectedResults.Add(@{ url = $url; ok = $false; error = $reason; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $reason; detail_error = [string](Get-MetricValue $metrics "error"); via = "coupang_wing_sales_excel_cdp" } }) | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "LOGIN_REQUIRED" -Note $reason -BearerToken $BearerToken | Out-Null
+						$done = $true
+						break
+					}
+					if ((Get-MetricValue $metrics "clicked") -ne $true) {
+						$downloadError = [string](Get-MetricValue $metrics "error")
+						if ([string]::IsNullOrWhiteSpace($downloadError)) { $downloadError = "excel_download_not_started" }
+						$collectedResults.Add(@{ url = $url; ok = $false; error = $downloadError; metrics = $metrics }) | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $downloadError -BearerToken $BearerToken | Out-Null
+						$done = $true
+						break
+					}
+					$filePath = Wait-PurchaseKeywordDownload -After $downloadStartedAt -TimeoutSec 120
+					$uploadResponse = Submit-CoupangWingSalesUpload -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -FilePath $filePath -DateFrom $dateFrom -DateTo $dateTo
+					$metricsOut = @{
+						date_from = $dateFrom
+						date_to = $dateTo
+						download_file = (Split-Path -Leaf $filePath)
+						upload_response = $uploadResponse
+						via = "coupang_wing_sales_excel_cdp"
+					}
+					$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("coupang_wing_sales_uploaded: {0}" -f $dateFrom) -BearerToken $BearerToken | Out-Null
+					$done = $true
+				} catch {
+					$msg = $_.Exception.Message
+					if ($msg -match "Inspected target navigated or closed|-32000|cdp_eval_no_response|cdp_eval_timeout" -and $attempt -lt 3) {
+						Write-BackgroundStatus @{ running = $true; state = "RETRYING_COUPANG_WING_SALES"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("coupang_login_navigation_retry: attempt={0}; error={1}" -f $attempt, $msg) -BearerToken $BearerToken | Out-Null
+						Start-Sleep -Seconds (4 + $attempt)
+						continue
+					}
+					Write-BackgroundStatus @{ running = $true; state = "ERROR_COUPANG_WING_SALES"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
+					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; via = "coupang_wing_sales_excel_cdp" } }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $msg -BearerToken $BearerToken | Out-Null
+					$done = $true
+				}
+			}
+			if (-not $done) {
+				$collectedResults.Add(@{ url = $url; ok = $false; error = "coupang_login_auto_retry_exhausted"; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = "coupang_login_auto_retry_exhausted"; via = "coupang_wing_sales_excel_cdp" } }) | Out-Null
+				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note "coupang_login_auto_retry_exhausted" -BearerToken $BearerToken | Out-Null
+			}
+		}
+		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null
+		return
+	}
+	if ($mode -eq "sales_togle_product_stats_cdp") {
+		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
+		$pageUrl = "https://www.togle.io/app/orders/process/sent"
+		foreach ($rawUrl in $urls) {
+			$url = [string]($rawUrl ?? "")
+			if ([string]::IsNullOrWhiteSpace($url)) { continue }
+			$range = Get-OnlineSalesRangeFromUrl -Url $url -Prefix "analyticsTogle"
+			$dateFrom = [string]$range.dateFrom
+			$dateTo = [string]$range.dateTo
+			$attempt = 0
+			$done = $false
+			while ($attempt -lt 5 -and -not $done) {
+				$attempt += 1
+				try {
+					Write-BackgroundStatus @{ running = $true; state = "SCRAPING_TOGLE_PRODUCT_STATS"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $pageUrl; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
+					$reuseCurrentLoginPage = $false
+					$reuseCurrentTogleSentPage = $false
+					try {
+						if (Wait-CdpReady -port $CdpPort -timeoutMs 800) {
+							$tabs0 = @(Get-CdpRawTabs -port $CdpPort)
+							$page0 = $tabs0 | Where-Object { $_.type -eq "page" -and $_.webSocketDebuggerUrl -and [string]($_.url ?? "") -match "www\.togle\.io" } | Select-Object -First 1
+							if (-not $page0) { $page0 = $tabs0 | Where-Object { $_.type -eq "page" -and $_.webSocketDebuggerUrl } | Select-Object -First 1 }
+							$currentUrl0 = [string]($page0.url ?? "")
+							$reuseCurrentLoginPage = ($currentUrl0 -match "www\.togle\.io/.*/login|www\.togle\.io/app/login")
+							$reuseCurrentTogleSentPage = ($currentUrl0 -match "www\.togle\.io/app/orders/process/sent")
+						}
+					} catch {}
+					if ($reuseCurrentLoginPage -or $reuseCurrentTogleSentPage) {
+						Show-HostChrome -port $CdpPort | Out-Null
+					} else {
+						Start-HostChrome -port $CdpPort -startUrl $pageUrl -profileDir "Default" -Background $false | Out-Null
+					}
+					$ready = Wait-CdpReady -port $CdpPort -timeoutMs 7000
+					if (-not $ready) { throw "cdp_port_not_open" }
+					if (-not $reuseCurrentLoginPage -and -not $reuseCurrentTogleSentPage) {
+						Invoke-CdpNavigate -port $CdpPort -url $pageUrl
+						Start-Sleep -Seconds 7
+					}
+					Invoke-CdpSetDownloadBehavior -port $CdpPort -downloadPath (Get-DownloadsDirectory)
+					$downloadStartedAt = Get-Date
+					$metricsItems = @(Invoke-TogleProductStatsDownload -port $CdpPort -dateFrom $dateFrom -dateTo $dateTo)
+					$metrics = if ($metricsItems.Count -gt 0) { $metricsItems[$metricsItems.Count - 1] } else { @{} }
+					if ($metrics -is [array] -and $metrics.Count -gt 0) { $metrics = $metrics[$metrics.Count - 1] }
+					if ($null -eq $metrics) { throw "togle_product_stats_cdp_empty_result" }
+					if (Test-CollectorHumanActionRequired $metrics) {
+						$reason = [string](Get-MetricValue $metrics "human_action_reason")
+						if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "human_action_required" }
+						if ((Get-MetricValue $metrics "date_click_required") -eq $true -and $attempt -lt 5) {
+							$xClick = [double](Get-MetricValue $metrics "date_click_x")
+							$yClick = [double](Get-MetricValue $metrics "date_click_y")
+							$sourceClick = [string](Get-MetricValue $metrics "date_click_source")
+							Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("togle_date_trusted_click: attempt={0}; source={1}; x={2}; y={3}" -f $attempt, $sourceClick, [int]$xClick, [int]$yClick) -BearerToken $BearerToken | Out-Null
+							$clickPage = Get-CdpPageByUrlPattern -port $CdpPort -Pattern "www\.togle\.io/app/orders/process/sent"
+							Invoke-CdpTrustedMouseClickOnPage -Page $clickPage -X $xClick -Y $yClick
+							if ((Get-MetricValue $metrics "date_click_double") -eq $true) {
+								Start-Sleep -Milliseconds 500
+								Invoke-CdpTrustedMouseClickOnPage -Page $clickPage -X $xClick -Y $yClick
+							}
+							Start-Sleep -Seconds 1
+							continue
+						}
+						if ((Get-MetricValue $metrics "login_click_required") -eq $true -and $attempt -lt 3) {
+							$xClick = [double](Get-MetricValue $metrics "login_click_x")
+							$yClick = [double](Get-MetricValue $metrics "login_click_y")
+							Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("togle_login_trusted_click: attempt={0}" -f $attempt) -BearerToken $BearerToken | Out-Null
+							Invoke-CdpTrustedMouseClick -port $CdpPort -X $xClick -Y $yClick
+							Start-Sleep -Seconds (3 + $attempt)
+							continue
+						}
+						Show-HostChrome -port $CdpPort | Out-Null
+						$collectedResults.Add(@{ url = $url; ok = $false; error = $reason; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $reason; detail_error = [string](Get-MetricValue $metrics "error"); via = "togle_sent_orders_excel_cdp" } }) | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "LOGIN_REQUIRED" -Note $reason -BearerToken $BearerToken | Out-Null
+						$done = $true
+						break
+					}
+					if ((Get-MetricValue $metrics "clicked") -ne $true) {
+						$downloadError = [string](Get-MetricValue $metrics "error")
+						if ([string]::IsNullOrWhiteSpace($downloadError)) { $downloadError = "excel_download_not_started" }
+						throw $downloadError
+					}
+					$filePath = Wait-PurchaseKeywordDownload -After $downloadStartedAt -TimeoutSec 120
+					$uploadResponse = Submit-TogleProductStatsUpload -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -FilePath $filePath -DateFrom $dateFrom -DateTo $dateTo
+					$metricsOut = @{
+						date_from = $dateFrom
+						date_to = $dateTo
+						download_file = (Split-Path -Leaf $filePath)
+						upload_response = $uploadResponse
+						via = "togle_sent_orders_excel_cdp"
+					}
+					$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("togle_product_stats_uploaded: {0}~{1}" -f $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+					$done = $true
+				} catch {
+					$msg = $_.Exception.Message
+					if ($msg -match "Inspected target navigated or closed|-32000|cdp_eval_no_response|cdp_eval_timeout" -and $attempt -lt 3) {
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ("togle_login_navigation_retry: attempt={0}; error={1}" -f $attempt, $msg) -BearerToken $BearerToken | Out-Null
+						Start-Sleep -Seconds (4 + $attempt)
+						continue
+					}
+					Write-BackgroundStatus @{ running = $true; state = "ERROR_TOGLE_PRODUCT_STATS"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
+					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; via = "togle_sent_orders_excel_cdp" } }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $msg -BearerToken $BearerToken | Out-Null
+					$done = $true
+				}
+			}
+			if (-not $done) {
+				$collectedResults.Add(@{ url = $url; ok = $false; error = "togle_login_retry_exhausted"; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = "togle_login_retry_exhausted"; via = "togle_sent_orders_excel_cdp" } }) | Out-Null
+				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note "togle_login_retry_exhausted" -BearerToken $BearerToken | Out-Null
+			}
+		}
+		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null
+		return
+	}
 	if ($mode -eq "store_visit_path_cdp") {
 		$collectedResults = New-Object 'System.Collections.Generic.List[object]'
 		$pageUrl = "https://sell.smartstore.naver.com/#/insight/store-analytics/visit"
@@ -10923,8 +11726,6 @@ function Get-CollectorBackgroundBridgeHtml {
         const body = {
           apiBaseUrl: String(command.apiBaseUrl || ''),
           bearerToken: String(command.bearerToken || ''),
-
-          collectorToken: String(command.collectorToken || ''),
           collectorToken: String(command.collectorToken || ''),
           deviceId: String(command.deviceId || 'settings-data-collection'),
           chromeUserDataDir: String(command.chromeUserDataDir || ''),

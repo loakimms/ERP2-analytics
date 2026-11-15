@@ -3,6 +3,7 @@ import axios from 'axios';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { idbGet } from './idbKv';
 import {
 	Bar,
 	BarChart,
@@ -125,6 +126,7 @@ const TOP_CATEGORY_MAP: Array<{ label: string; id: string }> = [
 ];
 
 const CATEGORY_PATH_MAP_LS_KEY = 'erp2:nvShoppingCategoryIdByPath:v1';
+const CATEGORY_DICTIONARY_LS_KEY = 'seoCategoryDictionary.v1';
 // Legacy single mapping (keyword -> single categoryId)
 const KEYWORD_CATEGORY_MAP_LS_KEY = 'erp2:nvShoppingCategoryIdByKeyword:v1';
 // New: keyword -> list of candidate categoryIds (+ selected/default)
@@ -132,6 +134,7 @@ const KEYWORD_CATEGORY_CHOICES_LS_KEY = 'erp2:nvShoppingCategoryChoicesByKeyword
 
 // KeywordInsights 전용: 키워드별로 사용자가 "최종 적용"한 카테고리(사전 선택)를 저장
 const KEYWORD_INSIGHTS_CATEGORY_SELECTION_LS_KEY = 'erp2:keywordInsightsSelectedCategoryByKeyword:v1';
+const KEYWORD_INSIGHTS_FAVORITE_KEYWORDS_LS_KEY = 'erp2:keywordInsightsFavoriteKeywords:v1';
 
 function normalizeCategoryPath(p: string): string {
 	return String(p || '')
@@ -233,6 +236,26 @@ function saveKeywordInsightsCategorySelectionStore(store: KeywordInsightsCategor
 	_writeJsonLs(KEYWORD_INSIGHTS_CATEGORY_SELECTION_LS_KEY, store);
 }
 
+function normalizeKeywordFavoriteList(raw: unknown): string[] {
+	const list = Array.isArray(raw) ? raw : [];
+	const out: string[] = [];
+	for (const item of list) {
+		const kw = normalizeKeyword(String(item || ''));
+		if (!kw) continue;
+		if (out.some((x) => x.toLowerCase() === kw.toLowerCase())) continue;
+		out.push(kw);
+	}
+	return out.slice(0, 100);
+}
+
+function loadKeywordFavoriteList(): string[] {
+	return normalizeKeywordFavoriteList(_readJsonLs(KEYWORD_INSIGHTS_FAVORITE_KEYWORDS_LS_KEY));
+}
+
+function saveKeywordFavoriteList(items: string[]) {
+	_writeJsonLs(KEYWORD_INSIGHTS_FAVORITE_KEYWORDS_LS_KEY, normalizeKeywordFavoriteList(items));
+}
+
 async function loadSeoCategoryDictionaryEntries(apiBaseUrl: string): Promise<Array<{ id: string; path: string }>> {
 	const normalize = (rows: any): Array<{ id: string; path: string }> => {
 		const list = Array.isArray(rows) ? rows : [];
@@ -246,7 +269,17 @@ async function loadSeoCategoryDictionaryEntries(apiBaseUrl: string): Promise<Arr
 		return out;
 	};
 	const res = await axios.get(`${apiBaseUrl}/seo/category-dictionary`);
-	return normalize((res.data as any)?.items);
+	const body = (res.data || {}) as any;
+	const serverRows = normalize(body?.items);
+	if (serverRows.length > 0) return serverRows;
+	const hasServerDictionaryState = Boolean(body?.active_batch_id) || (Array.isArray(body?.files) && body.files.length > 0) || Number(body?.total || 0) > 0;
+	if (hasServerDictionaryState) return serverRows;
+
+	// 서버 사전이 완전히 비어 있으면, 이전 로컬 사전 저장 구조를 임시 fallback으로 사용한다.
+	const localRows = normalize(_readJsonLs(CATEGORY_DICTIONARY_LS_KEY));
+	if (localRows.length > 0) return localRows;
+	const idbRows = await idbGet<Array<{ id: string; path: string }>>(CATEGORY_DICTIONARY_LS_KEY);
+	return normalize(idbRows);
 }
 
 function CategoryDictionarySearchModal(props: {
@@ -715,6 +748,8 @@ export function KeywordInsightsView(props: {
 	const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 	const [categoryModalSeed, setCategoryModalSeed] = useState('');
 	const [categoryModalTargetKeyword, setCategoryModalTargetKeyword] = useState<string>('');
+	const [keywordFavorites, setKeywordFavorites] = useState<string[]>(() => loadKeywordFavoriteList());
+	const [focusedKeywordIndex, setFocusedKeywordIndex] = useState<number | null>(null);
 	const [forceRefresh, setForceRefresh] = useState(true);
 
 	const [loading, setLoading] = useState(false);
@@ -1182,10 +1217,19 @@ export function KeywordInsightsView(props: {
 			setError('키워드를 입력하세요. (최대 5개)');
 			return;
 		}
+		const req = normalizedKeywords.slice(0, 5);
+		const missingCategoryKeyword = req.find((kw) => !String(categorySelectionMap[kw]?.id || '').trim());
+		if (missingCategoryKeyword) {
+			setCategoryEditKeyword(missingCategoryKeyword);
+			setCategoryModalSeed(missingCategoryKeyword);
+			setCategoryModalTargetKeyword(missingCategoryKeyword);
+			setIsCategoryModalOpen(true);
+			setError(`"${missingCategoryKeyword}" 카테고리를 먼저 사전에서 선택해 주세요.`);
+			return;
+		}
 		setLoading(true);
 		setError(null);
 		try {
-			const req = normalizedKeywords.slice(0, 5);
 			const baseUrl = `${apiBaseUrl.replace(/\/$/, '')}/research/keyword-insights`;
 
 			const okItems: Array<{ keyword: string; data: KeywordInsightsResponse; forcedCategoryId: string | null }> = [];
@@ -1378,6 +1422,24 @@ export function KeywordInsightsView(props: {
 		}
 	}
 
+	function selectFavoriteKeyword(idx: number, keyword: string): void {
+		const kw = normalizeKeyword(keyword);
+		if (!kw) return;
+		setKeywords((prev) => prev.map((x, i) => (i === idx ? kw : x)));
+		setFocusedKeywordIndex(null);
+	}
+
+	function toggleKeywordFavorite(keyword: string): void {
+		const kw = normalizeKeyword(keyword);
+		if (!kw) return;
+		setKeywordFavorites((prev) => {
+			const exists = prev.some((x) => x.toLowerCase() === kw.toLowerCase());
+			const next = exists ? prev.filter((x) => x.toLowerCase() !== kw.toLowerCase()) : [kw, ...prev].slice(0, 100);
+			saveKeywordFavoriteList(next);
+			return next;
+		});
+	}
+
 	function openCategorySearch(): void {
 		const seed = String(editKeyword || '').trim();
 		setCategoryModalSeed(seed);
@@ -1429,29 +1491,88 @@ export function KeywordInsightsView(props: {
 						</label>
 						<span className="kw-field-hint">최대 5개</span>
 						<div className="kw-keywords-body">
-							{keywords.map((v, idx) => (
-								<div key={`kw-${idx}`} className="kw-keyword-row">
-									<input
-										id={idx === 0 ? 'kw-input' : undefined}
-										aria-label={`키워드 ${idx + 1}`}
-										className="input"
-										value={v}
-										disabled={inputsLocked}
-										onChange={(e) => {
-											const next = e.target.value;
-											setKeywords((prev) => prev.map((x, i) => (i === idx ? next : x)));
-										}}
-									/>
-									<button
-										type="button"
-										className="btn-ghost btn-sm"
-										onClick={() => setKeywords((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)))}
-										disabled={inputsLocked || keywords.length <= 1}
-									>
-										삭제
-									</button>
-								</div>
-							))}
+							{keywords.map((v, idx) => {
+								const normalizedValue = normalizeKeyword(v);
+								const query = normalizedValue.toLowerCase();
+								const isFavorite = keywordFavorites.some((x) => x.toLowerCase() === query && Boolean(query));
+								const favoriteSuggestions = keywordFavorites
+									.filter((x) => !query || x.toLowerCase().includes(query))
+									.slice(0, 20);
+								const showFavoriteSuggestions = focusedKeywordIndex === idx && !inputsLocked && favoriteSuggestions.length > 0;
+								return (
+									<div key={`kw-${idx}`} className="kw-keyword-row" style={{ position: 'relative' }}>
+										<input
+											id={idx === 0 ? 'kw-input' : undefined}
+											aria-label={`키워드 ${idx + 1}`}
+											className="input"
+											value={v}
+											disabled={inputsLocked}
+											autoComplete="off"
+											onFocus={() => setFocusedKeywordIndex(idx)}
+											onBlur={() => {
+												globalThis.setTimeout(() => {
+													setFocusedKeywordIndex((cur) => (cur === idx ? null : cur));
+												}, 120);
+											}}
+											onChange={(e) => {
+												const next = e.target.value;
+												setKeywords((prev) => prev.map((x, i) => (i === idx ? next : x)));
+												setFocusedKeywordIndex(idx);
+											}}
+										/>
+										<button
+											type="button"
+											className="btn-ghost btn-sm"
+											onClick={() => toggleKeywordFavorite(v)}
+											disabled={inputsLocked || !normalizedValue}
+										>
+											{isFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
+										</button>
+										<button
+											type="button"
+											className="btn-ghost btn-sm"
+											onClick={() => setKeywords((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)))}
+											disabled={inputsLocked || keywords.length <= 1}
+										>
+											삭제
+										</button>
+										{showFavoriteSuggestions ? (
+											<div
+												role="listbox"
+												aria-label={`키워드 ${idx + 1} 즐겨찾기`}
+												style={{
+													position: 'absolute',
+													zIndex: 30,
+													left: 0,
+													right: 0,
+													top: 'calc(100% + 4px)',
+													display: 'grid',
+													gap: 4,
+													padding: 8,
+													border: '1px solid rgba(148,163,184,0.28)',
+													borderRadius: 10,
+													background: 'rgba(15, 23, 42, 0.98)',
+													boxShadow: '0 18px 48px rgba(0,0,0,0.35)',
+												}}
+											>
+												<div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 900 }}>즐겨찾기 키워드</div>
+												{favoriteSuggestions.map((fav) => (
+													<button
+														key={`fav-${idx}-${fav}`}
+														type="button"
+														className="btn-ghost btn-sm"
+														style={{ justifyContent: 'flex-start', textAlign: 'left' }}
+														onMouseDown={(e) => e.preventDefault()}
+														onClick={() => selectFavoriteKeyword(idx, fav)}
+													>
+														{fav}
+													</button>
+												))}
+											</div>
+										) : null}
+									</div>
+								);
+							})}
 							<div className="kw-keyword-actions">
 								<button
 									type="button"
@@ -1544,7 +1665,7 @@ export function KeywordInsightsView(props: {
 									className="input"
 									readOnly
 									value={categorySelection ? `${categorySelection.path} (${categorySelection.id})` : ''}
-									placeholder="미선택(자동 추정)"
+									placeholder="미선택(사전 검색 필요)"
 								/>
 								<button type="button" className="btn-ghost btn-sm" onClick={openCategorySearch} disabled={!normalizeKeyword(editKeyword)}>
 									카테고리 검색

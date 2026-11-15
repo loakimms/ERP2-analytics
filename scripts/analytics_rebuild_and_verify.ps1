@@ -38,6 +38,7 @@ $pwExe = Get-PwshOrWindowsPowerShell
 $build = Join-Path $repoRoot 'scripts\analytics_build_candidate.ps1'
 $verify = Join-Path $repoRoot 'scripts\analytics_switch_to_candidate_and_verify.ps1'
 $promote = Join-Path $repoRoot 'scripts\analytics_promote_or_rollback.ps1'
+$categoryDictGuard = Join-Path $repoRoot 'scripts\seo_category_dictionary_guard.ps1'
 
 Write-Info ("Using shell: " + $pwExe)
 
@@ -83,6 +84,11 @@ if ($DryRun) {
 Write-Info 'Candidate Source Gate'
 Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_rebuild_and_verify.ps1'
 
+Write-Info 'SEO category dictionary guard snapshot'
+$categoryDictBefore = Join-Path ([IO.Path]::GetTempPath()) ('seo-category-dictionary-before-' + [guid]::NewGuid().ToString('N') + '.json')
+& $pwExe -NoProfile -ExecutionPolicy Bypass -File $categoryDictGuard -Mode Snapshot -OutJson $categoryDictBefore
+if ($LASTEXITCODE -ne 0) { throw "seo_category_dictionary_guard Snapshot failed (exit=$LASTEXITCODE)" }
+
 Write-Info 'Build candidate'
 & $pwExe -NoProfile -ExecutionPolicy Bypass -File $build -Version $Version -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -CandidateTag $CandidateTag
 if ($LASTEXITCODE -ne 0) { throw "build_candidate failed (exit=$LASTEXITCODE)" }
@@ -100,6 +106,9 @@ if ($verifyOk) {
   Write-Info 'VERIFY PASS -> promote to master + baseline freeze/pointer update'
   & $pwExe -NoProfile -ExecutionPolicy Bypass -File $promote -Result PASS -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest
   if ($LASTEXITCODE -ne 0) { throw "promote PASS failed (exit=$LASTEXITCODE)" }
+  Write-Info 'SEO category dictionary guard assert after promote'
+  & $pwExe -NoProfile -ExecutionPolicy Bypass -File $categoryDictGuard -Mode AssertAfter -BeforeJson $categoryDictBefore
+  if ($LASTEXITCODE -ne 0) { throw "seo_category_dictionary_guard AssertAfter failed (exit=$LASTEXITCODE)" }
   Write-Info 'DONE'
   exit 0
 }

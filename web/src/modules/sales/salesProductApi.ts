@@ -32,7 +32,7 @@ export async function fetchSalesProductSeries(params: {
 	productId: number;
 	from: string;
 	to: string;
-	source?: 'bizdata_product_detail' | 'commerce_orders';
+	source?: 'bizdata_product_detail' | 'commerce_orders' | 'coupang_wing' | 'togle_product_stats';
 }): Promise<SalesProductSeriesResponse> {
 	const res = await axios.get(`${params.apiBaseUrl}/sales/product/series`, {
 		params: {

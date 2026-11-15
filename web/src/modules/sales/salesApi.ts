@@ -11,6 +11,12 @@ export type SalesDailyPoint = {
 export type SalesProductAgg = {
 	product_id: number;
 	product_name: string | null;
+	platform?: string | null;
+	mall_name?: string | null;
+	option_name?: string | null;
+	external_item_key?: string | null;
+	amount_status?: string | null;
+	applied_sources?: string[];
 	amount: number;
 	order_count: number;
 	quantity: number;
@@ -21,10 +27,17 @@ export type SalesDashboardResponse = {
 	from: string;
 	to: string;
 	source_used: string;
+	amount_basis?: string;
+	completeness_status?: string;
 	totals: { amount: number; order_count: number; quantity: number; refund_amount?: number; refund_order_count?: number; refund_quantity?: number };
 	daily: SalesDailyPoint[];
 	products: SalesProductAgg[];
 	categories?: Array<{ category: string; amount: number }>;
+	monthly?: Array<{ month: string; amount: number; order_count: number; quantity: number }>;
+	malls?: Array<{ mall_key: string; mall_name: string; amount: number; order_count: number; quantity: number; sources?: Record<string, string> }>;
+	source_breakdown?: Array<{ source_key: string; source_label: string; amount: number; order_count: number; quantity: number }>;
+	excluded_sources?: Array<{ reason: string; rows: number; amount: number; order_count: number }>;
+	integration_policy?: Record<string, unknown>;
 };
 
 export type SalesCoverageItem = {
@@ -58,7 +71,7 @@ export async function fetchSalesDashboard(params: {
 	apiBaseUrl: string;
 	from: string;
 	to: string;
-	source?: 'commerce_orders' | 'bizdata_product_detail';
+	source?: 'commerce_orders' | 'bizdata_product_detail' | 'coupang_wing' | 'togle_product_stats' | 'integrated';
 	limitProducts?: number;
 	breakdown?: 'large' | 'middle' | 'small' | 'detail';
 }): Promise<SalesDashboardResponse> {
@@ -78,7 +91,7 @@ export async function fetchSalesCoverage(params: {
 	apiBaseUrl: string;
 	from: string;
 	to: string;
-	source?: 'commerce_orders' | 'bizdata_product_detail';
+	source?: 'commerce_orders' | 'bizdata_product_detail' | 'coupang_wing' | 'togle_product_stats';
 }): Promise<SalesCoverageResponse> {
 	const res = await axios.get(`${params.apiBaseUrl}/sales/coverage`, {
 		params: {

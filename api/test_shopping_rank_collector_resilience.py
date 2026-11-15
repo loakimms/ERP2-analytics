@@ -30,6 +30,46 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         self.assertIn("matched_item_id", source)
         self.assertIn("naver_msearch_lexical_item_id", source)
 
+    def test_title_optimizer_top_titles_use_msearch_not_desktop_shopping_search(self):
+        source = Path(main.__file__).read_text(encoding="utf-8-sig", errors="ignore")
+        start = source.index("def _shopping_top_titles_via_playwright")
+        end = source.index("def _score_to_1_10_from_rank", start)
+        block = source[start:end]
+        self.assertIn("https://msearch.shopping.naver.com/search", block)
+        self.assertIn("page.keyboard.type", block)
+        self.assertIn("msearch_keyboard", block)
+        self.assertIn("msearch_keyboard_search_not_confirmed", block)
+        self.assertIn("queryConfirmed", block)
+        self.assertIn("String(item.collection || '') !== 'product'", block)
+        self.assertIn("String(item.themeSource || '') !== 'lexical'", block)
+        self.assertIn("if (item.adId) return;", block)
+        self.assertIn("const title = clean(item.productTitle || item.productName || '');", block)
+        self.assertIn("msearch_lexical_product_top40", block)
+        self.assertIn('str(err).startswith("msearch_")', block)
+        self.assertNotIn("https://msearch.shopping.naver.com/search/all?", block)
+        self.assertNotIn("https://search.shopping.naver.com/search/all?", block)
+        self.assertNotIn("domExtractedTitles", block)
+
+    def test_title_optimizer_filters_non_shopping_and_category_mismatch_keywords(self):
+        self.assertEqual(
+            main._seo_keyword_filter_reason("트리트먼트", category_path="화장품>미용>헤어스타일링>염색약", main_keyword="염색약"),
+            "category_mismatch:염색약",
+        )
+        self.assertEqual(
+            main._seo_keyword_filter_reason("샴푸", category_path="화장품>미용>헤어스타일링>염색약", main_keyword="염색약"),
+            "category_mismatch:염색약",
+        )
+        self.assertEqual(
+            main._seo_keyword_filter_reason("리뷰", category_path="화장품>미용>헤어스타일링>염색약", main_keyword="염색약"),
+            "non_shopping_intent",
+        )
+        self.assertIsNone(
+            main._seo_keyword_filter_reason("새치염색", category_path="화장품>미용>헤어스타일링>염색약", main_keyword="염색약")
+        )
+        self.assertIsNone(
+            main._seo_keyword_filter_reason("염색샴푸", category_path="화장품>미용>헤어스타일링>염색약", main_keyword="염색약")
+        )
+
     def test_mobile_organic_keyword_failure_does_not_terminalize_collector_job(self):
         source = Path(main.__file__).read_text(encoding="utf-8-sig", errors="ignore")
         self.assertIn('status == "FAILED" and mode == "shopping_rank_mobile_organic_cdp"', source)

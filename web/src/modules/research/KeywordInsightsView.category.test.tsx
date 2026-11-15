@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 
 import {
 	changeWithAct,
@@ -66,9 +66,76 @@ describe('KeywordInsightsView category behavior', () => {
 		expect(lastCall?.[1]?.params?.shopping_category).toBe('50000002');
 	});
 
-	it('URL query로 받은 키워드와 기간을 초기값으로 복원하고 자동 조회한다', async () => {
+	it('서버 사전이 완전히 비어 있으면 기존 브라우저 저장 사전으로 카테고리를 검색한다', async () => {
+		localStorage.setItem(
+			'seoCategoryDictionary.v1',
+			JSON.stringify([{ id: '50000002', path: '화장품/미용>헤어스타일링>염색약', savedAt: '2026-01-01T00:00:00.000Z' }]),
+		);
 		mockedAxios.get.mockImplementation((url: string, cfg: any) => {
 			const u = String(url || '');
+			if (u.includes('/seo/category-dictionary')) {
+				return Promise.resolve({ data: { items: [], total: 0, active_batch_id: null, latest_upload: null, files: [] } });
+			}
+			if (u.includes('/research/keyword-insights')) {
+				return Promise.resolve({
+					data: {
+						keyword: '헤나',
+						date_from: '2026-01-01',
+						date_to: '2026-01-02',
+						cached: false,
+						searchedAt: '2026-01-24T00:41:42.784Z',
+						keywordSummary: null,
+						trend: { points: [], estimatedDailySearches: null },
+						distributions: { gender: [], age: [], device: [], dayOfWeek: [] },
+						shopping: { category: cfg?.params?.shopping_category ?? null, productCount: 0, categoryPath: null },
+						relatedKeywords: [],
+					},
+				});
+			}
+			return Promise.resolve({ data: {} });
+		});
+
+		await renderKeywordInsightsView(<KeywordInsightsView apiBaseUrl="http://localhost:5189" />);
+		await clickWithAct(screen.getByRole('button', { name: '카테고리 검색' }));
+		await changeWithAct(screen.getByLabelText('카테고리 검색어'), { target: { value: '염색' } });
+		await clickWithAct(await screen.findByRole('button', { name: /50000002/i }));
+
+		await clickWithAct(screen.getByRole('button', { name: '조회' }));
+		await flushKeywordInsightsEffects();
+		const lastCall = mockedAxios.get.mock.calls.find((c: any[]) => String(c?.[0] || '').includes('/research/keyword-insights'));
+		expect(lastCall?.[1]?.params?.shopping_category).toBe('50000002');
+	});
+
+	it('입력란 클릭 시 즐겨찾기 키워드를 우선 노출하고 클릭하면 입력값에 반영한다', async () => {
+		localStorage.setItem('erp2:keywordInsightsFavoriteKeywords:v1', JSON.stringify(['헤나염색약', '트리트먼트']));
+		mockedAxios.get.mockResolvedValue({ data: {} });
+
+		await renderKeywordInsightsView(<KeywordInsightsView apiBaseUrl="http://localhost:5189" />);
+
+		const input = screen.getByLabelText('키워드 1') as HTMLInputElement;
+		await act(async () => {
+			fireEvent.focus(input);
+			await Promise.resolve();
+		});
+
+		expect(await screen.findByRole('listbox', { name: '키워드 1 즐겨찾기' })).toBeTruthy();
+		await clickWithAct(screen.getByRole('button', { name: '헤나염색약' }));
+
+		expect(screen.getByLabelText('키워드 1')).toHaveValue('헤나염색약');
+	});
+
+	it('URL query 자동 조회라도 카테고리가 없으면 사전 검색을 먼저 요구한다', async () => {
+		mockedAxios.get.mockImplementation((url: string, cfg: any) => {
+			const u = String(url || '');
+			if (u.includes('/seo/category-dictionary')) {
+				return Promise.resolve({
+					data: {
+						items: [{ id: '50000002', path: '화장품/미용>헤어스타일링>염색약', saved_at: '2026-01-01T00:00:00.000Z' }],
+						total: 1,
+						latest_upload: null,
+					},
+				});
+			}
 			if (!u.includes('/research/keyword-insights')) return Promise.resolve({ data: {} });
 			return Promise.resolve({
 				data: {
@@ -106,12 +173,19 @@ describe('KeywordInsightsView category behavior', () => {
 		expect(screen.getByLabelText('종료일')).toHaveValue('2026-03-30');
 
 		const lastCall = mockedAxios.get.mock.calls.find((c: any[]) => String(c?.[0] || '').includes('/research/keyword-insights'));
-		expect(lastCall?.[1]?.params?.keyword).toBe('헤어에센스');
-		expect(lastCall?.[1]?.params?.date_from).toBe('2026-03-01');
-		expect(lastCall?.[1]?.params?.date_to).toBe('2026-03-30');
+		expect(lastCall).toBeUndefined();
+		expect(await screen.findByRole('dialog', { name: '카테고리 검색' })).toBeTruthy();
+		expect(screen.getByLabelText('카테고리 검색어')).toHaveValue('헤어에센스');
 	});
 
 	it('키워드가 서로 다른 카테고리로 응답되면, 불일치 키워드는 빨간색으로 표시되고 집계에서 제외된다', async () => {
+		localStorage.setItem(
+			'erp2:keywordInsightsSelectedCategoryByKeyword:v1',
+			JSON.stringify({
+				헤나: { id: '50000002', path: '화장품/미용>헤어스타일링>염색약', selectedAt: '2026-01-01T00:00:00.000Z' },
+				장판: { id: '50000004', path: '가구/인테리어>DIY자재/용품>바닥재>장판', selectedAt: '2026-01-01T00:00:00.000Z' },
+			}),
+		);
 		mockedAxios.get.mockImplementation((url: string, cfg: any) => {
 			const u = String(url || '');
 			if (!u.includes('/research/keyword-insights')) return Promise.resolve({ data: {} });
@@ -199,6 +273,13 @@ describe('KeywordInsightsView category behavior', () => {
 	});
 
 	it('조회 완료 후 키워드 입력란은 잠기고, 키워드 뱃지 클릭으로 포함/제외가 즉시 재집계된다', async () => {
+		localStorage.setItem(
+			'erp2:keywordInsightsSelectedCategoryByKeyword:v1',
+			JSON.stringify({
+				헤나: { id: '50000002', path: '화장품/미용>헤어스타일링>염색약', selectedAt: '2026-01-01T00:00:00.000Z' },
+				헤어에센스: { id: '50000002', path: '화장품/미용>헤어케어>헤어에센스', selectedAt: '2026-01-01T00:00:00.000Z' },
+			}),
+		);
 		mockedAxios.get.mockImplementation((url: string, cfg: any) => {
 			const u = String(url || '');
 			if (!u.includes('/research/keyword-insights')) return Promise.resolve({ data: {} });

@@ -120,6 +120,25 @@ function serializeEntries(entries: CategoryEntry[]): Array<{ id: string; path: s
   return entries.map((e) => ({ id: e.id, path: e.path, savedAt: e.savedAt }));
 }
 
+async function loadCachedCategoryEntries(storageKey: string): Promise<CategoryEntry[]> {
+  const normalizeRows = (rows: unknown): CategoryEntry[] => {
+    const list = Array.isArray(rows) ? rows : [];
+    const out: CategoryEntry[] = [];
+    for (const row of list) {
+      const id = String((row as any)?.id || '').trim();
+      const path = String((row as any)?.path || '').trim();
+      const savedAt = String((row as any)?.savedAt || '').trim() || new Date().toISOString();
+      if (!/^\d+$/.test(id) || !path) continue;
+      out.push(withSegments({ id, path, savedAt, sourceFilename: null, updatedAt: null }));
+    }
+    return out;
+  };
+  const localRows = normalizeRows(safeJsonParse<unknown>(localStorage.getItem(storageKey), []));
+  if (localRows.length > 0) return localRows;
+  const idbRows = await idbGet<Array<{ id: string; path: string; savedAt: string }>>(storageKey);
+  return normalizeRows(idbRows);
+}
+
 function safeLocalStorageSet(key: string, value: string): { ok: boolean; error?: string } {
   try {
     localStorage.setItem(key, value);
@@ -264,8 +283,7 @@ export function CategoryPickerManual(props: {
     const res = await axios.get<CategoryDictionaryApiResponse>(`${apiBaseUrl}/seo/category-dictionary`);
     const body = (res.data || {}) as CategoryDictionaryApiResponse;
     const items = Array.isArray(body.items) ? body.items : [];
-    setEntries(
-      items.map((item) =>
+    let nextEntries = items.map((item) =>
         withSegments({
           id: String(item.id || '').trim(),
           path: String(item.path || '').trim(),
@@ -273,8 +291,15 @@ export function CategoryPickerManual(props: {
           sourceFilename: String(item.source_filename || '').trim() || null,
           updatedAt: String(item.updated_at || '').trim() || null,
         }),
-      ),
-    );
+      );
+    const fileRows = Array.isArray(body.files) ? body.files : [];
+    const serverDictionaryExists = Boolean(body.active_batch_id) || fileRows.length > 0 || Number(body.total || 0) > 0;
+    let usingLocalFallback = false;
+    if (nextEntries.length === 0 && !serverDictionaryExists) {
+      nextEntries = await loadCachedCategoryEntries(storageKey);
+      usingLocalFallback = nextEntries.length > 0;
+    }
+    setEntries(nextEntries);
     const latest = body.latest_upload ?? null;
     if (latest?.filename && latest?.saved_at) {
       setDictMeta({
@@ -285,7 +310,6 @@ export function CategoryPickerManual(props: {
     } else {
       setDictMeta(null);
     }
-    const fileRows = Array.isArray(body.files) ? body.files : [];
     setUploadFiles(
       fileRows.map((row) => ({
         batchId: String(row.batch_id || '').trim(),
@@ -297,8 +321,8 @@ export function CategoryPickerManual(props: {
       })),
     );
     setActiveBatchId(String(body.active_batch_id || '').trim() || null);
-    setStorageHint(null);
-  }, [apiBaseUrl, useServerStore]);
+    setStorageHint(usingLocalFallback ? '서버 카테고리 사전이 비어 있어 이 브라우저에 저장된 기존 사전을 임시로 표시합니다. 서버에 보존하려면 CSV를 다시 저장해 주세요.' : null);
+  }, [apiBaseUrl, storageKey, useServerStore]);
 
   useEffect(() => {
     if (useServerStore) return;

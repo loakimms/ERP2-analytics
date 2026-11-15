@@ -2652,7 +2652,8 @@ def upsert_naver_commerce_product_order_raw(records: list[dict]) -> int:
         res = session.execute(upsert_stmt)
         session.commit()
         try:
-            return int(getattr(res, "rowcount", 0) or 0)
+            rowcount = int(getattr(res, "rowcount", 0) or 0)
+            return rowcount if rowcount >= 0 else len(cleaned)
         except Exception:
             return len(cleaned)
 
@@ -2673,6 +2674,10 @@ class NaverCommerceProductSalesDaily(Base):
     source = Column(String, primary_key=True, default="commerce_orders")
 
     product_name = Column(String, nullable=True)
+    platform = Column(String, nullable=True)
+    mall_name = Column(String, nullable=True)
+    option_name = Column(String, nullable=True)
+    external_item_key = Column(String, nullable=True)
     category_large = Column(String, nullable=True)
     category_middle = Column(String, nullable=True)
     category_small = Column(String, nullable=True)
@@ -2684,6 +2689,9 @@ class NaverCommerceProductSalesDaily(Base):
     refund_order_count = Column(Integer, nullable=False, default=0)
     refund_quantity = Column(Integer, nullable=False, default=0)
     refund_amount = Column(Numeric(20, 6), nullable=False, default=0)
+    amount_status = Column(String, nullable=False, default="provided")
+    source_file_name = Column(String, nullable=True)
+    source_file_sha256 = Column(String, nullable=True)
 
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
@@ -2691,8 +2699,47 @@ class NaverCommerceProductSalesDaily(Base):
         Index("ix_commerce_sales_date", "date"),
         Index("ix_commerce_sales_date_source", "date", "source"),
         Index("ix_commerce_sales_date_product", "date", "product_id"),
+        Index("ix_commerce_sales_platform_date", "platform", "date"),
+        Index("ix_commerce_sales_external_item", "source", "external_item_key"),
         Index("ix_commerce_sales_date_cat", "date", "category_large", "category_middle", "category_small"),
         Index("ix_commerce_sales_product", "product_id"),
+    )
+
+
+class SalesMallAmountDaily(Base):
+    """
+    토글 일일 쇼핑몰별 금액통계 원본 보존 테이블.
+
+    SKU로 분리되지 않는 쇼핑몰/일자 단위 금액 자료이며, Analytics 통합 매출에서는
+    직접 수집/토글 SKU 원천이 없는 쇼핑몰+날짜의 보완 원천으로만 사용한다.
+    """
+
+    __tablename__ = "sales_mall_amount_daily"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    sales_date = Column(Date, nullable=False)
+    mall = Column(String, nullable=False)
+    mall_name = Column(String, nullable=False)
+    order_count = Column(Integer, nullable=False, default=0)
+    product_payment_amount = Column(Numeric(20, 6), nullable=False, default=0)
+    shipping_amount = Column(Numeric(20, 6), nullable=False, default=0)
+    order_amount = Column(Numeric(20, 6), nullable=False, default=0)
+    fee_amount = Column(Numeric(20, 6), nullable=False, default=0)
+    settlement_amount = Column(Numeric(20, 6), nullable=False, default=0)
+    source = Column(String, nullable=False, default="togle_mall_amount_daily")
+    source_file_name = Column(String, nullable=False)
+    source_file_sha256 = Column(String, nullable=False)
+    source_zip_sha256 = Column(String, nullable=False)
+    source_row_number = Column(Integer, nullable=False)
+    source_row_hash = Column(String, nullable=False)
+    completeness_status = Column(String, nullable=False, default="COMPLETENESS_UNCONFIRMED")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    __table_args__ = (
+        Index("ix_sales_mall_amount_daily_date", "sales_date"),
+        Index("ix_sales_mall_amount_daily_mall_date", "mall", "mall_name", "sales_date"),
+        Index("ix_sales_mall_amount_daily_source_date", "source", "sales_date"),
     )
 
 
@@ -2731,6 +2778,10 @@ def replace_naver_commerce_product_sales_daily(
             "product_id": pid,
             "source": src,
             "product_name": None,
+            "platform": None,
+            "mall_name": None,
+            "option_name": None,
+            "external_item_key": None,
             "category_large": None,
             "category_middle": None,
             "category_small": None,
@@ -2741,11 +2792,23 @@ def replace_naver_commerce_product_sales_daily(
             "refund_order_count": 0,
             "refund_quantity": 0,
             "refund_amount": 0.0,
+            "amount_status": "provided",
+            "source_file_name": None,
+            "source_file_sha256": None,
         }
         # product_name: 비어있지 않은 값 우선
         pn = str(r.get("product_name") or "").strip()
         if pn and not str(cur.get("product_name") or "").strip():
             cur["product_name"] = pn
+
+        # source metadata: 비어있지 않은 값 우선. 기존 commerce_orders에는 영향 없음.
+        for mk in ("platform", "mall_name", "option_name", "external_item_key", "source_file_name", "source_file_sha256"):
+            mv = str(r.get(mk) or "").strip()
+            if mv and not str(cur.get(mk) or "").strip():
+                cur[mk] = mv
+        amount_status = str(r.get("amount_status") or "").strip()
+        if amount_status and str(cur.get("amount_status") or "provided") == "provided":
+            cur["amount_status"] = amount_status
 
         # category: 비어있지 않은 값 우선
         for ck in ("category_large", "category_middle", "category_small", "category_detail"):
@@ -2816,7 +2879,8 @@ def replace_naver_commerce_product_sales_daily(
         res = session.execute(upsert_stmt)
         session.commit()
         try:
-            return int(getattr(res, "rowcount", 0) or 0)
+            rowcount = int(getattr(res, "rowcount", 0) or 0)
+            return rowcount if rowcount >= 0 else len(cleaned)
         except Exception:
             return len(cleaned)
 
@@ -3780,18 +3844,16 @@ def import_seo_category_dictionary_entries(db: Session, *, filename: str | None,
         raise ValueError("category_dictionary_items_required")
 
     try:
-        db.query(SeoCategoryDictionaryUploadBatch).update({"is_active": False}, synchronize_session=False)
         batch_id = str(uuid.uuid4())
-        db.add(
-            SeoCategoryDictionaryUploadBatch(
-                batch_id=batch_id,
-                source_filename=filename0,
-                parsed_rows=len(normalized),
-                is_active=True,
-                uploaded_at=now,
-                applied_at=now,
-            )
+        batch_row = SeoCategoryDictionaryUploadBatch(
+            batch_id=batch_id,
+            source_filename=filename0,
+            parsed_rows=len(normalized),
+            is_active=False,
+            uploaded_at=now,
+            applied_at=None,
         )
+        db.add(batch_row)
         to_insert = [
             {
                 "batch_id": batch_id,
@@ -3807,16 +3869,20 @@ def import_seo_category_dictionary_entries(db: Session, *, filename: str | None,
             if dialect in {"sqlite", "postgresql"}:
                 stmt = stmt.on_conflict_do_nothing(index_elements=["batch_id", "category_id", "category_path"])
             db.execute(stmt)
+        total_active = (
+            db.query(SeoCategoryDictionaryUploadEntry)
+            .filter(SeoCategoryDictionaryUploadEntry.batch_id == batch_id)
+            .count()
+        )
+        if int(total_active or 0) <= 0:
+            raise ValueError("category_dictionary_import_saved_zero_entries")
+        db.query(SeoCategoryDictionaryUploadBatch).update({"is_active": False}, synchronize_session=False)
+        batch_row.is_active = True
+        batch_row.applied_at = now
         db.commit()
     except Exception:
         db.rollback()
         raise
-
-    total_active = (
-        db.query(SeoCategoryDictionaryUploadEntry)
-        .filter(SeoCategoryDictionaryUploadEntry.batch_id == batch_id)
-        .count()
-    )
     return {
         "parsed": len(normalized),
         "inserted": len(normalized),
@@ -3838,6 +3904,13 @@ def apply_seo_category_dictionary_batch(db: Session, *, batch_id: object) -> dic
         raise ValueError("batch_not_found")
     now = datetime.utcnow()
     try:
+        total_active = (
+            db.query(SeoCategoryDictionaryUploadEntry)
+            .filter(SeoCategoryDictionaryUploadEntry.batch_id == bid)
+            .count()
+        )
+        if int(total_active or 0) <= 0:
+            raise ValueError("category_dictionary_apply_zero_entries_blocked")
         db.query(SeoCategoryDictionaryUploadBatch).update({"is_active": False}, synchronize_session=False)
         row.is_active = True
         row.applied_at = now
@@ -3845,11 +3918,6 @@ def apply_seo_category_dictionary_batch(db: Session, *, batch_id: object) -> dic
     except Exception:
         db.rollback()
         raise
-    total_active = (
-        db.query(SeoCategoryDictionaryUploadEntry)
-        .filter(SeoCategoryDictionaryUploadEntry.batch_id == bid)
-        .count()
-    )
     return {
         "batch_id": bid,
         "filename": str(row.source_filename or "").strip(),
@@ -3867,6 +3935,11 @@ def delete_seo_category_dictionary_batch(db: Session, *, batch_id: object) -> di
     if row is None:
         raise ValueError("batch_not_found")
     was_active = bool(row.is_active)
+    if was_active:
+        raise ValueError("active_category_dictionary_batch_delete_blocked")
+    active_batch = db.query(SeoCategoryDictionaryUploadBatch).filter(SeoCategoryDictionaryUploadBatch.is_active.is_(True)).one_or_none()
+    if active_batch is None:
+        raise ValueError("category_dictionary_delete_would_leave_no_active_batch")
     try:
         deleted_entries = (
             db.query(SeoCategoryDictionaryUploadEntry)
@@ -3874,16 +3947,6 @@ def delete_seo_category_dictionary_batch(db: Session, *, batch_id: object) -> di
             .delete(synchronize_session=False)
         )
         db.query(SeoCategoryDictionaryUploadBatch).filter(SeoCategoryDictionaryUploadBatch.batch_id == bid).delete(synchronize_session=False)
-        db.flush()
-        if was_active:
-            fallback = (
-                db.query(SeoCategoryDictionaryUploadBatch)
-                .order_by(SeoCategoryDictionaryUploadBatch.uploaded_at.desc(), SeoCategoryDictionaryUploadBatch.batch_id.desc())
-                .first()
-            )
-            if fallback is not None:
-                fallback.is_active = True
-                fallback.applied_at = datetime.utcnow()
         db.commit()
         active_batch = db.query(SeoCategoryDictionaryUploadBatch).filter(SeoCategoryDictionaryUploadBatch.is_active.is_(True)).one_or_none()
         total_active = (
@@ -4418,6 +4481,20 @@ def init_db() -> None:
             conn.commit()
         except Exception as e:  # pragma: no cover
             print("ALTER TABLE ad_rank_diagnosis_daily failed:", e)
+
+        try:
+            conn.execute(text("ALTER TABLE naver_commerce_product_sales_daily ADD COLUMN IF NOT EXISTS platform VARCHAR"))
+            conn.execute(text("ALTER TABLE naver_commerce_product_sales_daily ADD COLUMN IF NOT EXISTS mall_name VARCHAR"))
+            conn.execute(text("ALTER TABLE naver_commerce_product_sales_daily ADD COLUMN IF NOT EXISTS option_name VARCHAR"))
+            conn.execute(text("ALTER TABLE naver_commerce_product_sales_daily ADD COLUMN IF NOT EXISTS external_item_key VARCHAR"))
+            conn.execute(text("ALTER TABLE naver_commerce_product_sales_daily ADD COLUMN IF NOT EXISTS amount_status VARCHAR NOT NULL DEFAULT 'provided'"))
+            conn.execute(text("ALTER TABLE naver_commerce_product_sales_daily ADD COLUMN IF NOT EXISTS source_file_name VARCHAR"))
+            conn.execute(text("ALTER TABLE naver_commerce_product_sales_daily ADD COLUMN IF NOT EXISTS source_file_sha256 VARCHAR"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_commerce_sales_platform_date ON naver_commerce_product_sales_daily (platform, date)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_commerce_sales_external_item ON naver_commerce_product_sales_daily (source, external_item_key)"))
+            conn.commit()
+        except Exception as e:  # pragma: no cover
+            print("ALTER TABLE naver_commerce_product_sales_daily online source fields failed:", e)
 
         try:
             conn.execute(text("ALTER TABLE naver_gfa_creative_generation_run ADD COLUMN IF NOT EXISTS batch_id VARCHAR"))

@@ -1,0 +1,114 @@
+{
+  "decision": "PURCHASE_QUERY_PERIOD_COLLECTION_APPROVED_DELTA_READY",
+  "block": "PURCHASE_QUERY_PERIOD_COLLECTION_APPROVED_DELTA_V1",
+  "createdAtKst": "2026-11-12",
+  "baseline": {
+    "canonicalCommit": "1fdcb561289fc7999b83ef7a160cfcda4eb1c16b",
+    "localRuntimeImageBefore": "analytics_20261112_010039"
+  },
+  "scope": {
+    "summary": "구매키워드 기간 수집을 수집 메뉴로 통합하고, 신규 Query 테이블 기준의 누락 날짜 수집 계약을 분리한 승인 Delta",
+    "browserSmoke": "AUTH_UI_BROWSER_PENDING",
+    "operationalCollectionE2E": "HOST_AGENT_E2E_PENDING",
+    "canonicalCommitCreated": false,
+    "dockerBuildCreated": false,
+    "runtimeChanged": false
+  },
+  "includedFiles": [
+    {
+      "path": "api/main.py",
+      "sha256": "c5bc0454c97295d40204c33ea6260faa2da3be1453013120feb6ffcbf9ed2a99",
+      "approvedHunks": [
+        "purchase_keywords pending summary의 대상 종료일을 구매키워드 최신 수집 가능일(D-2)로 제한",
+        "naver_smartstore_search_query_daily의 DAILY_TOTAL + QUERY_DETAIL 동시 존재를 완료 기준으로 사용",
+        "Legacy 구매키워드 테이블과 신규 Query 테이블 완료 판정을 분리",
+        "DB 조회 오류를 완료로 오인하지 않고 오류 상태로 전달",
+        "purchase_keywords 수집 실행 시 저장 완료 날짜를 제외하고 최신 수집 가능일을 응답에 포함"
+      ]
+    },
+    {
+      "path": "api/test_purchase_query_report.py",
+      "sha256": "b9a030b81775f7308f5ccc4def55caf7b5753c977be9d7530212f6ee1d117b40",
+      "approvedHunks": [
+        "D-2 최신 수집 가능일 기준의 pending summary 테스트",
+        "DAILY_TOTAL 단독 저장은 완료로 보지 않고 QUERY_DETAIL까지 있어야 완료로 보는 테스트",
+        "구매키워드 완료 판정 오류 전달 테스트",
+        "D-2 이후 날짜 수집 요청 차단 테스트"
+      ]
+    },
+    {
+      "path": "web/src/modules/settings/DataCollectionView.tsx",
+      "sha256": "1dcbd5dbab70cd75dbfa816dde967b747b6c7f73d2181fdc1c4089143e5f8827",
+      "approvedHunks": [
+        "구매키워드 전용 기간 입력 상태와 D-2 제한 추가",
+        "수집 메뉴 구매키워드 카드에 기간 수집 UI 추가",
+        "구매키워드 수집 요청을 mode manual, force false, date_from/date_to 계약으로 고정",
+        "기존 스토어 방문 경로 기간 입력 UI와 정책 유지"
+      ]
+    },
+    {
+      "path": "web/src/modules/purchase/PurchaseKeywordsQueryView.tsx",
+      "sha256": "0d92a641ee8fe85efdb3059bd67915ae1e26f0fbf2719e883ab9f9bef571117b",
+      "approvedHunks": [
+        "구매키워드 분석 메뉴의 자동수집/수동수집 실행 버튼 제거",
+        "수집 실행 위치를 설정 > 수집 메뉴로 안내",
+        "분석 메뉴의 Host Agent 수집 결과 패널 제거"
+      ]
+    },
+    {
+      "path": "web/src/modules/purchase/PurchaseKeywordsView.test.tsx",
+      "sha256": "a5fb5e2176d4bb2b7986962f251d267af4bf3f0498881453635903a8b3fb60c3",
+      "approvedHunks": [
+        "분석 메뉴에서 수집 실행 버튼이 제거됐는지 검증",
+        "수집 메뉴 안내 문구가 표시되는지 검증"
+      ]
+    },
+    {
+      "path": "web/src/modules/settings/DataCollectionView.period-collection.test.tsx",
+      "sha256": "343ea0836b3accff1b73903b726fbb4af366561c28a14e1c0b6128933fc7a2e4",
+      "approvedHunks": [
+        "구매키워드 기간 수집 payload 계약 검증",
+        "방문 경로 기간 수집이 구매키워드 D-2 정책과 분리되어 동작하는지 검증"
+      ]
+    }
+  ],
+  "excludedChanges": [
+    "6199 임시 브라우저/HMR 원인 분석 및 수정",
+    "운영 수집 Job 생성 또는 취소",
+    "Host Agent 교체",
+    "NAS 배포 또는 NAS DB 변경",
+    "운영 이미지 승격",
+    "자동 수집 활성화",
+    "리뷰 답글 모델 UI, Host Agent 상태 카드 확장, 수집 대시보드 별도 확장 등 혼합 작업트리의 미승인 변경"
+  ],
+  "verification": {
+    "apiTests": {
+      "command": "docker run --rm -v \"D:\\dev\\ERP2-analytics-period-delta\\api:/work/api:ro\" -w /work/api analytics-analytics-api:analytics_20261112_010039 python -m unittest test_purchase_query_report.py",
+      "result": "PASS",
+      "tests": 12
+    },
+    "webUiContractTests": {
+      "command": "npm --prefix web test -- DataCollectionView.period-collection.test.tsx PurchaseKeywordsView.test.tsx",
+      "result": "PASS",
+      "tests": 6
+    },
+    "webTypecheck": {
+      "command": "npm --prefix web run typecheck",
+      "result": "PASS"
+    },
+    "diffCheck": {
+      "command": "git diff --check",
+      "result": "PASS"
+    }
+  },
+  "operationalInvariant": {
+    "jobCreated": false,
+    "jobCancelled": false,
+    "hostAgentChanged": false,
+    "databaseChanged": false,
+    "dockerImageChanged": false,
+    "lockChanged": false,
+    "nasChanged": false
+  },
+  "nextAction": "별도 Owner 승인 후 Canonical Commit 단계로 진행"
+}

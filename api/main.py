@@ -98,6 +98,7 @@ from db import (
     CollectionTaskConfig,
     NaverCommerceProductOrderRaw,
     NaverCommerceProductSalesDaily,
+    SalesMallAmountDaily,
     acquire_daily_job_run,
     finish_daily_job_run,
     upsert_naver_commerce_product_order_raw,
@@ -150,6 +151,12 @@ from purchase_query_report import (
     check_purchase_query_expected_range,
     parse_purchase_query_xlsx,
     search_query_cdp_url,
+)
+from online_sales_import import (
+    COUPANG_SOURCE,
+    TOGLE_SOURCE,
+    parse_coupang_wing_metrics_xlsx,
+    parse_togle_product_stats_xlsx,
 )
 from settings_store import get_api_settings as _get_api_settings, save_api_settings as _save_api_settings
 from ai_settings_store import (
@@ -2380,8 +2387,8 @@ def _extract_products_with_tags_from_shopping_search_html(*, html_text: str) -> 
 
 def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tuple[list[str], str | None, dict]:
     """
-    '쿼리 포함 URL'로 쇼핑 검색 페이지를 열어 세션을 확보하고,
-    같은 세션에서 /api/search/all fetch로 상위 상품 타이틀을 가져온다.
+    '쿼리 포함 URL'로 모바일 쇼핑 검색 페이지를 열어 세션을 확보하고,
+    같은 세션에서 msearch 응답/DOM으로 상위 상품 타이틀을 가져온다.
     - 차단/캡차면 ([], err, debug) 반환.
     """
     q = (keyword or "").strip()
@@ -2402,27 +2409,221 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
         ctx = _ensure_pw_context()
         page = ctx.new_page()
         try:
-            search_url = "https://search.shopping.naver.com/search/all?" + urllib.parse.urlencode({"query": q})
+            # query 포함 URL은 모바일 msearch에서도 차단 신호가 될 수 있다.
+            # 먼저 검색 홈을 연 뒤 실제 키보드 입력 이벤트로 검색한다.
+            search_url = "https://msearch.shopping.naver.com/search"
+            debug["searchUrl"] = search_url
+            debug["source"] = "msearch_keyboard"
             try:
                 page.goto(search_url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
                 pass
             try:
+                page.wait_for_load_state("networkidle", timeout=10000)
+            except Exception:
+                pass
+            try:
+                typed = False
+                selectors = [
+                    'input[type="search"]',
+                    'input[name="query"]',
+                    'input[name="q"]',
+                    'input[placeholder*="검색"]',
+                    'textarea[placeholder*="검색"]',
+                    '[contenteditable="true"]',
+                ]
+                for sel in selectors:
+                    if typed:
+                        break
+                    try:
+                        handles = page.query_selector_all(sel)
+                    except Exception:
+                        handles = []
+                    for h in handles or []:
+                        try:
+                            if hasattr(h, "is_visible") and not h.is_visible():
+                                continue
+                        except Exception:
+                            pass
+                        try:
+                            h.click(timeout=3000)
+                            try:
+                                page.keyboard.press("Control+A")
+                            except Exception:
+                                pass
+                            page.keyboard.type(q, delay=35)
+                            page.keyboard.press("Enter")
+                            typed = True
+                            break
+                        except Exception:
+                            continue
+                debug["keyboardFocused"] = bool(typed)
+            except Exception as e:
+                debug["keyboardSearchError"] = str(e or "")[:200]
+            try:
                 page.wait_for_load_state("networkidle", timeout=15000)
             except Exception:
                 pass
-
-            status, text = _shopping_api_fetch_via_page(page, q)
-            debug["apiStatus"] = status
-            debug["textLen"] = len(text or "")
-            if status != 200:
-                return ([], f"shopping_api_status:{status}", debug)
             try:
-                data = json.loads(text)
+                page.wait_for_timeout(1000)
             except Exception:
-                return ([], "shopping_api_parse_failed", debug)
-            titles = _extract_titles_from_shopping_api_response(data)
-            return (titles[: max(0, int(limit))], None, debug)
+                pass
+            try:
+                debug["pageUrlAfterSearch"] = str(getattr(page, "url", "") or "")
+            except Exception:
+                pass
+            try:
+                query_ok = page.evaluate(
+                    """(kw) => {
+                      const normalize = (v) => String(v || '').replace(/\\s+/g, '').toLowerCase();
+                      const expected = normalize(kw);
+                      const params = new URLSearchParams(location.search || '');
+                      const query = normalize(params.get('query') || params.get('oquery') || params.get('q') || '');
+                      if (query && query === expected) return true;
+                      const inputs = Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]'));
+                      return inputs.some((el) => {
+                        const value = normalize(el.value || el.textContent || el.getAttribute('aria-label') || '');
+                        return value === expected;
+                      });
+                    }""",
+                    q,
+                )
+                debug["queryConfirmed"] = bool(query_ok)
+            except Exception:
+                debug["queryConfirmed"] = False
+
+            # 내상품 추적과 같은 기준으로 msearch 코드/응답 데이터에서 오가닉 상품만 추출한다.
+            # 조건: collection=product, themeSource=lexical, adId 없음, rank 1~40.
+            # 넓은 DOM 텍스트 fallback은 UI 문구/상세 페이지 키워드를 상품명으로 오인하므로 사용하지 않는다.
+            if not bool(debug.get("queryConfirmed")):
+                return ([], "msearch_keyboard_search_not_confirmed", debug)
+            try:
+                result = page.evaluate(
+                    """async ({ maxCount }) => {
+                      const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+                      const blobs = [];
+                      const addBlob = (text) => {
+                        const value = String(text || '');
+                        if (!value) return;
+                        if (value.includes('themeSource') || value.includes('purchaseConditionInfos') || value.includes('"collection"') || value.includes('"adId"')) blobs.push(value);
+                      };
+                      document.querySelectorAll('script, script[type="application/json"]').forEach((s) => addBlob(s.textContent || ''));
+                      addBlob(document.documentElement ? document.documentElement.innerHTML || '' : '');
+                      const resourceUrls = Array.from(performance.getEntriesByType('resource') || [])
+                        .map((entry) => String(entry.name || ''))
+                        .filter((name) => /msearch\\.shopping\\.naver\\.com/i.test(name) && /(?:\\/api\\/search\\/all|\\/search\\/all|all\\?)/i.test(name))
+                        .slice(-8);
+                      for (const url of resourceUrls) {
+                        try {
+                          const res = await fetch(url, { credentials: 'include' });
+                          addBlob(await res.text());
+                        } catch (_) {}
+                      }
+
+                      const extractBalancedObjectAt = (text, open) => {
+                        if (text[open] !== '{') return null;
+                        let depth = 0;
+                        let inString = false;
+                        let escaped = false;
+                        for (let i = open; i < text.length; i += 1) {
+                          const ch = text[i];
+                          if (inString) {
+                            if (escaped) escaped = false;
+                            else if (ch === '\\\\') escaped = true;
+                            else if (ch === '"') inString = false;
+                            continue;
+                          }
+                          if (ch === '"') {
+                            inString = true;
+                            continue;
+                          }
+                          if (ch === '{') depth += 1;
+                          if (ch === '}') {
+                            depth -= 1;
+                            if (depth === 0) return text.slice(open, i + 1);
+                          }
+                        }
+                        return null;
+                      };
+
+                      const rows = [];
+                      const addItem = (item, raw) => {
+                        if (!item || typeof item !== 'object') return;
+                        if (String(item.collection || '') !== 'product') return;
+                        if (String(item.themeSource || '') !== 'lexical') return;
+                        if (item.adId) return;
+                        const rank = Number(item.rank || item.rankNo || item.ranking || 0);
+                        if (!Number.isFinite(rank) || rank <= 0 || rank > maxCount) return;
+                        const title = clean(item.productTitle || item.productName || '');
+                        if (!title || title.length < 4 || title.length > 160) return;
+                        rows.push({
+                          rank,
+                          id: String(item.id || item.nvMid || item.productId || item.mallProductId || ''),
+                          title,
+                          raw: raw || ''
+                        });
+                      };
+
+                      const walk = (obj, depth = 0) => {
+                        if (!obj || depth > 14 || rows.length > 1000) return;
+                        if (Array.isArray(obj)) {
+                          for (const value of obj) walk(value, depth + 1);
+                          return;
+                        }
+                        if (typeof obj !== 'object') return;
+                        const item = obj.item && typeof obj.item === 'object' ? obj.item : obj;
+                        addItem(item, '');
+                        for (const value of Object.values(obj)) walk(value, depth + 1);
+                      };
+
+                      const parseBlob = (blob) => {
+                        try {
+                          const parsed = JSON.parse(blob);
+                          walk(parsed);
+                        } catch (_) {}
+                        const itemKey = /"item"\\s*:\\s*\\{/g;
+                        let match;
+                        while ((match = itemKey.exec(blob)) !== null && rows.length < 1000) {
+                          const open = blob.indexOf('{', match.index + match[0].indexOf('{'));
+                          const raw = open >= 0 ? extractBalancedObjectAt(blob, open) : null;
+                          if (!raw) continue;
+                          try {
+                            addItem(JSON.parse(raw), raw);
+                          } catch (_) {}
+                        }
+                      };
+
+                      for (const blob of blobs) parseBlob(blob);
+                      const seen = new Set();
+                      const titles = [];
+                      rows
+                        .sort((a, b) => Number(a.rank || 0) - Number(b.rank || 0))
+                        .forEach((row) => {
+                          const key = row.id || row.title.toLowerCase();
+                          if (seen.has(key)) return;
+                          seen.add(key);
+                          titles.push(row.title);
+                        });
+                      return {
+                        titles: titles.slice(0, maxCount),
+                        lexicalOrganicCount: titles.length,
+                        resourceCount: resourceUrls.length,
+                        via: 'msearch_lexical_product_top40'
+                      };
+                    }""",
+                    {"maxCount": max(1, int(limit))},
+                )
+                if isinstance(result, dict):
+                    debug["lexicalOrganicCount"] = int(result.get("lexicalOrganicCount") or 0)
+                    debug["msearchResourceCount"] = int(result.get("resourceCount") or 0)
+                    debug["extractVia"] = str(result.get("via") or "")
+                    titles = [str(t).strip() for t in (result.get("titles") or []) if str(t or "").strip()]
+                    if titles:
+                        return (titles[: max(0, int(limit))], None, debug)
+                return ([], "msearch_lexical_titles_not_found", debug)
+            except Exception:
+                debug["lexicalExtractFailed"] = True
+                return ([], "msearch_lexical_extract_failed", debug)
         finally:
             try:
                 page.close()
@@ -2449,7 +2650,12 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
             dbg = {"primaryError": err}
         titles = []
 
-    # Playwright 실패 시 shop.json(OpenAPI) fallback (캡차가 필요한 환경에서도 최소 분석 가능)
+    # msearch 검색은 오가닉 Top40 상품명만 의미가 있으므로, msearch 단계 오류를 shop.json 결과로 덮어쓰지 않는다.
+    # 대체 결과를 채우면 광고/정렬 기준이 다른 상품명이 소재명 분석에 섞일 수 있다.
+    if err and str(err).startswith("msearch_"):
+        return titles, err, dbg
+
+    # Playwright 자체 실패 시 shop.json(OpenAPI) fallback (캡차가 필요한 환경에서도 최소 분석 가능)
     if err:
         fb = _fetch_naver_shop_top_products(keyword=q, display=int(max(1, min(limit, 100))))
         items = fb.get("items") or []
@@ -2462,10 +2668,230 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
     # 차단/캡차면 DevTools 힌트 추가(Playwright 경로에만 해당)
     if err and ("418" in err or "403" in err or "captcha" in err):
         try:
-            dbg.update(_current_devtools_urls(match_url_contains="search.shopping.naver.com"))
+            dbg.update(_current_devtools_urls(match_url_contains="msearch.shopping.naver.com"))
         except Exception:
             pass
     return titles, err, dbg
+
+
+def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 40) -> tuple[list[dict], str | None, dict]:
+    """
+    모바일 쇼핑 검색을 쿼리 없는 URL에서 키보드 입력으로 실행한 뒤,
+    msearch JSON/스크립트 데이터에서 오가닉 상품과 manuTag를 추출한다.
+    """
+    q = (keyword or "").strip()
+    if not q:
+        return ([], "keyword_required", {})
+    if not _playwright_enabled():
+        return ([], "playwright_disabled", {"fallback": "disabled"})
+
+    debug: dict = {}
+
+    def _collect() -> tuple[list[dict], str | None, dict]:
+        ctx = _ensure_pw_context()
+        page = ctx.new_page()
+        try:
+            try:
+                page.goto("https://msearch.shopping.naver.com/search", wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+            try:
+                page.wait_for_selector("input[type='search'], input[name='query'], input[title*='검색'], input[placeholder*='검색'], input", timeout=15000)
+            except Exception:
+                pass
+            try:
+                page.click("input[type='search'], input[name='query'], input[title*='검색'], input[placeholder*='검색'], input", timeout=5000)
+            except Exception:
+                pass
+            try:
+                page.keyboard.press("Control+A")
+                page.keyboard.type(q, delay=25)
+                page.keyboard.press("Enter")
+            except Exception:
+                pass
+            try:
+                page.wait_for_load_state("networkidle", timeout=15000)
+            except Exception:
+                pass
+            try:
+                page.wait_for_timeout(1500)
+            except Exception:
+                pass
+
+            query_ok = False
+            try:
+                query_ok = page.evaluate(
+                    """(kw) => {
+                      const normalize = (v) => String(v || '').replace(/\\s+/g, '').toLowerCase();
+                      const expected = normalize(kw);
+                      const params = new URLSearchParams(location.search || '');
+                      const query = normalize(params.get('query') || params.get('oquery') || params.get('q') || '');
+                      if (query && query === expected) return true;
+                      const inputs = Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]'));
+                      return inputs.some((el) => normalize(el.value || el.textContent || el.getAttribute('aria-label') || '') === expected);
+                    }""",
+                    q,
+                )
+            except Exception:
+                query_ok = False
+            debug["queryConfirmed"] = bool(query_ok)
+            if not bool(query_ok):
+                return ([], "msearch_keyboard_search_not_confirmed", debug)
+
+            result = page.evaluate(
+                """async ({ maxCount }) => {
+                  const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+                  const blobs = [];
+                  const addBlob = (text) => {
+                    const value = String(text || '');
+                    if (!value) return;
+                    if (value.includes('themeSource') || value.includes('purchaseConditionInfos') || value.includes('"collection"') || value.includes('"manuTag"') || value.includes('"adId"')) blobs.push(value);
+                  };
+                  document.querySelectorAll('script, script[type="application/json"]').forEach((s) => addBlob(s.textContent || ''));
+                  addBlob(document.documentElement ? document.documentElement.innerHTML || '' : '');
+                  const resourceUrls = Array.from(performance.getEntriesByType('resource') || [])
+                    .map((entry) => String(entry.name || ''))
+                    .filter((name) => /msearch\\.shopping\\.naver\\.com/i.test(name) && /(?:\\/api\\/search\\/all|\\/search\\/all|all\\?)/i.test(name))
+                    .slice(-8);
+                  for (const url of resourceUrls) {
+                    try {
+                      const res = await fetch(url, { credentials: 'include' });
+                      addBlob(await res.text());
+                    } catch (_) {}
+                  }
+
+                  const extractBalancedObjectAt = (text, open) => {
+                    if (text[open] !== '{') return null;
+                    let depth = 0;
+                    let inString = false;
+                    let escaped = false;
+                    for (let i = open; i < text.length; i += 1) {
+                      const ch = text[i];
+                      if (inString) {
+                        if (escaped) escaped = false;
+                        else if (ch === '\\\\') escaped = true;
+                        else if (ch === '"') inString = false;
+                        continue;
+                      }
+                      if (ch === '"') {
+                        inString = true;
+                        continue;
+                      }
+                      if (ch === '{') depth += 1;
+                      if (ch === '}') {
+                        depth -= 1;
+                        if (depth === 0) return text.slice(open, i + 1);
+                      }
+                    }
+                    return null;
+                  };
+                  const normalizeTag = (value) => clean(value).replace(/^#+/, '').trim();
+                  const collectTags = (value, out = []) => {
+                    if (value == null || out.length > 80) return out;
+                    if (typeof value === 'string') {
+                      value.split(',').forEach((part) => {
+                        const tag = normalizeTag(part);
+                        if (tag) out.push(tag);
+                      });
+                      return out;
+                    }
+                    if (Array.isArray(value)) {
+                      value.forEach((one) => collectTags(one, out));
+                      return out;
+                    }
+                    if (typeof value === 'object') {
+                      ['name', 'text', 'tag', 'keyword', 'value', 'label'].forEach((key) => {
+                        if (typeof value[key] === 'string') collectTags(value[key], out);
+                      });
+                      Object.values(value).forEach((one) => collectTags(one, out));
+                    }
+                    return out;
+                  };
+                  const rows = [];
+                  const addItem = (item, raw) => {
+                    if (!item || typeof item !== 'object') return;
+                    if (String(item.collection || '') !== 'product') return;
+                    if (String(item.themeSource || '') !== 'lexical') return;
+                    if (item.adId) return;
+                    const rank = Number(item.rank || item.rankNo || item.ranking || 0);
+                    if (!Number.isFinite(rank) || rank <= 0 || rank > maxCount) return;
+                    const title = clean(item.productTitle || item.productName || '');
+                    if (!title || title.length < 4 || title.length > 180) return;
+                    let link = clean(item.productUrl || item.mallProductUrl || item.linkUrl || item.url || item.crUrl || item.adcrUrl || '');
+                    if (link && link.startsWith('/')) link = 'https://msearch.shopping.naver.com' + link;
+                    const manuTags = collectTags(item.manuTag || item.manualTag || item.manuTags || item.hashTagList || item.hashtagList || item.tagList || item.tags || []);
+                    rows.push({
+                      rank,
+                      title,
+                      link: link || null,
+                      mallName: clean(item.mallName || item.channelName || ''),
+                      manuTags: Array.from(new Set(manuTags)).slice(0, 60),
+                      id: String(item.id || item.nvMid || item.productId || item.mallProductId || ''),
+                      raw: raw || ''
+                    });
+                  };
+                  const walk = (obj, depth = 0) => {
+                    if (!obj || depth > 14 || rows.length > 1000) return;
+                    if (Array.isArray(obj)) {
+                      obj.forEach((value) => walk(value, depth + 1));
+                      return;
+                    }
+                    if (typeof obj !== 'object') return;
+                    const item = obj.item && typeof obj.item === 'object' ? obj.item : obj;
+                    addItem(item, '');
+                    Object.values(obj).forEach((value) => walk(value, depth + 1));
+                  };
+                  const parseBlob = (blob) => {
+                    try {
+                      walk(JSON.parse(blob));
+                    } catch (_) {}
+                    const itemKey = /"item"\\s*:\\s*\\{/g;
+                    let match;
+                    while ((match = itemKey.exec(blob)) !== null && rows.length < 1000) {
+                      const open = blob.indexOf('{', match.index + match[0].indexOf('{'));
+                      const raw = open >= 0 ? extractBalancedObjectAt(blob, open) : null;
+                      if (!raw) continue;
+                      try {
+                        addItem(JSON.parse(raw), raw);
+                      } catch (_) {}
+                    }
+                  };
+                  blobs.forEach(parseBlob);
+                  const seen = new Set();
+                  const products = [];
+                  rows
+                    .sort((a, b) => Number(a.rank || 0) - Number(b.rank || 0))
+                    .forEach((row) => {
+                      const key = row.id || row.title.toLowerCase();
+                      if (seen.has(key)) return;
+                      seen.add(key);
+                      products.push(row);
+                    });
+                  return { products: products.slice(0, maxCount), resourceCount: resourceUrls.length, via: 'msearch_lexical_product_manutag' };
+                }""",
+                {"maxCount": max(1, int(limit))},
+            )
+            if isinstance(result, dict):
+                debug["msearchResourceCount"] = int(result.get("resourceCount") or 0)
+                debug["extractVia"] = str(result.get("via") or "")
+                products = [p for p in (result.get("products") or []) if isinstance(p, dict)]
+                debug["productCount"] = len(products)
+                if products:
+                    return (products[: max(0, int(limit))], None, debug)
+            return ([], "msearch_lexical_products_not_found", debug)
+        finally:
+            try:
+                page.close()
+            except Exception:
+                pass
+
+    try:
+        if not _pw_in_worker_thread():
+            return _pw_call(lambda: _collect())
+        return _collect()
+    except Exception as e:
+        msg = str(e or "")
+        return ([], "host_cdp_required" if "host_cdp_required" in msg else f"playwright_exception:{type(e).__name__}", {"exception": msg[:400]})
 
 
 def _score_to_1_10_from_rank(*, rank_index: int, total: int) -> int:
@@ -13100,7 +13526,7 @@ def _read_ui_searchword_csv_bytes_to_df(*, content: bytes, date_ymd: str) -> pd.
     return _normalize_ui_searchword_csv_to_df(df, date_ymd=date_ymd)
 
 
-def _shopping_search_page_info(keyword: str, *, category_override: str | None = None) -> dict:
+def _shopping_search_page_info(keyword: str, *, category_override: str | None = None, allow_playwright: bool = True) -> dict:
     """
     네이버 쇼핑 검색 페이지(HTML)에서 카테고리/상품수를 추출한다.
     - 개인용/비공식 파싱이므로 실패할 수 있으며, 실패 시 None/0으로 반환한다.
@@ -13230,7 +13656,7 @@ def _shopping_search_page_info(keyword: str, *, category_override: str | None = 
 
     # Playwright는 전용 스레드에서만 안정적이므로, 필요 시 워커로 위임
     text_html = _http_fetch_html()
-    if text_html is None and _playwright_enabled():
+    if text_html is None and allow_playwright and _playwright_enabled():
         if not _pw_in_worker_thread():
             try:
                 text_html = _pw_call(lambda: _pw_fetch_html())
@@ -13239,7 +13665,9 @@ def _shopping_search_page_info(keyword: str, *, category_override: str | None = 
         else:
             text_html = _pw_fetch_html()
     if text_html is None:
-        inferred_id, inferred_src = _infer_category_id_from_shopping_search(keyword=q, desired_path=category_path)
+        inferred_id, inferred_src = (None, "none")
+        if allow_playwright:
+            inferred_id, inferred_src = _infer_category_id_from_shopping_search(keyword=q, desired_path=category_path)
         return {
             "category": inferred_id,
             "productCount": int(product_total) if product_total is not None else 0,
@@ -13260,9 +13688,10 @@ def _shopping_search_page_info(keyword: str, *, category_override: str | None = 
     category_id_source = "html" if category else "none"
     if category is None:
         # HTML 파싱이 실패하면, 대표 카테고리 경로를 기준으로 Playwright에서 카테고리 ID를 재추론
-        inferred_id, inferred_src = _infer_category_id_from_shopping_search(keyword=q, desired_path=category_path)
-        category = inferred_id
-        category_id_source = inferred_src
+        if allow_playwright:
+            inferred_id, inferred_src = _infer_category_id_from_shopping_search(keyword=q, desired_path=category_path)
+            category = inferred_id
+            category_id_source = inferred_src
     return {
         "category": category,
         "productCount": int(product_total) if product_total is not None else product_count,
@@ -13491,6 +13920,69 @@ _SEO_STOPWORDS = {
     "NEW",
     "new",
 }
+
+_SEO_NON_SHOPPING_INTENT_KEYWORDS = {
+    "리뷰",
+    "후기",
+    "이벤트",
+    "행사",
+    "쿠폰",
+    "할인쿠폰",
+    "가격비교",
+    "추천순",
+    "인기순",
+    "랭킹",
+    "순위",
+}
+
+_SEO_CATEGORY_FILTERS = {
+    "염색약": {
+        "anchors": {"염색", "염색약", "새치", "새치염색", "헤나", "염모", "염모제", "컬러"},
+        "other_product_terms": {
+            "샴푸",
+            "트리트먼트",
+            "린스",
+            "컨디셔너",
+            "헤어팩",
+            "팩",
+            "오일",
+            "호호바",
+            "토닉",
+            "에센스",
+            "앰플",
+            "탈모",
+            "맥주효모",
+        },
+    }
+}
+
+
+def _seo_keyword_filter_reason(keyword: str, *, category_path: str | None, main_keyword: str | None = None) -> str | None:
+    """
+    상품명 SEO 후보에서 상품 소재로 부적합한 키워드를 제외한다.
+    - 리뷰/이벤트처럼 쇼핑 상품명 소재가 아닌 검색 의도는 제외
+    - 선택 카테고리와 다른 상품군 토큰은 보수적으로 제외
+    """
+    k = re.sub(r"\s+", "", str(keyword or "").strip()).lower()
+    if not k:
+        return "empty"
+    for bad in _SEO_NON_SHOPPING_INTENT_KEYWORDS:
+        b = re.sub(r"\s+", "", bad).lower()
+        if b and b in k:
+            return "non_shopping_intent"
+
+    cpath = str(category_path or "").strip()
+    leaf = re.split(r"[>›/|]", cpath)[-1].strip() if cpath else ""
+    for category_name, rule in _SEO_CATEGORY_FILTERS.items():
+        if category_name not in leaf and category_name not in cpath:
+            continue
+        anchors = {re.sub(r"\s+", "", x).lower() for x in (rule.get("anchors") or set())}
+        anchors.add(re.sub(r"\s+", "", str(main_keyword or "")).lower())
+        has_anchor = any(a and a in k for a in anchors)
+        other_terms = {re.sub(r"\s+", "", x).lower() for x in (rule.get("other_product_terms") or set())}
+        if any(t and t in k for t in other_terms) and not has_anchor:
+            return f"category_mismatch:{category_name}"
+    return None
 
 
 def _tokenize_title(text_: str) -> list[str]:
@@ -14916,7 +15408,8 @@ def _build_keyword_insights(*, keyword: str, date_from: str, date_to: str, shopp
 
     # NOTE: 분포 산출 로직이 바뀌면(예: 카테고리 기반 -> 카테고리+키워드 클릭비율 기반)
     # 기존 캐시가 화면에 "그대로" 남아 혼동을 줄 수 있으므로 버전 prefix로 캐시 키를 분리한다.
-    cache_key = f"v2|{k}|{date_from}|{date_to}"
+    shopping_category_key = (str(shopping_category).strip() if shopping_category is not None else "") or ""
+    cache_key = f"v3|{k}|{date_from}|{date_to}|cat:{shopping_category_key}"
     now = datetime.utcnow()
     cached = KEYWORD_INSIGHTS_CACHE.get(cache_key)
     if (not force) and cached and (now - cached[0]).total_seconds() < KEYWORD_INSIGHTS_CACHE_TTL_SECONDS:
@@ -14924,7 +15417,9 @@ def _build_keyword_insights(*, keyword: str, date_from: str, date_to: str, shopp
         out["cached"] = True
         return out
 
-    shopping = _shopping_search_page_info(k, category_override=shopping_category)
+    # 키워드 인사이트의 검색량/연관키워드는 공식 API 기반이다.
+    # 쇼핑 카테고리 보조 추정 때문에 Host Chrome CDP가 열리면 조회 화면이 흔들리므로 여기서는 CDP fallback을 금지한다.
+    shopping = _shopping_search_page_info(k, category_override=shopping_category, allow_playwright=False)
     category = shopping.get("category")
 
     trend = _datalab_trend(keyword=k, date_from=date_from, date_to=date_to)
@@ -15198,6 +15693,28 @@ COLLECTION_TASK_REGISTRY: dict[str, dict] = {
         "default_schedule_time": "05:10",
         "freshness_days": 1,
         "description": "NAS에서 Commerce API로 D-1 주문/판매 데이터를 수집합니다. 스마트스토어 정산 반영 이후 실행합니다.",
+        "runnable": True,
+    },
+    "sales_coupang_wing_metrics": {
+        "label": "쿠팡 윙 상품별 판매",
+        "domain": "sales",
+        "source_type": "host_cdp",
+        "provider": "coupang_wing",
+        "target_tables": ["naver_commerce_product_sales_daily"],
+        "default_schedule_time": "16:30",
+        "freshness_days": 1,
+        "description": "쿠팡 윙 판매분석의 상품별 판매 엑셀을 수집해 source=coupang_wing으로 저장합니다. 일별 데이터만 적재하며 기간 합계는 차단합니다.",
+        "runnable": True,
+    },
+    "sales_togle_product_stats": {
+        "label": "토글 출고내역서",
+        "domain": "sales",
+        "source_type": "host_cdp",
+        "provider": "togle",
+        "target_tables": ["naver_commerce_product_sales_daily"],
+        "default_schedule_time": "16:40",
+        "freshness_days": 1,
+        "description": "토글 발송완료의 출고내역서 엑셀을 수집해 source=togle_dispatch로 저장합니다. 상품결제금액을 사용합니다.",
         "runnable": True,
     },
     "purchase_keywords": {
@@ -16216,7 +16733,92 @@ def _collection_table_source_filter(task_id: str, table_name: str) -> str | None
         return "searchad_api"
     if task_id == "purchase_keywords" and table_name == "naver_smartstore_search_query_daily":
         return "smartstore_query_cdp"
+    if task_id == "sales_coupang_wing_metrics" and table_name == "naver_commerce_product_sales_daily":
+        return COUPANG_SOURCE
+    if task_id == "sales_togle_product_stats" and table_name == "naver_commerce_product_sales_daily":
+        return TOGLE_SOURCE
     return None
+
+
+def _collection_date_axis(d0: date, d1: date) -> list[date]:
+    if d1 < d0:
+        d0, d1 = d1, d0
+    out: list[date] = []
+    cur = d0
+    while cur <= d1:
+        out.append(cur)
+        cur += timedelta(days=1)
+    return out
+
+
+def _collection_togle_success_empty_dates(db: Session, d0: date, d1: date) -> dict:
+    """
+    토글 출고내역서는 주문일 기준으로 저장하지만, 정상 조회 후에도 저장 대상이
+    없는 날짜가 생긴다. 이 날짜는 미수집이 아니라 조회 완료 상태로 분리한다.
+    """
+    rows = (
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.task_id == "sales_togle_product_stats")
+        .filter(CollectionJobRun.status == "SUCCESS")
+        .order_by(CollectionJobRun.finished_at.desc().nullslast(), CollectionJobRun.started_at.desc())
+        .limit(50)
+        .all()
+        or []
+    )
+    scope = set(_collection_date_axis(d0, d1))
+    queried_dates: set[date] = set()
+    inserted_dates: set[date] = set()
+    no_data_dates: set[date] = set()
+    excluded_only_dates: set[date] = set()
+    confirmed_empty_dates: set[date] = set()
+
+    for row in rows:
+        detail = _collection_json_loads(row.detail_json)
+        if not isinstance(detail, dict):
+            continue
+        collector_job = detail.get("collector_job") if isinstance(detail.get("collector_job"), dict) else {}
+        last_result = collector_job.get("last_result") if isinstance(collector_job.get("last_result"), dict) else {}
+        metrics = last_result.get("metrics") if isinstance(last_result.get("metrics"), dict) else {}
+        upload_response = metrics.get("upload_response") if isinstance(metrics.get("upload_response"), dict) else {}
+        q_from = _collection_parse_date(collector_job.get("date_from") or metrics.get("date_from") or row.date_from or row.target_date)
+        q_to = _collection_parse_date(collector_job.get("date_to") or metrics.get("date_to") or row.date_to or row.target_date)
+        if q_from is None or q_to is None:
+            continue
+        covered = {d for d in _collection_date_axis(q_from, q_to) if d in scope}
+        if not covered:
+            continue
+        queried_dates.update(covered)
+
+        inserted_raw = upload_response.get("inserted_by_date") if isinstance(upload_response, dict) else {}
+        row_inserted_dates = {
+            d
+            for d in (_collection_parse_date(x) for x in (inserted_raw.keys() if isinstance(inserted_raw, dict) else []))
+            if d is not None and d in scope
+        }
+        inserted_dates.update(row_inserted_dates)
+
+        for key, bucket in (
+            ("no_data_dates", no_data_dates),
+            ("excluded_only_dates", excluded_only_dates),
+            ("confirmed_empty_dates", confirmed_empty_dates),
+        ):
+            raw_dates = upload_response.get(key) if isinstance(upload_response, dict) else []
+            if isinstance(raw_dates, list):
+                bucket.update({d for d in (_collection_parse_date(x) for x in raw_dates) if d is not None and d in scope})
+
+        # 구버전 성공 Job은 세부 빈 날짜 필드가 없다. 그래도 성공한 조회 범위 안에서
+        # 저장 행이 없는 날짜는 "미수집"이 아니라 "조회 완료 · 저장 대상 없음"으로 분리한다.
+        if not any(k in upload_response for k in ("no_data_dates", "excluded_only_dates", "confirmed_empty_dates")):
+            confirmed_empty_dates.update(covered - row_inserted_dates)
+
+    explicit_empty = no_data_dates | excluded_only_dates | confirmed_empty_dates
+    confirmed_empty_dates = (explicit_empty | (queried_dates - inserted_dates)) & scope
+    return {
+        "queried_dates": sorted(d.isoformat() for d in queried_dates),
+        "confirmed_empty_dates": sorted(d.isoformat() for d in confirmed_empty_dates),
+        "no_data_dates": sorted(d.isoformat() for d in no_data_dates),
+        "excluded_only_dates": sorted(d.isoformat() for d in excluded_only_dates),
+    }
 
 
 def _collection_pending_summary(db: Session, task_id: str) -> dict:
@@ -16229,6 +16831,10 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         scan_from = target
     else:
         target = _today_kst() - timedelta(days=1)
+        if task_id == "sales_togle_product_stats":
+            # 토글 출고내역서는 엑셀의 주문일시로 저장한다. 자동 수집도 주문일 기준
+            # 미수집 날짜를 채우므로, 어제 고정이 아니라 오늘까지의 빈 날짜를 본다.
+            target = _today_kst()
         if task_id == "purchase_keywords":
             target = min(target, _purchase_search_query_latest_collectable_date())
             scan_from = _purchase_search_query_scan_start(target)
@@ -16236,6 +16842,8 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             scan_from = max(target - timedelta(days=GFA_PENDING_LOOKBACK_DAYS - 1), _gfa_ui_min_report_date(_today_kst())) if task_id == "gfa_performance_daily" else target - timedelta(days=119)
     pending: set[date] = set()
     by_table: dict[str, list[str]] = {}
+    confirmed_empty_by_table: dict[str, list[str]] = {}
+    togle_empty_summary: dict | None = None
     collection_errors: dict[str, str] = {}
     gfa_missing_units_by_date: dict[date, set[str]] | None = None
     for table_name in list(meta.get("target_tables") or []):
@@ -16283,6 +16891,17 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             db.rollback()
             collection_errors[table] = f"{type(exc).__name__}: {exc}"
             missing = []
+        if task_id == "sales_togle_product_stats" and table == "naver_commerce_product_sales_daily" and missing:
+            togle_empty_summary = _collection_togle_success_empty_dates(db, d0, target)
+            confirmed = {
+                x
+                for x in (_collection_parse_date(v) for v in (togle_empty_summary.get("confirmed_empty_dates") or []))
+                if x is not None
+            }
+            confirmed_missing = sorted([d for d in missing if d in confirmed])
+            if confirmed_missing:
+                confirmed_empty_by_table[table] = [d.isoformat() for d in confirmed_missing]
+                missing = [d for d in missing if d not in confirmed]
         if missing:
             by_table[table] = [d.isoformat() for d in missing]
             pending.update(missing)
@@ -16295,6 +16914,16 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         "missing_segments": [[a.isoformat(), b.isoformat()] for a, b in segments],
         "has_pending": bool(pending),
     }
+    if confirmed_empty_by_table:
+        confirmed_dates = sorted({d for values in confirmed_empty_by_table.values() for d in values})
+        confirmed_segments = _collection_contiguous_date_segments([_collection_parse_date(d) for d in confirmed_dates if _collection_parse_date(d) is not None])
+        out["confirmed_empty_dates_by_table"] = confirmed_empty_by_table
+        out["confirmed_empty_date_count"] = len(confirmed_dates)
+        out["confirmed_empty_segments"] = [[a.isoformat(), b.isoformat()] for a, b in confirmed_segments]
+        if isinstance(togle_empty_summary, dict):
+            out["no_data_dates"] = togle_empty_summary.get("no_data_dates") or []
+            out["excluded_only_dates"] = togle_empty_summary.get("excluded_only_dates") or []
+            out["queried_dates"] = togle_empty_summary.get("queried_dates") or []
     if collection_errors:
         out["collection_errors"] = collection_errors
         out["collection_status"] = "error"
@@ -16693,6 +17322,8 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
         # 예약(최근 7일)·누락 재시도(최근 60일) 범위는 작업 전용 gap-fill이 정한다. 여기서 기간을 채우면 gap-fill이 꺼진다.
         return payload
     target = _today_kst() - timedelta(days=1)
+    if task_id == "sales_togle_product_stats":
+        target = _today_kst()
     meta = COLLECTION_TASK_REGISTRY.get(task_id) or {}
     if task_id == "purchase_keywords":
         target = min(target, _purchase_search_query_latest_collectable_date())
@@ -16956,6 +17587,11 @@ def _collection_apply_persistence_status(task_id: str, status: str, rows_written
         # This task can only mirror dates where page metrics already have
         # review/rating values. Calendar gaps without source rows are not partial failures.
         _collection_mark_persistence_verification(persisted, verified=True, reason="derived_rows_verified")
+        return "SUCCESS", None
+    if task_id == "sales_togle_product_stats" and status in {"SUCCESS", "PARTIAL"} and (persisted_rows > 0 or rows > 0):
+        # 토글 출고내역서는 넓은 주문일 범위를 한 번에 내려받고, 파일 내부 주문일시가
+        # 있는 날짜만 저장한다. 주문이 없는 날짜는 빈 행이 정상이라 empty date로 실패 처리하지 않는다.
+        _collection_mark_persistence_verification(persisted, verified=True, reason="togle_order_date_rows_verified")
         return "SUCCESS", None
     if task_id == "rank_openapi" and status in {"SUCCESS", "PARTIAL"}:
         missing_keywords = int((persisted or {}).get("missing_keyword_count") or 0)
@@ -19476,6 +20112,60 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
     if task_id == "sales_orders":
         with SessionLocal() as db:
             return sales_sync(SalesSyncRequest(date_from=date_from, date_to=date_to), db=db)
+    if task_id == "sales_coupang_wing_metrics":
+        dates = _collection_date_list(date_from, date_to, max_days=31)
+        if not dates:
+            return {"queued": False, "reason": "coupang_wing_range_empty", "date_from": date_from.isoformat(), "date_to": date_to.isoformat()}
+        urls = [
+            (
+                "https://wing.coupang.com/tenants/business-insight/sales-analysis"
+                f"?start_date={d0.isoformat()}&end_date={d0.isoformat()}"
+                f"&analyticsCoupangDateFrom={d0.isoformat()}&analyticsCoupangDateTo={d0.isoformat()}"
+            )
+            for d0 in dates
+        ]
+        job = create_page_metrics_collector_job(
+            PageMetricsCollectorJobCreate(
+                urls=urls,
+                mode="sales_coupang_wing_metrics_cdp",
+                target_date=target.isoformat(),
+                date_from=date_from.isoformat(),
+                date_to=date_to.isoformat(),
+                created_by_device_id=collector_device_id,
+            )
+        )
+        return {
+            "queued": True,
+            "collector_job": job,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "day_count": len(dates),
+            "runtime": "collector_pc",
+            "message": "Host Agent background worker will download and upload Coupang Wing daily sales metrics.",
+        }
+    if task_id == "sales_togle_product_stats":
+        url = (
+            "https://www.togle.io/app/orders/process/sent?"
+            f"&analyticsTogleDateFrom={date_from.isoformat()}&analyticsTogleDateTo={date_to.isoformat()}"
+        )
+        job = create_page_metrics_collector_job(
+            PageMetricsCollectorJobCreate(
+                urls=[url],
+                mode="sales_togle_product_stats_cdp",
+                target_date=target.isoformat(),
+                date_from=date_from.isoformat(),
+                date_to=date_to.isoformat(),
+                created_by_device_id=collector_device_id,
+            )
+        )
+        return {
+            "queued": True,
+            "collector_job": job,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "runtime": "collector_pc",
+            "message": "Host Agent background worker will download and upload Togle product statistics.",
+        }
     if task_id == "rank_openapi":
         if date_from != date_to:
             raise HTTPException(status_code=400, detail="rank_openapi_only_supports_single_current_date")
@@ -36318,11 +37008,10 @@ def seo_hashtag_audit(
     if not base:
         raise HTTPException(status_code=400, detail="keyword_required")
 
-    shop = _fetch_naver_shop_top_products(keyword=base, display=int(max_products))
-    items: list[dict] = shop.get("items") or []
+    items, top_err, top_dbg = _shopping_top_products_via_msearch_playwright(keyword=base, limit=int(max_products))
     items = [it for it in items if isinstance(it, dict)]
 
-    debug: dict = {"blocked": 0, "fetched": 0, "usedBrowser": bool(use_browser), "fast": bool(fast)}
+    debug: dict = {"blocked": 0, "fetched": 0, "usedBrowser": bool(use_browser), "fast": bool(fast), "topProducts": top_dbg}
     blocked_any = False
     blocked_reason: str | None = None
 
@@ -36336,6 +37025,7 @@ def seo_hashtag_audit(
         title = str(it.get("title") or "").strip() or "-"
         link = str(it.get("link") or "").strip() or None
         mall = str(it.get("mallName") or "").strip() or None
+        initial_manu_tags = [str(t or "").strip().lstrip("#") for t in (it.get("manuTags") or []) if str(t or "").strip()]
         products.append(
             {
                 "rank": idx + 1,
@@ -36343,16 +37033,20 @@ def seo_hashtag_audit(
                 "link": link,
                 "mallName": mall,
                 "hashtags": [],
-                "manuTags": [],
-                "fetchDebug": {"skipped": True, "reason": "not_scraped_yet"},
+                "manuTags": initial_manu_tags,
+                "fetchDebug": {"skipped": True, "reason": "msearch_manutag_extracted" if initial_manu_tags else "not_scraped_yet"},
             }
         )
+        for t in initial_manu_tags:
+            ok_counts[t] = ok_counts.get(t, 0) + 1
 
     # 2) 실제 상품 페이지 접근은 최대 N개만 시도한다(기본 12).
     #    캡차/차단이 감지되면 더 이상 반복 접근하지 않고 즉시 중단(차단 악화 방지).
     to_scrape = max(0, min(len(products), int(scrape_products)))
     for i in range(to_scrape):
         p = products[i]
+        if p.get("manuTags"):
+            continue
         link = str(p.get("link") or "").strip() or None
         if not link:
             p["fetchDebug"] = {"skipped": True, "reason": "no_link"}
@@ -36431,7 +37125,7 @@ def seo_hashtag_audit(
             "okTags": ok_rows[:300],
             "filteredTags": filtered_rows[:300],
         },
-        "source": {"provider": "naver_shop_openapi", "error": shop.get("error")},
+        "source": {"provider": "naver_msearch_lexical_product_manutag", "error": top_err},
         "debug": debug,
     }
 
@@ -36945,6 +37639,15 @@ def seo_title_optimizer(
             if tok == mk:
                 continue
             freq[tok] = freq.get(tok, 0) + 1
+    keyword_filter_counts: dict[str, int] = {}
+    filtered_freq: dict[str, int] = {}
+    for k, v in freq.items():
+        reason = _seo_keyword_filter_reason(k, category_path=cpath, main_keyword=mk)
+        if reason:
+            keyword_filter_counts[reason] = keyword_filter_counts.get(reason, 0) + 1
+            continue
+        filtered_freq[k] = int(v)
+    freq = filtered_freq
     token_rows = [{"token": k, "freq": int(v)} for (k, v) in sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))]
 
     # 3) SearchAd keywordstool(메인 키워드)
@@ -36982,8 +37685,16 @@ def seo_title_optimizer(
     for k, v in freq.items():
         pool.setdefault(k, {"keyword": k})["titleFreq"] = int(v)
     for k, r in rel_map.items():
+        reason = _seo_keyword_filter_reason(k, category_path=cpath, main_keyword=mk)
+        if reason:
+            keyword_filter_counts[reason] = keyword_filter_counts.get(reason, 0) + 1
+            continue
         pool.setdefault(k, {"keyword": k})["searchAd"] = r
     for k in auto_list:
+        reason = _seo_keyword_filter_reason(k, category_path=cpath, main_keyword=mk)
+        if reason:
+            keyword_filter_counts[reason] = keyword_filter_counts.get(reason, 0) + 1
+            continue
         pool.setdefault(k, {"keyword": k})["autoMatch"] = True
 
     # (보강) SearchAd 연관검색어 목록에 없어서 지표가 비는 케이스를 줄이기 위해,
@@ -37116,6 +37827,7 @@ def seo_title_optimizer(
             "related": related[:300] if isinstance(related, list) else [],
         },
         "autocomplete": {"enabled": bool(include_autocomplete), "bySource": auto_sources, "merged": auto_list[:80]} if include_autocomplete else {"enabled": False},
+        "keywordFilter": {"enabled": True, "removedCounts": keyword_filter_counts},
         "candidates": candidates,
         "recommendedCombos": combos,
         "constraints": {"maxTokensTotal": int(max_tokens_total)},
@@ -57438,6 +58150,151 @@ class SalesSyncRequest(BaseModel):
     )
 
 
+def _sales_import_records_by_date(
+    records: list[dict],
+    *,
+    source: str,
+    source_file_name: str | None,
+    source_file_sha256: str | None,
+) -> dict[str, int]:
+    grouped: dict[date, list[dict]] = {}
+    for row in records or []:
+        d0 = row.get("date")
+        if not isinstance(d0, date):
+            continue
+        item = dict(row)
+        item.pop("date", None)
+        item["source_file_name"] = source_file_name
+        item["source_file_sha256"] = source_file_sha256
+        grouped.setdefault(d0, []).append(item)
+    inserted_by_date: dict[str, int] = {}
+    for d0, rows0 in sorted(grouped.items(), key=lambda kv: kv[0]):
+        n = int(replace_naver_commerce_product_sales_daily(target_date=d0, records=rows0, source=source) or 0)
+        inserted_by_date[d0.isoformat()] = n
+    return inserted_by_date
+
+
+@app.post("/sales/import/coupang-wing", response_model=dict)
+async def upload_coupang_wing_sales_metrics(
+    date_from: date = Form(...),
+    date_to: Optional[date] = Form(None),
+    file: UploadFile = File(...),
+):
+    """
+    쿠팡 윙 판매분석 > 상품별 판매 엑셀을 일별 판매 집계로 저장한다.
+
+    쿠팡 파일에는 행별 날짜가 없으므로, 정확한 일별 집계를 위해 시작일=종료일만 허용한다.
+    """
+    target_to = date_to or date_from
+    if target_to != date_from:
+        raise HTTPException(status_code=400, detail="coupang_wing_requires_single_day_file")
+    raw = await file.read()
+    file_sha256 = hashlib.sha256(raw or b"").hexdigest()
+    parsed = parse_coupang_wing_metrics_xlsx(raw or b"", target_date=date_from)
+    if not parsed.get("ok"):
+        raise HTTPException(status_code=400, detail={"reason": "coupang_wing_parse_failed", "errors": parsed.get("errors") or []})
+    inserted = _sales_import_records_by_date(
+        parsed.get("rows") or [],
+        source=COUPANG_SOURCE,
+        source_file_name=file.filename or "coupang_wing.xlsx",
+        source_file_sha256=file_sha256,
+    )
+    return {
+        "ok": True,
+        "source": COUPANG_SOURCE,
+        "file_sha256": file_sha256,
+        "parsed_rows": int(len(parsed.get("rows") or [])),
+        "inserted_by_date": inserted,
+        "inserted_total": int(sum(inserted.values())),
+        "errors": parsed.get("errors") or [],
+    }
+
+
+@app.post("/sales/import/togle-product-stats", response_model=dict)
+async def upload_togle_product_stats(
+    file: UploadFile = File(...),
+    date_from: Optional[date] = Form(None),
+    date_to: Optional[date] = Form(None),
+):
+    """
+    토글 발송완료 > 출고내역서 엑셀을 일별 판매 집계로 저장한다.
+    기존 상품통계 파일도 파서가 자동 감지해 처리한다.
+    """
+    raw = await file.read()
+    file_sha256 = hashlib.sha256(raw or b"").hexdigest()
+    parsed = parse_togle_product_stats_xlsx(raw or b"")
+    if not parsed.get("ok"):
+        raise HTTPException(status_code=400, detail={"reason": "togle_product_stats_parse_failed", "errors": parsed.get("errors") or []})
+    if date_from is not None:
+        target_to = date_to or date_from
+        parsed_dates = sorted({r.get("date") for r in (parsed.get("rows") or []) if isinstance(r.get("date"), date)})
+        out_of_range = [d.isoformat() for d in parsed_dates if d < date_from or d > target_to]
+        if out_of_range:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "reason": "togle_dispatch_date_range_mismatch",
+                    "expected_date_from": date_from.isoformat(),
+                    "expected_date_to": target_to.isoformat(),
+                    "parsed_dates": [d.isoformat() for d in parsed_dates],
+                    "out_of_range_dates": out_of_range,
+                },
+            )
+    parsed_source = str(parsed.get("source") or TOGLE_SOURCE).strip() or TOGLE_SOURCE
+    inserted = _sales_import_records_by_date(
+        parsed.get("rows") or [],
+        source=parsed_source,
+        source_file_name=file.filename or ("togle_dispatch.xlsx" if parsed_source == TOGLE_SOURCE else "togle_product_stats.xlsx"),
+        source_file_sha256=file_sha256,
+    )
+    source_rows_by_date = parsed.get("source_rows_by_date") if isinstance(parsed.get("source_rows_by_date"), dict) else {}
+    excluded_rows_by_date = parsed.get("excluded_rows_by_date") if isinstance(parsed.get("excluded_rows_by_date"), dict) else {}
+    confirmed_empty_dates: list[str] = []
+    no_data_dates: list[str] = []
+    excluded_only_dates: list[str] = []
+    if parsed_source == TOGLE_SOURCE:
+        range_from = date_from
+        range_to = date_to or date_from
+        if range_from is None or range_to is None:
+            parsed_dates = [
+                d
+                for d in (_collection_parse_date(x) for x in list(source_rows_by_date.keys()) + list(inserted.keys()))
+                if d is not None
+            ]
+            if parsed_dates:
+                range_from = min(parsed_dates)
+                range_to = max(parsed_dates)
+        if range_from is not None and range_to is not None:
+            for d0 in _collection_date_axis(range_from, range_to):
+                ymd = d0.isoformat()
+                source_rows = int(source_rows_by_date.get(ymd) or 0)
+                excluded_rows = int(excluded_rows_by_date.get(ymd) or 0)
+                inserted_rows = int(inserted.get(ymd) or 0)
+                if inserted_rows > 0:
+                    continue
+                if source_rows <= 0:
+                    no_data_dates.append(ymd)
+                elif excluded_rows >= source_rows:
+                    excluded_only_dates.append(ymd)
+            confirmed_empty_dates = sorted(set(no_data_dates + excluded_only_dates))
+    return {
+        "ok": True,
+        "source": parsed_source,
+        "basis": parsed.get("basis"),
+        "file_sha256": file_sha256,
+        "parsed_rows": int(len(parsed.get("rows") or [])),
+        "inserted_by_date": inserted,
+        "inserted_total": int(sum(inserted.values())),
+        "errors": parsed.get("errors") or [],
+        "skipped_excluded_rows": parsed.get("skipped_excluded_rows"),
+        "source_rows_by_date": source_rows_by_date,
+        "excluded_rows_by_date": excluded_rows_by_date,
+        "no_data_dates": no_data_dates,
+        "excluded_only_dates": excluded_only_dates,
+        "confirmed_empty_dates": confirmed_empty_dates,
+    }
+
+
 @app.post("/sales/sync", response_model=dict)
 def sales_sync(req: SalesSyncRequest, db: Session = Depends(get_db)):
     """
@@ -58254,6 +59111,365 @@ def sales_coverage(
     return _get_sales_coverage(db=db, date_from=date_from, date_to=date_to, source=source)
 
 
+INTEGRATED_DIRECT_SMARTSTORE_KEY = "smartstore"
+INTEGRATED_DIRECT_COUPANG_KEY = "coupang"
+INTEGRATED_TOGGLE_DAILY_SOURCE = "togle_mall_amount_daily"
+INTEGRATED_HELD_MALL_NAMES = {"로아글로벌 주식회사", "R)기타 미용실"}
+INTEGRATED_SMARTSTORE_DAILY_NAMES = {"스마트스토어", "N배송(스마트스토어)"}
+INTEGRATED_COUPANG_DAILY_NAMES = {"쿠팡", "로켓그로스(쿠팡)"}
+
+
+def _sales_integrated_float(v: object) -> float:
+    try:
+        if v is None:
+            return 0.0
+        return float(v)
+    except Exception:
+        return 0.0
+
+
+def _sales_integrated_int(v: object) -> int:
+    try:
+        if v is None:
+            return 0
+        return int(float(v))
+    except Exception:
+        return 0
+
+
+def _sales_integrated_exact_mall_key(*, mall: str | None, mall_name: str | None) -> tuple[str, str]:
+    mall0 = str(mall or "").strip()
+    name0 = str(mall_name or "").strip()
+    label = name0 or mall0 or "미분류"
+    return f"togle:{mall0}|{name0}", label
+
+
+def _sales_integrated_daily_mall_key(*, mall: str | None, mall_name: str | None) -> tuple[str | None, str | None, str | None]:
+    mall0 = str(mall or "").strip()
+    name0 = str(mall_name or "").strip()
+    if name0 in INTEGRATED_HELD_MALL_NAMES:
+        return None, None, "held_owner_review_required"
+    if name0 in INTEGRATED_SMARTSTORE_DAILY_NAMES:
+        return INTEGRATED_DIRECT_SMARTSTORE_KEY, "스마트스토어", None
+    if name0 in INTEGRATED_COUPANG_DAILY_NAMES:
+        return INTEGRATED_DIRECT_COUPANG_KEY, "쿠팡", None
+    key, label = _sales_integrated_exact_mall_key(mall=mall0, mall_name=name0)
+    return key, label, None
+
+
+def _sales_integrated_empty_rollup(*, date_from: date, date_to: date) -> dict:
+    return {
+        "ok": True,
+        "from": date_from.isoformat(),
+        "to": date_to.isoformat(),
+        "source_used": "integrated",
+        "amount_basis": "product_payment_amount",
+        "completeness_status": "COMPLETENESS_UNCONFIRMED",
+        "totals": {"amount": 0.0, "order_count": 0, "quantity": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0},
+        "daily": [],
+        "monthly": [],
+        "malls": [],
+        "source_breakdown": [],
+        "excluded_sources": [],
+        "products": [],
+        "categories": [],
+        "integration_policy": {
+            "unit": "mall_date",
+            "rules": [
+                "smartstore_direct_over_togle_daily",
+                "coupang_direct_over_togle_daily",
+                "togle_sku_over_togle_daily",
+                "daily_amount_used_only_when_no_higher_priority_source",
+                "owner_review_required_malls_excluded",
+            ],
+        },
+    }
+
+
+def _sales_integrated_dashboard(*, db: Session, date_from: date, date_to: date, limit_products: int) -> dict:
+    """
+    쇼핑몰+날짜 단위로 매출 원천을 하나만 선택한다.
+
+    선택 우선순위:
+    1. 스마트스토어/쿠팡 직접 수집
+    2. 토글 SKU 출고내역(`togle_dispatch`)
+    3. 토글 일일 쇼핑몰별 금액통계
+
+    원본 테이블은 수정하지 않고 조회 시점에만 중복 합산을 제거한다.
+    """
+    product_rows = (
+        db.query(NaverCommerceProductSalesDaily)
+        .filter(
+            NaverCommerceProductSalesDaily.date >= date_from,
+            NaverCommerceProductSalesDaily.date <= date_to,
+            NaverCommerceProductSalesDaily.source.in_(["commerce_orders", "coupang_wing", "togle_dispatch"]),
+        )
+        .all()
+        or []
+    )
+    daily_rows = (
+        db.query(SalesMallAmountDaily)
+        .filter(
+            SalesMallAmountDaily.sales_date >= date_from,
+            SalesMallAmountDaily.sales_date <= date_to,
+            SalesMallAmountDaily.source == INTEGRATED_TOGGLE_DAILY_SOURCE,
+        )
+        .all()
+        or []
+    )
+
+    if not product_rows and not daily_rows:
+        return _sales_integrated_empty_rollup(date_from=date_from, date_to=date_to)
+
+    candidates: dict[tuple[str, str, str], dict] = {}
+    held: list[dict] = []
+
+    def add_candidate(
+        *,
+        sales_date: date,
+        mall_key: str,
+        mall_label: str,
+        source_key: str,
+        source_label: str,
+        priority: int,
+        amount: float,
+        order_count: int,
+        quantity: int,
+        refund_amount: float = 0.0,
+        refund_order_count: int = 0,
+        refund_quantity: int = 0,
+        amount_basis: str = "product_payment_amount",
+        completeness_status: str = "COMPLETENESS_UNCONFIRMED",
+    ) -> None:
+        d0 = sales_date.isoformat()
+        key = (d0, mall_key, source_key)
+        cur = candidates.get(key) or {
+            "date": d0,
+            "mall_key": mall_key,
+            "mall_label": mall_label,
+            "source_key": source_key,
+            "source_label": source_label,
+            "priority": int(priority),
+            "amount": 0.0,
+            "order_count": 0,
+            "quantity": 0,
+            "refund_amount": 0.0,
+            "refund_order_count": 0,
+            "refund_quantity": 0,
+            "amount_basis": amount_basis,
+            "completeness_status": completeness_status,
+        }
+        cur["amount"] = float(cur.get("amount") or 0.0) + float(amount or 0.0)
+        cur["order_count"] = int(cur.get("order_count") or 0) + int(order_count or 0)
+        cur["quantity"] = int(cur.get("quantity") or 0) + int(quantity or 0)
+        cur["refund_amount"] = float(cur.get("refund_amount") or 0.0) + float(refund_amount or 0.0)
+        cur["refund_order_count"] = int(cur.get("refund_order_count") or 0) + int(refund_order_count or 0)
+        cur["refund_quantity"] = int(cur.get("refund_quantity") or 0) + int(refund_quantity or 0)
+        candidates[key] = cur
+
+    for r in product_rows:
+        d0 = getattr(r, "date", None)
+        if not d0:
+            continue
+        src = str(getattr(r, "source", "") or "").strip()
+        if src == "commerce_orders":
+            mall_key = INTEGRATED_DIRECT_SMARTSTORE_KEY
+            mall_label = "스마트스토어"
+            source_key = "smartstore_direct"
+            source_label = "스마트스토어 직접수집"
+            priority = 10
+        elif src == "coupang_wing":
+            mall_key = INTEGRATED_DIRECT_COUPANG_KEY
+            mall_label = "쿠팡"
+            source_key = "coupang_direct"
+            source_label = "쿠팡 직접수집"
+            priority = 10
+        elif src == "togle_dispatch":
+            mall_key, mall_label = _sales_integrated_exact_mall_key(
+                mall=str(getattr(r, "platform", "") or ""),
+                mall_name=str(getattr(r, "mall_name", "") or ""),
+            )
+            source_key = "togle_sku"
+            source_label = "토글 SKU 출고내역"
+            priority = 20
+        else:
+            continue
+        add_candidate(
+            sales_date=d0,
+            mall_key=mall_key,
+            mall_label=mall_label,
+            source_key=source_key,
+            source_label=source_label,
+            priority=priority,
+            amount=_sales_integrated_float(getattr(r, "amount", 0)),
+            order_count=_sales_integrated_int(getattr(r, "order_count", 0)),
+            quantity=_sales_integrated_int(getattr(r, "quantity", 0)),
+            refund_amount=_sales_integrated_float(getattr(r, "refund_amount", 0)),
+            refund_order_count=_sales_integrated_int(getattr(r, "refund_order_count", 0)),
+            refund_quantity=_sales_integrated_int(getattr(r, "refund_quantity", 0)),
+            amount_basis="product_payment_amount",
+        )
+
+    for r in daily_rows:
+        d0 = getattr(r, "sales_date", None)
+        if not d0:
+            continue
+        mall = str(getattr(r, "mall", "") or "").strip()
+        mall_name = str(getattr(r, "mall_name", "") or "").strip()
+        mall_key, mall_label, hold_reason = _sales_integrated_daily_mall_key(mall=mall, mall_name=mall_name)
+        if hold_reason:
+            held.append(
+                {
+                    "date": d0.isoformat(),
+                    "mall": mall,
+                    "mall_name": mall_name,
+                    "source_key": INTEGRATED_TOGGLE_DAILY_SOURCE,
+                    "source_label": "토글 일일 쇼핑몰별 통계",
+                    "amount": _sales_integrated_float(getattr(r, "product_payment_amount", 0)),
+                    "order_count": _sales_integrated_int(getattr(r, "order_count", 0)),
+                    "reason": hold_reason,
+                }
+            )
+            continue
+        if not mall_key or not mall_label:
+            held.append(
+                {
+                    "date": d0.isoformat(),
+                    "mall": mall,
+                    "mall_name": mall_name,
+                    "source_key": INTEGRATED_TOGGLE_DAILY_SOURCE,
+                    "source_label": "토글 일일 쇼핑몰별 통계",
+                    "amount": _sales_integrated_float(getattr(r, "product_payment_amount", 0)),
+                    "order_count": _sales_integrated_int(getattr(r, "order_count", 0)),
+                    "reason": "mall_mapping_unconfirmed",
+                }
+            )
+            continue
+        add_candidate(
+            sales_date=d0,
+            mall_key=mall_key,
+            mall_label=mall_label,
+            source_key=INTEGRATED_TOGGLE_DAILY_SOURCE,
+            source_label="토글 일일 쇼핑몰별 통계",
+            priority=30,
+            amount=_sales_integrated_float(getattr(r, "product_payment_amount", 0)),
+            order_count=_sales_integrated_int(getattr(r, "order_count", 0)),
+            quantity=0,
+            amount_basis="product_payment_amount",
+            completeness_status=str(getattr(r, "completeness_status", "") or "COMPLETENESS_UNCONFIRMED"),
+        )
+
+    selected: dict[tuple[str, str], dict] = {}
+    excluded: list[dict] = list(held)
+    for cand in sorted(candidates.values(), key=lambda x: (str(x.get("date") or ""), str(x.get("mall_key") or ""), int(x.get("priority") or 999))):
+        key = (str(cand.get("date") or ""), str(cand.get("mall_key") or ""))
+        cur = selected.get(key)
+        if cur is None:
+            selected[key] = cand
+            continue
+        if int(cand.get("priority") or 999) < int(cur.get("priority") or 999):
+            old = dict(cur)
+            old["reason"] = f"superseded_by:{cand.get('source_key')}"
+            excluded.append(old)
+            selected[key] = cand
+        else:
+            drop = dict(cand)
+            drop["reason"] = f"superseded_by:{cur.get('source_key')}"
+            excluded.append(drop)
+
+    daily_by_date: dict[str, dict] = {}
+    monthly_by_month: dict[str, dict] = {}
+    mall_by_key: dict[str, dict] = {}
+    source_by_key: dict[str, dict] = {}
+    totals = {"amount": 0.0, "order_count": 0, "quantity": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0}
+
+    def bump(row: dict, rec: dict) -> None:
+        row["amount"] = float(row.get("amount") or 0.0) + float(rec.get("amount") or 0.0)
+        row["order_count"] = int(row.get("order_count") or 0) + int(rec.get("order_count") or 0)
+        row["quantity"] = int(row.get("quantity") or 0) + int(rec.get("quantity") or 0)
+        row["refund_amount"] = float(row.get("refund_amount") or 0.0) + float(rec.get("refund_amount") or 0.0)
+        row["refund_order_count"] = int(row.get("refund_order_count") or 0) + int(rec.get("refund_order_count") or 0)
+        row["refund_quantity"] = int(row.get("refund_quantity") or 0) + int(rec.get("refund_quantity") or 0)
+
+    for rec in selected.values():
+        d0 = str(rec.get("date") or "")
+        month0 = d0[:7]
+        daily = daily_by_date.get(d0) or {"date": d0, "amount": 0.0, "order_count": 0, "quantity": 0, "product_count": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0}
+        bump(daily, rec)
+        daily["product_count"] = int(daily.get("product_count") or 0) + 1
+        daily_by_date[d0] = daily
+
+        monthly = monthly_by_month.get(month0) or {"month": month0, "amount": 0.0, "order_count": 0, "quantity": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0}
+        bump(monthly, rec)
+        monthly_by_month[month0] = monthly
+
+        mall_key = str(rec.get("mall_key") or "")
+        mall = mall_by_key.get(mall_key) or {"mall_key": mall_key, "mall_name": rec.get("mall_label"), "amount": 0.0, "order_count": 0, "quantity": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0, "sources": {}}
+        bump(mall, rec)
+        mall["sources"][str(rec.get("source_key") or "")] = str(rec.get("source_label") or "")
+        mall_by_key[mall_key] = mall
+
+        source_key = str(rec.get("source_key") or "")
+        source = source_by_key.get(source_key) or {"source_key": source_key, "source_label": rec.get("source_label"), "amount": 0.0, "order_count": 0, "quantity": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0}
+        bump(source, rec)
+        source_by_key[source_key] = source
+
+        bump(totals, rec)
+
+    excluded_by_reason: dict[str, dict] = {}
+    for rec in excluded:
+        reason = str(rec.get("reason") or "excluded")
+        cur = excluded_by_reason.get(reason) or {"reason": reason, "rows": 0, "amount": 0.0, "order_count": 0}
+        cur["rows"] = int(cur.get("rows") or 0) + 1
+        cur["amount"] = float(cur.get("amount") or 0.0) + float(rec.get("amount") or 0.0)
+        cur["order_count"] = int(cur.get("order_count") or 0) + int(rec.get("order_count") or 0)
+        excluded_by_reason[reason] = cur
+
+    malls = sorted(mall_by_key.values(), key=lambda x: float(x.get("amount") or 0.0), reverse=True)
+    products = [
+        {
+            "product_id": 0,
+            "product_name": str(m.get("mall_name") or ""),
+            "platform": "integrated",
+            "mall_name": str(m.get("mall_name") or ""),
+            "amount_status": "COMPLETENESS_UNCONFIRMED",
+            "amount": float(m.get("amount") or 0.0),
+            "order_count": int(m.get("order_count") or 0),
+            "quantity": int(m.get("quantity") or 0),
+            "applied_sources": sorted((m.get("sources") or {}).values()),
+        }
+        for m in malls[: int(limit_products)]
+    ]
+    categories = [
+        {"category": str(s.get("source_label") or s.get("source_key") or ""), "amount": float(s.get("amount") or 0.0)}
+        for s in sorted(source_by_key.values(), key=lambda x: float(x.get("amount") or 0.0), reverse=True)
+    ]
+
+    return {
+        "ok": True,
+        "from": date_from.isoformat(),
+        "to": date_to.isoformat(),
+        "source_used": "integrated",
+        "amount_basis": "product_payment_amount",
+        "completeness_status": "COMPLETENESS_UNCONFIRMED",
+        "totals": totals,
+        "daily": [daily_by_date[k] for k in sorted(daily_by_date.keys())],
+        "monthly": [monthly_by_month[k] for k in sorted(monthly_by_month.keys())],
+        "malls": malls,
+        "source_breakdown": sorted(source_by_key.values(), key=lambda x: float(x.get("amount") or 0.0), reverse=True),
+        "excluded_sources": sorted(excluded_by_reason.values(), key=lambda x: str(x.get("reason") or "")),
+        "products": products,
+        "categories": categories,
+        "integration_policy": {
+            "unit": "mall_date",
+            "held_mall_names": sorted(INTEGRATED_HELD_MALL_NAMES),
+            "direct_mall_keys": [INTEGRATED_DIRECT_SMARTSTORE_KEY, INTEGRATED_DIRECT_COUPANG_KEY],
+            "daily_amount_basis": "product_payment_amount",
+            "settlement_amount_note": "정산금액은 원본으로 보존하되 통합 매출 기준으로 자동 사용하지 않는다.",
+        },
+    }
+
+
 @app.get("/sales/dashboard", response_model=dict)
 def sales_dashboard(
     date_from: date,
@@ -58266,6 +59482,8 @@ def sales_dashboard(
     if date_to is None:
         date_to = date_from
     src = str(source or "").strip().lower() or "commerce_orders"
+    if src in {"integrated", "owner_integrated", "analytics_integrated"}:
+        return _sales_integrated_dashboard(db=db, date_from=date_from, date_to=date_to, limit_products=limit_products)
 
     q = (
         db.query(NaverCommerceProductSalesDaily)
@@ -58337,10 +59555,25 @@ def sales_dashboard(
             pid = 0
         if pid <= 0:
             continue
-        cur = by_prod.get(pid) or {"product_id": pid, "product_name": None, "amount": 0.0, "order_count": 0, "quantity": 0}
+        cur = by_prod.get(pid) or {
+            "product_id": pid,
+            "product_name": None,
+            "platform": None,
+            "mall_name": None,
+            "option_name": None,
+            "external_item_key": None,
+            "amount_status": None,
+            "amount": 0.0,
+            "order_count": 0,
+            "quantity": 0,
+        }
         pn = str(getattr(r, "product_name", "") or "").strip()
         if pn and not str(cur.get("product_name") or "").strip():
             cur["product_name"] = pn
+        for mk in ("platform", "mall_name", "option_name", "external_item_key", "amount_status"):
+            mv = str(getattr(r, mk, "") or "").strip()
+            if mv and not str(cur.get(mk) or "").strip():
+                cur[mk] = mv
         try:
             cur["order_count"] = int(cur.get("order_count") or 0) + int(getattr(r, "order_count", 0) or 0)
         except Exception:
@@ -58355,7 +59588,11 @@ def sales_dashboard(
             pass
         by_prod[pid] = cur
 
-    products = sorted(by_prod.values(), key=lambda x: float(x.get("amount") or 0.0), reverse=True)[: int(limit_products)]
+    products = sorted(
+        by_prod.values(),
+        key=lambda x: (float(x.get("amount") or 0.0), int(x.get("quantity") or 0)),
+        reverse=True,
+    )[: int(limit_products)]
 
     # category rollup (amount 기준)
     lvl = str(breakdown or "").strip().lower() or "small"
@@ -64771,7 +66008,7 @@ def _collector_results_diagnostics(
         category_counts[category] = category_counts.get(category, 0) + 1
         if bool(cls.get("retryable")):
             retryable_count += 1
-    elif verification_reason:
+    elif verification_reason and not bool((persisted or {}).get("completion_verified")):
         err = str(verification_reason).strip()
         cls = _collector_failure_category(err)
         if cls.get("category") != "unknown":
@@ -64919,7 +66156,8 @@ def _finish_orchestration_from_collector(
         # so the UI can show "additional collection needed" without a red error.
         persistence_error = None
         _collection_mark_persistence_verification(persisted, verified=False, reason="pending_reply_targets_remaining")
-    job_error = persistence_error or (None if failed == 0 else f"failed={failed}")
+    collector_error = str((extra_detail or {}).get("collector_error") or "").strip()
+    job_error = collector_error if failed > 0 and collector_error else persistence_error or (None if failed == 0 else f"failed={failed}")
     if task_id == "review_reply_backfill" and pending_reply_targets is not None and int(pending_reply_targets or 0) > 0 and int(saved or 0) > 0:
         job_error = None
     public_results: list[PageMetricsCollectorResultItem] = []
@@ -65107,7 +66345,7 @@ def _upsert_gfa_creative_detail_from_metrics(db: Session, *, url: str, metrics: 
 @app.post("/search-rank/page-metrics/local-collector/jobs", response_model=dict)
 def create_page_metrics_collector_job(payload: PageMetricsCollectorJobCreate):
     mode = (payload.mode or "page_metrics").strip() or "page_metrics"
-    max_urls = 120 if mode in {"purchase_keywords_cdp", "purchase_search_query_cdp"} else 24 if mode == "store_visit_path_cdp" else 200 if mode == "gfa_creative_detail_cdp" else 80 if mode == "gfa_performance_report_cdp" else 20 if mode in {"review_reply_backfill_cdp", "ads_searchword_report_cdp", "ads_creative_report_cdp"} else 1 if mode in {"reviews_excel_cdp", "review_reply_daily_auto_post_cdp", "gfa_campaign_inventory_cdp", "gfa_adgroup_inventory_cdp", "ad_rank_diagnosis_cdp"} else 50
+    max_urls = 120 if mode in {"purchase_keywords_cdp", "purchase_search_query_cdp"} else 31 if mode == "sales_coupang_wing_metrics_cdp" else 24 if mode in {"store_visit_path_cdp", "sales_togle_product_stats_cdp"} else 200 if mode == "gfa_creative_detail_cdp" else 80 if mode == "gfa_performance_report_cdp" else 20 if mode in {"review_reply_backfill_cdp", "ads_searchword_report_cdp", "ads_creative_report_cdp"} else 1 if mode in {"reviews_excel_cdp", "review_reply_daily_auto_post_cdp", "gfa_campaign_inventory_cdp", "gfa_adgroup_inventory_cdp", "ad_rank_diagnosis_cdp"} else 50
     urls = list(dict.fromkeys([(u or "").strip() for u in (payload.urls or []) if (u or "").strip()]))[:max_urls]
     if not urls:
         raise HTTPException(status_code=400, detail="urls_required")
@@ -65141,6 +66379,10 @@ def _page_metrics_task_id_for_mode(mode: str) -> str:
         if mode0 in {"purchase_keywords_cdp", "purchase_search_query_cdp"}
         else "store_visit_path"
         if mode0 == "store_visit_path_cdp"
+        else "sales_coupang_wing_metrics"
+        if mode0 == "sales_coupang_wing_metrics_cdp"
+        else "sales_togle_product_stats"
+        if mode0 == "sales_togle_product_stats_cdp"
         else "ads_searchword_daily"
         if mode0 == "ads_searchword_report_cdp"
         else "ads_creative_report_daily"
@@ -65489,6 +66731,8 @@ UNSUPPORTED_AGENT_CAPABILITY = "UNSUPPORTED_AGENT_CAPABILITY"
 COLLECTOR_MODE_REQUIRED_CAPABILITY: dict[str, str] = {
     "store_visit_path_cdp": "store_visit_path_cdp",
     "review_reply_daily_auto_post_cdp": "review_reply_auto_post_cdp",
+    "sales_coupang_wing_metrics_cdp": "online_sales_collection_cdp",
+    "sales_togle_product_stats_cdp": "online_sales_collection_cdp",
 }
 COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.12-purchase-query-path-basis", "20261112-1810"): frozenset({"store_visit_path_cdp"}),
@@ -65506,6 +66750,15 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.13-purchase-query-session-reuse-installer-comment-fix", "20261113-1508"): frozenset({"store_visit_path_cdp"}),
     ("2026.11.13-review-auto-post-agent-bridge", "20261113-1621"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp"}
+    ),
+    ("2026.11.14-online-sales-auto-collection", "20261114-1635"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.15-online-sales-cdp-release-fix", "20261115-2245"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.15-online-sales-togle-filter-fix", "20261115-2325"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
@@ -67062,6 +68315,68 @@ def submit_page_metrics_collector_results(
                 saved=saved,
                 failed=failed,
                 extra_detail={"saved_by_date": uploaded_by_date, "source": "smartstore_cdp"},
+            )
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        return {**public, "saved": saved, "failed": failed, "saved_by_date": uploaded_by_date}
+
+    if job_mode in {"sales_coupang_wing_metrics_cdp", "sales_togle_product_stats_cdp"}:
+        task_id0 = "sales_coupang_wing_metrics" if job_mode == "sales_coupang_wing_metrics_cdp" else "sales_togle_product_stats"
+        source0 = COUPANG_SOURCE if job_mode == "sales_coupang_wing_metrics_cdp" else TOGLE_SOURCE
+        uploaded_by_date: dict[str, int] = {}
+        failed = 0
+        collector_errors: list[str] = []
+        for item in results:
+            metrics = dict(item.metrics or {})
+            if (not item.ok) or metrics.get("error"):
+                failed += 1
+                err0 = str(item.error or metrics.get("error") or "").strip()
+                if err0:
+                    collector_errors.append(err0)
+                continue
+            upload_response = metrics.get("upload_response")
+            if not isinstance(upload_response, dict):
+                failed += 1
+                collector_errors.append("upload_response_missing")
+                continue
+            inserted = upload_response.get("inserted_by_date") or {}
+            if isinstance(inserted, dict):
+                for ymd0, n0 in inserted.items():
+                    try:
+                        uploaded_by_date[str(ymd0)] = uploaded_by_date.get(str(ymd0), 0) + int(n0 or 0)
+                    except Exception:
+                        uploaded_by_date[str(ymd0)] = uploaded_by_date.get(str(ymd0), 0)
+            else:
+                failed += 1
+        saved = int(sum(uploaded_by_date.values()))
+        with PAGE_METRICS_COLLECTOR_JOB_LOCK:
+            job = PAGE_METRICS_COLLECTOR_JOBS.get(job_id)
+            if job:
+                job["results"] = [r.model_dump() for r in results]
+                job["status"] = "DONE" if failed == 0 else "PARTIAL" if saved > 0 else "FAILED"
+                job["updated_at"] = datetime.now(ZoneInfo("Asia/Seoul")).isoformat()
+                job["error"] = None if failed == 0 else f"failed={failed}"
+                public = _collector_job_public(job)
+            else:
+                public = {"job_id": job_id, "status": "UNKNOWN"}
+        try:
+            date_values = [_collection_parse_date(x) for x in uploaded_by_date.keys()]
+            date_values = [x for x in date_values if x is not None]
+            d0 = min(date_values) if date_values else (_collection_parse_date(str(job.get("date_from") if job else None)) or _collection_parse_date(target_date) or _today_kst())
+            d1 = max(date_values) if date_values else (_collection_parse_date(str(job.get("date_to") if job else None)) or d0)
+            _finish_orchestration_from_collector(
+                db,
+                job_id=job_id,
+                task_id=task_id0,
+                target_from=d0,
+                target_to=d1,
+                public=public,
+                saved=saved,
+                failed=failed,
+                extra_detail={"saved_by_date": uploaded_by_date, "source": source0, "collector_error": collector_errors[0] if collector_errors else None},
             )
         except Exception:
             try:

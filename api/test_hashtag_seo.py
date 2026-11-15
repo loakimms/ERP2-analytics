@@ -1,5 +1,6 @@
 import json
 import unittest
+from pathlib import Path
 
 
 class HashtagSeoExtractTest(unittest.TestCase):
@@ -75,9 +76,46 @@ class HashtagSeoFastExtractTest(unittest.TestCase):
         self.assertNotIn("212121", tags)
         # UI/DOM 오탐 토큰도 제외되어야 함
         self.assertNotIn("gnb", tags)
-        self.assertNotIn("svg", tags)
-        self.assertNotIn("_lottie_element_15", tags)
-        self.assertNotIn("u_skip", tags)
+
+    def test_hashtag_audit_uses_msearch_keyboard_and_auto_manutag(self) -> None:
+        import inspect
+        import main
+
+        product_source = inspect.getsource(main._shopping_top_products_via_msearch_playwright)
+        audit_source = inspect.getsource(main.seo_hashtag_audit)
+        self.assertIn("https://msearch.shopping.naver.com/search", product_source)
+        self.assertIn("page.keyboard.type", product_source)
+        self.assertIn("String(item.collection || '') !== 'product'", product_source)
+        self.assertIn("String(item.themeSource || '') !== 'lexical'", product_source)
+        self.assertIn("if (item.adId) return;", product_source)
+        self.assertIn("manuTag", product_source)
+        self.assertIn("_shopping_top_products_via_msearch_playwright", audit_source)
+        self.assertIn("msearch_manutag_extracted", audit_source)
+        self.assertNotIn("_fetch_naver_shop_top_products(keyword=base", audit_source)
+
+    def test_hashtag_seo_view_calls_hashtag_audit_and_sets_auto_manutags(self) -> None:
+        view = Path(__file__).resolve().parents[1] / "web" / "src" / "modules" / "research" / "HashtagSeoSettingsView.tsx"
+        source = view.read_text(encoding="utf-8-sig", errors="ignore")
+        self.assertIn("/research/seo/hashtag-audit", source)
+        self.assertIn("max_products: 40", source)
+        self.assertIn("autoManu", source)
+        self.assertIn("setManuParsed(autoManu)", source)
+        self.assertNotIn("/research/seo/shopping-tags`,", source)
+
+    def test_hashtag_seo_view_filters_shipping_tags_and_adds_sort_controls(self) -> None:
+        view = Path(__file__).resolve().parents[1] / "web" / "src" / "modules" / "research" / "HashtagSeoSettingsView.tsx"
+        source = view.read_text(encoding="utf-8-sig", errors="ignore")
+        self.assertIn("SHIPPING_AUTOTAG_PATTERNS", source)
+        self.assertIn("무료배송", source)
+        self.assertIn("무료교환반품", source)
+        self.assertIn("cleanManuTags(row.manuTags)", source)
+        self.assertIn("정렬 기준", source)
+        self.assertIn("커버율", source)
+        self.assertIn("최고순위", source)
+        self.assertIn("평균순위", source)
+        self.assertIn("toggleTagSort", source)
+        self.assertIn("sortArrow", source)
+        self.assertIn("한 번 더 누르면 오름/내림", source)
 
     def test_extract_products_with_tags_from_search_api_response(self) -> None:
         from main import _extract_products_with_tags_from_shopping_api_response

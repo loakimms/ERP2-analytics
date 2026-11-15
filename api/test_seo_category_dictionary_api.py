@@ -105,7 +105,7 @@ class SeoCategoryDictionaryApiTest(unittest.TestCase):
         self.assertEqual(len(active), 1)
         self.assertEqual(active[0]["batch_id"], first_batch_id)
 
-    def test_delete_removes_uploaded_file_batch_and_falls_back_to_latest_remaining(self) -> None:
+    def test_delete_blocks_active_batch_and_allows_inactive_batch_only(self) -> None:
         seed = self.client.post(
             "/seo/category-dictionary/import",
             json={
@@ -126,16 +126,20 @@ class SeoCategoryDictionaryApiTest(unittest.TestCase):
         self.assertEqual(second.status_code, 200)
         second_batch_id = str(second.json().get("batch_id") or "")
 
-        delete_resp = self.client.post("/seo/category-dictionary/delete", json={"batch_id": second_batch_id})
+        active_delete = self.client.post("/seo/category-dictionary/delete", json={"batch_id": second_batch_id})
+        self.assertEqual(active_delete.status_code, 400)
+        self.assertIn("active_category_dictionary_batch_delete_blocked", str(active_delete.json().get("detail") or ""))
+
+        delete_resp = self.client.post("/seo/category-dictionary/delete", json={"batch_id": seed_batch_id})
         self.assertEqual(delete_resp.status_code, 200)
         self.assertEqual(delete_resp.json().get("deleted"), 1)
-        self.assertEqual(delete_resp.json().get("active_batch_id"), seed_batch_id)
+        self.assertEqual(delete_resp.json().get("active_batch_id"), second_batch_id)
 
         lst = self.client.get("/seo/category-dictionary")
         self.assertEqual(lst.status_code, 200)
         items = lst.json().get("items") or []
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["id"], "50000002")
+        self.assertEqual(items[0]["id"], "50000005")
         files = lst.json().get("files") or []
         self.assertEqual(len(files), 1)
 

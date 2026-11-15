@@ -100,6 +100,10 @@ type CollectionTask = {
 		date_to?: string | null;
 		missing_date_count?: number | null;
 		missing_segments?: Array<[string, string]> | string[][] | null;
+		confirmed_empty_date_count?: number | null;
+		confirmed_empty_segments?: Array<[string, string]> | string[][] | null;
+		no_data_dates?: string[] | null;
+		excluded_only_dates?: string[] | null;
 		lookback_days?: number | null;
 		missing_unit_summary?: Record<string, { missing_date_count?: number | null; missing_segments?: Array<[string, string]> | string[][] | null }> | null;
 		non_operating_unit_summary?: {
@@ -984,6 +988,37 @@ function formatPendingCollection(task?: CollectionTask | null): string | null {
 	const firstText = String(first?.[0] || '').trim();
 	const lastText = String(last?.[1] || last?.[0] || '').trim();
 	return `${firstText}~${lastText} · ${count.toLocaleString()}일 · ${segments.length.toLocaleString()}구간`;
+}
+
+function formatConfirmedEmptyCollection(task?: CollectionTask | null): string | null {
+	const pending = task?.pending_collection;
+	const count = Number(pending?.confirmed_empty_date_count || 0);
+	if (count <= 0) return null;
+	const segments = Array.isArray(pending?.confirmed_empty_segments) ? pending.confirmed_empty_segments : [];
+	const noDataCount = Array.isArray(pending?.no_data_dates) ? pending.no_data_dates.length : 0;
+	const excludedOnlyCount = Array.isArray(pending?.excluded_only_dates) ? pending.excluded_only_dates.length : 0;
+	const reasonParts: string[] = [];
+	if (noDataCount > 0) reasonParts.push(`원본 주문 없음 ${noDataCount.toLocaleString()}일`);
+	if (excludedOnlyCount > 0) reasonParts.push(`제외 쇼핑몰만 있음 ${excludedOnlyCount.toLocaleString()}일`);
+	const suffix = reasonParts.length ? ` (${reasonParts.join(' · ')})` : '';
+	if (segments.length === 0) return `조회 완료 · 저장 대상 없음 ${count.toLocaleString()}일${suffix}`;
+	if (segments.length <= 3) {
+		const text =
+			segments
+				.map((seg) => {
+					const from = String(seg?.[0] || '').trim();
+					const to = String(seg?.[1] || '').trim();
+					return from && to && from !== to ? `${from}~${to}` : from || to;
+				})
+				.filter(Boolean)
+				.join(', ') || `${count.toLocaleString()}일`;
+		return `조회 완료 · 저장 대상 없음 ${text} · ${count.toLocaleString()}일${suffix}`;
+	}
+	const first = segments[0];
+	const last = segments[segments.length - 1];
+	const firstText = String(first?.[0] || '').trim();
+	const lastText = String(last?.[1] || last?.[0] || '').trim();
+	return `조회 완료 · 저장 대상 없음 ${firstText}~${lastText} · ${count.toLocaleString()}일 · ${segments.length.toLocaleString()}구간${suffix}`;
 }
 
 function formatNonOperatingCollectionNote(task?: CollectionTask | null): string | null {
@@ -2644,6 +2679,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const collectorDateRange = formatCollectorDateRange(progress?.collectorJob || latestCollector);
 		const savedDateSummary = formatSavedByDate(latest);
 		const pendingCollectionSummary = formatPendingCollection(task);
+		const confirmedEmptyCollectionSummary = formatConfirmedEmptyCollection(task);
 		const hasCollectionStatusError = String(task.pending_collection?.collection_status || '').trim().toLowerCase() === 'error';
 		const nonOperatingCollectionNote = formatNonOperatingCollectionNote(task);
 		const isSaving = savingTaskId === task.task_id;
@@ -2713,6 +2749,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			collectorDateRange,
 			savedDateSummary,
 			pendingCollectionSummary,
+			confirmedEmptyCollectionSummary,
 			hasCollectionStatusError,
 			nonOperatingCollectionNote,
 			lastProgressEvent,
@@ -2983,6 +3020,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 							collectorDateRange,
 							savedDateSummary,
 							pendingCollectionSummary,
+							confirmedEmptyCollectionSummary,
 							hasCollectionStatusError,
 							nonOperatingCollectionNote,
 							lastProgressEvent,
@@ -3103,6 +3141,11 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 								{pendingCollectionSummary && !canCancelActiveTask ? (
 									<div style={{ fontSize: 12, color: hasCollectionStatusError ? '#fca5a5' : '#fcd34d', lineHeight: 1.5 }}>
 										{hasCollectionStatusError ? '수집현황 오류' : '추가 수집 필요 날짜'}: {pendingCollectionSummary}
+									</div>
+								) : null}
+								{confirmedEmptyCollectionSummary && !canCancelActiveTask ? (
+									<div style={{ fontSize: 12, color: '#93c5fd', lineHeight: 1.5 }}>
+										데이터 없음 확인: {confirmedEmptyCollectionSummary}
 									</div>
 								) : null}
 								{isCollectorTask && canCancelActiveTask && collectorStatus?.running !== true ? (
@@ -3446,6 +3489,9 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 											<div style={{ color: hasCollectionStatusError ? '#fca5a5' : '#fcd34d' }}>
 												{hasCollectionStatusError ? '수집현황 오류' : '추가 수집 필요 날짜'}: {pendingCollectionSummary}
 											</div>
+										) : null}
+										{confirmedEmptyCollectionSummary ? (
+											<div style={{ color: '#93c5fd' }}>데이터 없음 확인: {confirmedEmptyCollectionSummary}</div>
 										) : null}
 										{nonOperatingCollectionNote ? <div style={{ color: TEXT_SECONDARY }}>ADVoost 미운영 기간: {nonOperatingCollectionNote}</div> : null}
 									</div>

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import type { ShoppingTagsProduct, ShoppingTagsResponse } from './hashtagSeoTypes';
+import type { HashtagAuditResponse, ShoppingTagsProduct } from './hashtagSeoTypes';
 import {
 	aggregateMatchedTags,
 	matchTopProductsToManuTags,
@@ -63,6 +63,53 @@ function fmtPct(v: number | null | undefined): string {
 	return `${Number(v).toFixed(1)}%`;
 }
 
+type TagSortKey = 'recommended' | 'tag' | 'search' | 'ctr' | 'count' | 'coverage' | 'bestRank' | 'avgRank';
+type SortDir = 'asc' | 'desc';
+
+const SHIPPING_AUTOTAG_PATTERNS = [
+	/^무료배송$/,
+	/^무료\s*배송$/,
+	/^오늘출발$/,
+	/^오늘발송$/,
+	/^당일배송$/,
+	/^빠른배송$/,
+	/^로켓배송$/,
+	/^무료교환$/,
+	/^무료반품$/,
+	/^무료교환반품$/,
+	/^무료반품교환$/,
+	/배송비/,
+	/무료.*배송/,
+	/무료.*교환/,
+	/무료.*반품/,
+];
+
+function isShippingAutoTag(tag: string): boolean {
+	const t = String(tag || '').trim().replace(/^#+/, '').replace(/\s+/g, '');
+	if (!t) return false;
+	return SHIPPING_AUTOTAG_PATTERNS.some((re) => re.test(t));
+}
+
+function cleanManuTags(tags: unknown[]): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const raw of tags || []) {
+		const tag = String(raw || '').trim().replace(/^#+/, '');
+		if (!tag || isShippingAutoTag(tag)) continue;
+		const key = tag.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(tag);
+	}
+	return out;
+}
+
+function avgRank(ranks: number[]): number | null {
+	const values = (ranks || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
+	if (values.length === 0) return null;
+	return values.reduce((sum, x) => sum + x, 0) / values.length;
+}
+
 export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Element {
 	const api = props.apiBaseUrl;
 
@@ -109,12 +156,53 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 	// Step 6: 제외/선택
 	const [excluded, setExcluded] = useState<Set<string>>(new Set());
 	const [tagSearch, setTagSearch] = useState('');
+	const [tagSortKey, setTagSortKey] = useState<TagSortKey>('recommended');
+	const [tagSortDir, setTagSortDir] = useState<SortDir>('desc');
 
 	const visibleTagStats = useMemo(() => {
 		const q = String(tagSearch || '').trim().toLowerCase();
-		if (!q) return tagStats;
-		return tagStats.filter((t) => t.tag.toLowerCase().includes(q));
-	}, [tagStats, tagSearch]);
+		const filtered = q ? tagStats.filter((t) => t.tag.toLowerCase().includes(q)) : tagStats;
+		const totalProducts = Math.max(1, matchedRows.filter((r) => r.matched).length || manuParsed.length || topProducts.length || 1);
+		const valueOf = (t: TagStat): number | string => {
+			const m = metricsMap?.[t.tag] ?? null;
+			const best = t.ranks.length > 0 ? Math.min(...t.ranks) : 9999;
+			const avg = avgRank(t.ranks) ?? 9999;
+			const coverage = (t.count / totalProducts) * 100;
+			switch (tagSortKey) {
+				case 'tag':
+					return t.tag;
+				case 'search':
+					return Number(m?.totalSearch ?? -1);
+				case 'ctr':
+					return Number(m?.avgCtr ?? -1);
+				case 'count':
+					return t.count;
+				case 'coverage':
+					return coverage;
+				case 'bestRank':
+					return best;
+				case 'avgRank':
+					return avg;
+				case 'recommended':
+				default:
+					// 많이 등장하고 상위 상품에 가까운 태그를 우선한다.
+					return t.count * 1000 - best * 5 - avg;
+			}
+		};
+		return [...filtered].sort((a, b) => {
+			const av = valueOf(a);
+			const bv = valueOf(b);
+			let cmp = 0;
+			if (typeof av === 'string' || typeof bv === 'string') cmp = String(av).localeCompare(String(bv));
+			else cmp = Number(av) - Number(bv);
+			if (tagSortKey === 'bestRank' || tagSortKey === 'avgRank') {
+				// 순위는 숫자가 낮을수록 좋다.
+				cmp = -cmp;
+			}
+			const dir = tagSortDir === 'asc' ? 1 : -1;
+			return cmp * dir || b.count - a.count || a.tag.localeCompare(b.tag);
+		});
+	}, [tagStats, tagSearch, tagSortKey, tagSortDir, metricsMap, matchedRows, manuParsed.length, topProducts.length]);
 
 	const includedTags = useMemo(() => {
 		const ex = excluded;
@@ -238,15 +326,34 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 		if (!q) return;
 		setTopLoading(true);
 		setTopError(null);
+		setManuError(null);
 		try {
-			// Top40 목록만 필요하므로 scrape_products=0
-			const resp = await axios.get<ShoppingTagsResponse>(`${api}/research/seo/shopping-tags`, {
-				params: { keyword: q, limit: 40, scrape_products: 0 },
+			const resp = await axios.get<HashtagAuditResponse>(`${api}/research/seo/hashtag-audit`, {
+				params: { keyword: q, max_products: 40, scrape_products: 12, fast: true },
 			});
 			const rows = Array.isArray(resp.data?.products) ? resp.data.products : [];
-			setTopProducts(rows);
+			setTopProducts(rows.map((row) => ({
+				rank: Number(row.rank) || 0,
+				title: String(row.title || ''),
+				link: row.link ?? null,
+				mallName: row.mallName ?? null,
+				tags: [],
+			})));
+			const autoManu = rows
+				.map((row) => ({
+					productName: String(row.title || '').trim(),
+					tags: Array.isArray(row.manuTags) ? cleanManuTags(row.manuTags) : [],
+				}))
+				.filter((row) => row.productName && row.tags.length > 0);
+			setManuParsed(autoManu);
+			setManuFileName(autoManu.length > 0 ? `자동 추출: ${autoManu.length}개 상품` : null);
+			if (rows.length > 0 && autoManu.length === 0) {
+				setManuError('자동 manuTag가 없었습니다. 필요한 경우 기존 방식으로 manuTag 파일을 업로드하세요.');
+			}
+			setExcluded(new Set());
 		} catch (e: any) {
 			setTopProducts([]);
+			setManuParsed([]);
 			setTopError(e?.response?.data?.detail ?? e?.message ?? 'Top40 조회 실패');
 		} finally {
 			setTopLoading(false);
@@ -316,6 +423,32 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 		}
 	};
 
+	const toggleTagSort = (key: TagSortKey) => {
+		if (tagSortKey === key) {
+			setTagSortDir((dir) => (dir === 'desc' ? 'asc' : 'desc'));
+			return;
+		}
+		setTagSortKey(key);
+		setTagSortDir('desc');
+	};
+
+	const sortArrow = (key: TagSortKey): string => {
+		if (tagSortKey !== key) return '';
+		return tagSortDir === 'desc' ? ' ↓' : ' ↑';
+	};
+
+	const sortHeader = (label: string, key: TagSortKey) => (
+		<button
+			type="button"
+			className="btn-ghost"
+			onClick={() => toggleTagSort(key)}
+			title={`${label} 기준으로 정렬합니다. 한 번 더 누르면 오름/내림이 바뀝니다.`}
+			style={{ padding: 0, minHeight: 0, justifyContent: 'flex-end', color: tagSortKey === key ? '#bfdbfe' : '#9ca3af', fontSize: 12, fontWeight: 900, textAlign: 'right' }}
+		>
+			{label}{sortArrow(key)}
+		</button>
+	);
+
 	const summaryText = useMemo(() => {
 		const tp = topProducts.length;
 		const mp = manuParsed.length;
@@ -329,7 +462,7 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 			<div className="card">
 				<div className="card-title">해시태그 SEO 세팅(5-2)</div>
 				<div className="card-caption">
-					키워드 Top40 상품명과 업로드한 manuTag 파일을 매칭해, 필요한 해시태그만 선택/확정합니다.
+					키워드 Top40 상품을 모바일 쇼핑 검색 기준으로 조회하고, manuTag를 자동 추출해 필요한 해시태그만 선택/확정합니다.
 				</div>
 			</div>
 
@@ -387,8 +520,8 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 			</div>
 
 			<div className="card">
-				<div className="card-title">3) manuTag(txt) 업로드</div>
-				<div className="card-caption">Network에서 저장한 JSON(txt) 파일(예: manuTag.txt)을 업로드하세요.</div>
+				<div className="card-title">3) manuTag 자동 추출 / 수동 보조 업로드</div>
+				<div className="card-caption">Top40 조회 시 서버가 manuTag를 자동 추출합니다. 자동 추출이 비어 있을 때만 기존 JSON(txt) 파일 업로드를 보조로 사용하세요.</div>
 				<div style={{ marginTop: 10, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
 					<input
 						ref={fileInputRef}
@@ -408,7 +541,7 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 				<div style={{ marginTop: 10, display: 'grid', gap: 10 }}>
 					{matchedRows.length === 0 ? (
 						<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900 }}>
-							Top40 조회 + manuTag 업로드가 모두 완료되면 여기에 매칭 결과가 표시됩니다.
+							Top40 조회 후 자동 manuTag가 추출되면 여기에 매칭 결과가 표시됩니다. 자동 추출이 비어 있으면 보조 업로드를 사용할 수 있습니다.
 						</div>
 					) : (
 						matchedRows.map((r) => (
@@ -449,10 +582,38 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 				<div className="card-title">5) 필터링된 해시태그 리스트</div>
 				<div className="card-caption">업로드 파일에서 “Top40에 매칭된 상품”의 manuTag만 모아서 리스트업합니다.</div>
 
-				<div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: '1fr 240px', gap: 12, alignItems: 'end' }}>
+				<div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'minmax(220px, 1fr) 360px 240px', gap: 12, alignItems: 'end' }}>
 					<div>
 						<label className="field-label" htmlFor="hs-tag-search">해시태그 검색</label>
 						<input id="hs-tag-search" className="input" value={tagSearch} onChange={(e) => setTagSearch(e.target.value)} placeholder="예: 오늘출발" />
+					</div>
+					<div style={{ display: 'grid', gridTemplateColumns: '1fr 96px', gap: 8 }}>
+						<div>
+							<label className="field-label" htmlFor="hs-tag-sort">정렬 기준</label>
+							<select
+								id="hs-tag-sort"
+								className="input"
+								value={tagSortKey}
+								onChange={(e) => setTagSortKey(e.target.value as TagSortKey)}
+								title="추천순은 등장 횟수와 상위 노출 순위를 함께 반영합니다."
+							>
+								<option value="recommended">추천순</option>
+								<option value="count">count</option>
+								<option value="coverage">커버율</option>
+								<option value="bestRank">최고순위</option>
+								<option value="avgRank">평균순위</option>
+								<option value="search">월검색량</option>
+								<option value="ctr">클릭율</option>
+								<option value="tag">키워드명</option>
+							</select>
+						</div>
+						<div>
+							<label className="field-label" htmlFor="hs-tag-sort-dir">방향</label>
+							<select id="hs-tag-sort-dir" className="input" value={tagSortDir} onChange={(e) => setTagSortDir(e.target.value as SortDir)}>
+								<option value="desc">내림</option>
+								<option value="asc">오름</option>
+							</select>
+						</div>
 					</div>
 					<div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
 						<button
@@ -481,6 +642,9 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 						</button>
 					</div>
 				</div>
+				<div style={{ marginTop: 8, fontSize: 12, color: '#94a3b8', fontWeight: 800 }}>
+					배송·교환·반품 자동 태그는 기본 제외합니다. 커버율은 매칭된 상품 중 해당 태그가 등장한 비율입니다.
+				</div>
 
 				{metricsError ? (
 					<div style={{ marginTop: 10, color: '#fde68a', fontSize: 12, fontWeight: 900 }}>
@@ -496,8 +660,8 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 							<div
 								style={{
 									display: 'grid',
-									gridTemplateColumns: '28px 1fr 90px 90px 60px 140px',
-									gap: 10,
+									gridTemplateColumns: '28px minmax(150px, 1.05fr) 76px 76px 84px 84px 92px 100px',
+									gap: 8,
 									alignItems: 'center',
 									fontSize: 12,
 									color: '#9ca3af',
@@ -507,22 +671,36 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 								}}
 							>
 								<div />
-								<div>해시태그</div>
-								<div style={{ textAlign: 'right' }}>월검색량</div>
-								<div style={{ textAlign: 'right' }}>클릭율</div>
-								<div style={{ textAlign: 'right' }}>count</div>
-								<div style={{ textAlign: 'right' }}>노출 rank</div>
+								<button
+									type="button"
+									className="btn-ghost"
+									onClick={() => toggleTagSort('tag')}
+									title="해시태그 이름 기준으로 정렬합니다. 한 번 더 누르면 오름/내림이 바뀝니다."
+									style={{ padding: 0, minHeight: 0, justifyContent: 'flex-start', color: tagSortKey === 'tag' ? '#bfdbfe' : '#9ca3af', fontSize: 12, fontWeight: 900, textAlign: 'left' }}
+								>
+									해시태그{sortArrow('tag')}
+								</button>
+								{sortHeader('커버율', 'coverage')}
+								{sortHeader('count', 'count')}
+								{sortHeader('최고순위', 'bestRank')}
+								{sortHeader('평균순위', 'avgRank')}
+								{sortHeader('월검색량', 'search')}
+								{sortHeader('클릭율', 'ctr')}
 							</div>
 							{visibleTagStats.slice(0, 200).map((t) => {
 							const isExcluded = excluded.has(t.tag);
 							const m = metricsMap?.[t.tag] ?? null;
+							const matchedProductCount = Math.max(1, matchedRows.filter((r) => r.matched).length || manuParsed.length || topProducts.length || 1);
+							const coverage = (t.count / matchedProductCount) * 100;
+							const bestRank = t.ranks.length > 0 ? Math.min(...t.ranks) : null;
+							const avg = avgRank(t.ranks);
 							return (
 								<div
 									key={t.tag}
 									style={{
 										display: 'grid',
-										gridTemplateColumns: '28px 1fr 90px 90px 60px 140px',
-										gap: 10,
+										gridTemplateColumns: '28px minmax(150px, 1.05fr) 76px 76px 84px 84px 92px 100px',
+										gap: 8,
 										alignItems: 'center',
 									}}
 								>
@@ -532,16 +710,18 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 										onChange={() => toggleExclude(t.tag)}
 										aria-label={`include-${t.tag}`}
 									/>
-									<div style={{ fontWeight: 900, color: isExcluded ? '#94a3b8' : '#e2e8f0' }}>{fmtHash(t.tag)}</div>
+									<div style={{ fontWeight: 900, color: isExcluded ? '#94a3b8' : '#e2e8f0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={fmtHash(t.tag)}>
+										{fmtHash(t.tag)}
+									</div>
+									<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>{fmtPct(coverage)}</div>
+									<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>{t.count}</div>
+									<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>{bestRank ? `${bestRank}위` : '-'}</div>
+									<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>{avg ? `${avg.toFixed(1)}위` : '-'}</div>
 									<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>
 										{m ? fmtNum(m.totalSearch) : metricsLoading ? '…' : '-'}
 									</div>
 									<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>
 										{m ? fmtPct(m.avgCtr) : metricsLoading ? '…' : '-'}
-									</div>
-									<div style={{ fontSize: 12, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>{t.count}</div>
-									<div style={{ fontSize: 11, color: '#9ca3af', fontWeight: 900, textAlign: 'right' }}>
-										{t.ranks.length > 0 ? `rank ${t.ranks.slice(0, 6).join(',')}${t.ranks.length > 6 ? '…' : ''}` : '-'}
 									</div>
 								</div>
 							);

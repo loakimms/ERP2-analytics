@@ -96,13 +96,20 @@ function formatCoverageFailureReason(reasonText: string): { label: string; detai
 }
 
 const SALES_CHART_MAX_ITEMS = 7;
+type SalesSource = 'integrated' | 'commerce_orders' | 'coupang_wing' | 'togle_product_stats';
+const SALES_SOURCE_OPTIONS: Array<{ value: SalesSource; label: string; note: string }> = [
+	{ value: 'integrated', label: '통합 매출', note: '직접수집/SKU 우선, 일일통계 보완' },
+	{ value: 'commerce_orders', label: '네이버 API', note: '기존 기본값' },
+	{ value: 'coupang_wing', label: '쿠팡 윙', note: '상품별 판매' },
+	{ value: 'togle_product_stats', label: '토글', note: '상품통계' },
+];
 
 export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 	const nav = useNavigate();
 	const today = useMemo(() => new Date(), []);
 	const [fromYmd, setFromYmd] = useState<string>(() => toYmd(subDays(today, 13)));
 	const [toYmd2, setToYmd2] = useState<string>(() => toYmd(today));
-	const source: 'commerce_orders' = 'commerce_orders';
+	const [source, setSource] = useState<SalesSource>('integrated');
 	const categoryBreakdown: 'small' = 'small';
 	const [showNet, setShowNet] = useState<boolean>(true); // 순매출(결제-환불)
 	const [downloadOpen, setDownloadOpen] = useState<boolean>(false);
@@ -113,6 +120,7 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 	const [error, setError] = useState<string>('');
 	const [dash, setDash] = useState<SalesDashboardResponse | null>(null);
 	const [coverage, setCoverage] = useState<SalesCoverageResponse | null>(null);
+	const commerceSyncEnabled = source === 'commerce_orders';
 
 	const refresh = useCallback(async () => {
 		setLoading(true);
@@ -149,7 +157,7 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 		} finally {
 			setLoading(false);
 		}
-	}, [props.apiBaseUrl, fromYmd, toYmd2]);
+	}, [props.apiBaseUrl, fromYmd, toYmd2, source]);
 
 	useEffect(() => {
 		void refresh();
@@ -173,13 +181,21 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 	}, [dash, showNet]);
 
 	const topProducts = useMemo(() => {
-		const rows = (dash?.products || []).map((p) => ({
-			name: String(p.product_name || `상품 ${p.product_id}`),
-			amount: Number(p.amount) || 0,
-			order_count: Number(p.order_count) || 0,
-			quantity: Number(p.quantity) || 0,
-			product_id: Number(p.product_id) || 0,
-		}));
+		const rows = (dash?.products || []).map((p) => {
+			const optionName = String((p as any).option_name || '').trim();
+			const platform = String((p as any).platform || '').trim();
+			const baseName = String(p.product_name || `상품 ${p.product_id}`);
+			return {
+				name: optionName ? `${baseName} / ${optionName}` : baseName,
+				platform,
+				amount: Number(p.amount) || 0,
+				order_count: Number(p.order_count) || 0,
+				quantity: Number(p.quantity) || 0,
+				product_id: Number(p.product_id) || 0,
+				amount_status: String((p as any).amount_status || '').trim(),
+				applied_sources: Array.isArray((p as any).applied_sources) ? ((p as any).applied_sources as string[]) : [],
+			};
+		});
 		return rows;
 	}, [dash]);
 
@@ -267,6 +283,7 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 	}, [coverage]);
 
 	const runSyncYesterday = useCallback(async () => {
+		if (!commerceSyncEnabled) return;
 		setSyncMessage('자동수집(어제) 실행 중…');
 		setSyncModalOpen(true);
 		setError('');
@@ -289,9 +306,10 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 		} finally {
 			setSyncModalOpen(false);
 		}
-	}, [props.apiBaseUrl, refresh]);
+	}, [props.apiBaseUrl, refresh, commerceSyncEnabled]);
 
 	const runSyncRange = useCallback(async () => {
+		if (!commerceSyncEnabled) return;
 		const label = '수동수집(주문 기반)';
 		setSyncMessage(`${label} 실행 중… (${fromYmd}~${toYmd2})`);
 		setSyncModalOpen(true);
@@ -317,10 +335,13 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 		} finally {
 			setSyncModalOpen(false);
 		}
-	}, [props.apiBaseUrl, fromYmd, toYmd2, refresh]);
+	}, [props.apiBaseUrl, fromYmd, toYmd2, refresh, commerceSyncEnabled]);
 
 	const title = '판매 분석';
 	const subtitle = `${fromYmd} ~ ${toYmd2}`;
+	const isIntegratedSource = source === 'integrated';
+	const sourceBreakdown = Array.isArray((dash as any)?.source_breakdown) ? ((dash as any).source_breakdown as any[]) : [];
+	const excludedSources = Array.isArray((dash as any)?.excluded_sources) ? ((dash as any).excluded_sources as any[]) : [];
 
 	const totalsAny: any = dash?.totals ?? { amount: 0, order_count: 0, quantity: 0 };
 	const grossTotal = Number(totalsAny.amount) || 0;
@@ -343,17 +364,17 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 
 			if (kind === 'products') {
 				const rows = topProducts || [];
-				header = ['product_id', 'product_name', 'amount', 'order_count', 'quantity'];
+				header = [isIntegratedSource ? 'mall_key' : 'product_id', isIntegratedSource ? 'mall_name' : 'product_name', 'amount', 'order_count', 'quantity'];
 				lines = rows.map((r: any) =>
 					[
-						String(r.product_id ?? ''),
+						String(isIntegratedSource ? r.name ?? '' : r.product_id ?? ''),
 						esc(r.name ?? ''),
 						String(Math.round(Number(r.amount) || 0)),
 						String(Math.round(Number(r.order_count) || 0)),
 						String(Math.round(Number(r.quantity) || 0)),
 					].join(','),
 				);
-				filename = `sales_products_${fromYmd}_${toYmd2}.csv`;
+				filename = `sales_${isIntegratedSource ? 'malls' : 'products'}_${fromYmd}_${toYmd2}.csv`;
 			} else if (kind === 'categories') {
 				const rows = topCategories || [];
 				header = ['category', 'amount'];
@@ -431,8 +452,9 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 									type="button"
 									className="btn-ghost"
 									onClick={() => void runSyncYesterday()}
-									disabled={syncModalOpen}
+									disabled={syncModalOpen || !commerceSyncEnabled}
 									style={{ width: '100%', justifyContent: 'center' }}
+									title={commerceSyncEnabled ? '네이버 API 자동수집' : '쿠팡/토글은 수집 메뉴 또는 업로드 경로에서 수집합니다'}
 								>
 									자동수집(어제)
 								</button>
@@ -440,8 +462,9 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 									type="button"
 									className="btn-primary"
 									onClick={() => void runSyncRange()}
-									disabled={syncModalOpen}
+									disabled={syncModalOpen || !commerceSyncEnabled}
 									style={{ width: '100%', justifyContent: 'center' }}
+									title={commerceSyncEnabled ? '네이버 API 기간 수집' : '쿠팡/토글은 수집 메뉴 또는 업로드 경로에서 수집합니다'}
 								>
 									수동수집(주문 기반)
 								</button>
@@ -519,7 +542,7 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 													setDownloadOpen(false);
 												}}
 											>
-												<span>상품 Top10 CSV</span>
+												<span>{isIntegratedSource ? '쇼핑몰 Top10 CSV' : '상품 Top10 CSV'}</span>
 												<span style={{ color: '#94a3b8' }}>top10</span>
 											</button>
 										</div>
@@ -554,6 +577,28 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 								setToYmd2(nextToYmd);
 							}}
 						/>
+						<div style={{ fontSize: 11, fontWeight: 900, color: '#cbd5e1', marginTop: 4 }}>판매 원천</div>
+						<div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
+							{SALES_SOURCE_OPTIONS.map((opt) => {
+								const selected = source === opt.value;
+								return (
+									<button
+										key={opt.value}
+										type="button"
+										className={selected ? 'btn-primary' : 'btn-ghost'}
+										disabled={loading || syncModalOpen}
+										onClick={() => setSource(opt.value)}
+										title={opt.note}
+										style={{ justifyContent: 'center', width: '100%', minHeight: 34 }}
+									>
+										{opt.label}
+									</button>
+								);
+							})}
+						</div>
+						<div style={{ fontSize: 11, color: '#94a3b8' }}>
+							통합 매출은 쇼핑몰·날짜 단위로 직접수집/SKU 원천을 우선하고, 없는 구간만 일일통계로 보완합니다.
+						</div>
 					</div>
 				</div>
 
@@ -654,6 +699,27 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 						)}
 					</div>
 				) : null}
+				{isIntegratedSource ? (
+					<div className="card" style={{ marginTop: 12, padding: 12, border: '1px solid rgba(34,197,94,0.22)', background: 'rgba(34,197,94,0.05)' }}>
+						<div className="card-title" style={{ fontSize: 13 }}>통합 매출 원천 선택 기준</div>
+						<div className="card-caption" style={{ marginTop: 6 }}>
+							스마트스토어·쿠팡 직접수집과 토글 SKU 데이터를 우선 사용하고, 같은 쇼핑몰·날짜의 일일통계는 중복 합산하지 않습니다. 최종 회계 매출 완전성은 별도 검증 상태입니다.
+						</div>
+						<div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8, marginTop: 10 }}>
+							{sourceBreakdown.map((s: any) => (
+								<div key={String(s.source_key)} style={{ padding: 10, borderRadius: 10, background: 'rgba(15,23,42,0.45)' }}>
+									<div style={{ fontSize: 11, color: '#94a3b8' }}>{String(s.source_label || s.source_key)}</div>
+									<div style={{ fontSize: 15, fontWeight: 900, marginTop: 4 }}>{fmtWon(Number(s.amount) || 0)}</div>
+								</div>
+							))}
+						</div>
+						{excludedSources.length ? (
+							<div style={{ marginTop: 10, fontSize: 11, color: '#94a3b8' }}>
+								제외/보류 원천: {excludedSources.map((s: any) => `${String(s.reason)} ${fmtWon(Number(s.amount) || 0)}`).join(' · ')}
+							</div>
+						) : null}
+					</div>
+				) : null}
 			</div>
 
 			{/* KPI 카드 */}
@@ -684,10 +750,10 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 			<div className="sales-charts-layout" data-testid="sales-charts-layout" style={{ marginBottom: 12 }}>
 				<div className="card sales-chart-card-primary sales-chart-card-readable" data-testid="sales-chart-product-card" style={{ padding: 12, minWidth: 0 }}>
 					<div className="card-title" style={{ fontSize: 13 }}>
-						상품별 결제금액 Top {Math.min(SALES_CHART_MAX_ITEMS, topProductChartRows.length || SALES_CHART_MAX_ITEMS)}
+						{isIntegratedSource ? '쇼핑몰별 통합금액' : '상품별 결제금액'} Top {Math.min(SALES_CHART_MAX_ITEMS, topProductChartRows.length || SALES_CHART_MAX_ITEMS)}
 					</div>
 					<div className="card-caption" style={{ marginTop: 4 }}>
-						sku 상품명은 줄바꿈 없이 한 줄로 유지하고, 필요한 경우 말줄임표로 표시합니다. 차트는 Top 7만 보여줍니다.
+						{isIntegratedSource ? '쇼핑몰·날짜 단위로 선택된 원천만 합산합니다. 차트는 Top 7만 보여줍니다.' : 'sku 상품명은 줄바꿈 없이 한 줄로 유지하고, 필요한 경우 말줄임표로 표시합니다. 차트는 Top 7만 보여줍니다.'}
 					</div>
 					<div style={{ height: productChartHeight, marginTop: 8 }}>
 						<ResponsiveContainer width="100%" height="100%">
@@ -707,10 +773,10 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 				</div>
 				<div className="card sales-chart-card-secondary" data-testid="sales-chart-category-card" style={{ padding: 12, minWidth: 0 }}>
 					<div className="card-title" style={{ fontSize: 13 }}>
-						카테고리별 결제금액 Top {Math.min(SALES_CHART_MAX_ITEMS, topCategoryChartRows.length || SALES_CHART_MAX_ITEMS)}
+						{isIntegratedSource ? '적용 원천별 통합금액' : '카테고리별 결제금액'} Top {Math.min(SALES_CHART_MAX_ITEMS, topCategoryChartRows.length || SALES_CHART_MAX_ITEMS)}
 					</div>
 					<div className="card-caption" style={{ marginTop: 4 }}>
-						카테고리 합계는 넓게 보여 상위 구간의 크기 차이를 한눈에 비교할 수 있게 했습니다.
+						{isIntegratedSource ? '직접수집·토글 SKU·일일통계 중 실제 통합 매출에 적용된 원천 합계입니다.' : '카테고리 합계는 넓게 보여 상위 구간의 크기 차이를 한눈에 비교할 수 있게 했습니다.'}
 					</div>
 					<div style={{ height: categoryChartHeight, marginTop: 8 }}>
 						<ResponsiveContainer width="100%" height="100%">
@@ -761,7 +827,7 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 			{/* 표 */}
 			<div className="card" style={{ padding: 12 }}>
 				<div className="card-title" style={{ fontSize: 13 }}>
-					상품별 요약
+					{isIntegratedSource ? '쇼핑몰별 통합 요약' : '상품별 요약'}
 				</div>
 				<div className="card-caption" style={{ marginTop: 6 }}>
 					조회 기간 내 집계 결과입니다. (상위 10개)
@@ -770,7 +836,7 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 					<table className="table" aria-label="sales-products-table">
 						<thead>
 							<tr>
-								<th>상품</th>
+								<th>{isIntegratedSource ? '쇼핑몰' : '상품'}</th>
 								<th style={{ textAlign: 'right' }}>판매금액</th>
 								<th style={{ textAlign: 'right' }}>주문수</th>
 								<th style={{ textAlign: 'right' }}>수량</th>
@@ -779,17 +845,21 @@ export const SalesAnalysisView: React.FC<{ apiBaseUrl: string }> = (props) => {
 						<tbody>
 							{topProducts.map((p) => (
 								<tr
-									key={String(p.product_id)}
-									onClick={() => openProductDetail(Number(p.product_id) || 0)}
-									className="sales-click-row"
-									aria-label={`sales-product-row-${String(p.product_id)}`}
-									title="클릭하여 상세 보기"
+									key={`${p.name}-${p.product_id}`}
+									onClick={() => {
+										if (!isIntegratedSource) openProductDetail(Number(p.product_id) || 0);
+									}}
+									className={isIntegratedSource ? '' : 'sales-click-row'}
+									aria-label={`sales-product-row-${String(p.product_id || p.name)}`}
+									title={isIntegratedSource ? '통합 매출은 쇼핑몰 단위 요약입니다' : '클릭하여 상세 보기'}
 								>
 									<td style={{ maxWidth: 420 }}>
 										<div style={{ fontWeight: 800, color: '#e2e8f0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
 											{p.name}
 										</div>
-										<div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>productId: {p.product_id}</div>
+										<div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+											{isIntegratedSource ? `적용 원천: ${p.applied_sources.join(', ') || '확인중'}` : `productId: ${p.product_id}`}
+										</div>
 									</td>
 									<td style={{ textAlign: 'right', fontWeight: 900 }}>{fmtWon(p.amount)}</td>
 									<td style={{ textAlign: 'right' }}>{fmtInt(p.order_count)}</td>
