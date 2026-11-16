@@ -1,4 +1,4 @@
-export type UnifiedState = 'checking' | 'unconfigured' | 'idle' | 'running' | 'attention' | 'failed' | 'stopped' | 'unknown';
+export type UnifiedState = 'checking' | 'unconfigured' | 'idle' | 'complete' | 'not_collected' | 'running' | 'attention' | 'failed' | 'stopped' | 'unknown';
 
 export type StateTone = 'ok' | 'info' | 'warn' | 'danger' | 'muted';
 
@@ -6,6 +6,8 @@ export const UNIFIED_STATE_LABEL: Record<UnifiedState, string> = {
 	checking: '확인 중',
 	unconfigured: '미설정',
 	idle: '대기',
+	complete: '완료',
+	not_collected: '미수집',
 	running: '실행 중',
 	attention: '주의',
 	failed: '실패',
@@ -16,7 +18,9 @@ export const UNIFIED_STATE_LABEL: Record<UnifiedState, string> = {
 export const UNIFIED_STATE_TONE: Record<UnifiedState, StateTone> = {
 	checking: 'muted',
 	unconfigured: 'muted',
-	idle: 'ok',
+	idle: 'muted',
+	complete: 'ok',
+	not_collected: 'muted',
 	running: 'info',
 	attention: 'warn',
 	failed: 'danger',
@@ -380,8 +384,11 @@ export function deriveTaskState(input: TaskStateInput): TaskState {
 	if (status === 'CANCELLED') return { state: 'attention', reason: '최근 실행 사용자 중단' };
 	if (input.hasCollectionError) return { state: 'attention', reason: '수집현황 계산 오류' };
 	if (input.hasPendingCollection) return { state: 'attention', reason: '추가 수집 필요' };
-	if (!input.hasLatest) return { state: 'idle', reason: '오늘 실행 기록 없음' };
-	if (recovered) return { state: 'idle', reason: '재수집으로 복구됨' };
+	if (!input.hasLatest) return { state: 'not_collected', reason: '오늘 실행 기록 없음' };
+	if (recovered) return { state: 'complete', reason: '재수집으로 복구됨' };
+	if ((status === 'SUCCESS' || status === 'DONE') && input.resultTitle === '수집·저장 완료') {
+		return { state: 'complete', reason: input.resultTitle };
+	}
 	return { state: 'idle', reason: input.resultTitle || '최근 실행 완료' };
 }
 
@@ -476,7 +483,7 @@ export function dashboardBucket(task: DashboardTaskInput): DashboardBucket {
 	if (task.state === 'running') return 'running';
 	if (task.state === 'failed') return 'failed';
 	if (task.state === 'attention') return 'attention';
-	if (task.state === 'idle' && task.hasTodaySuccess) return 'done';
+	if (task.state === 'complete' && task.hasTodaySuccess) return 'done';
 	return 'other';
 }
 

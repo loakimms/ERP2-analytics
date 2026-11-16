@@ -36,9 +36,11 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         end = source.index("def _score_to_1_10_from_rank", start)
         block = source[start:end]
         self.assertIn("https://msearch.shopping.naver.com/search", block)
-        self.assertIn("page.keyboard.type", block)
-        self.assertIn("msearch_keyboard", block)
-        self.assertIn("msearch_keyboard_search_not_confirmed", block)
+        self.assertIn("https://msearch.shopping.naver.com/search/all?", block)
+        self.assertIn("msearch_direct_query", block)
+        self.assertIn("msearch_query_search_not_confirmed", block)
+        self.assertIn("msearch_mobile_search_restricted_or_captcha", block)
+        self.assertIn("captchaTabKeptOpen", block)
         self.assertIn("queryConfirmed", block)
         self.assertIn("String(item.collection || '') !== 'product'", block)
         self.assertIn("String(item.themeSource || '') !== 'lexical'", block)
@@ -46,9 +48,25 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         self.assertIn("const title = clean(item.productTitle || item.productName || '');", block)
         self.assertIn("msearch_lexical_product_top40", block)
         self.assertIn('str(err).startswith("msearch_")', block)
-        self.assertNotIn("https://msearch.shopping.naver.com/search/all?", block)
         self.assertNotIn("https://search.shopping.naver.com/search/all?", block)
         self.assertNotIn("domExtractedTitles", block)
+
+    def test_hashtag_audit_top_products_use_msearch_direct_query(self):
+        source = Path(main.__file__).read_text(encoding="utf-8-sig", errors="ignore")
+        start = source.index("def _shopping_top_products_via_msearch_playwright")
+        end = source.index("def _score_to_1_10_from_rank", start)
+        block = source[start:end]
+        self.assertIn("https://msearch.shopping.naver.com/search/all?", block)
+        self.assertIn("msearch_direct_query", block)
+        self.assertIn("msearch_query_search_not_confirmed", block)
+        self.assertIn("msearch_mobile_search_restricted_or_captcha", block)
+        self.assertIn("captchaTabKeptOpen", block)
+        self.assertIn("String(item.collection || '') !== 'product'", block)
+        self.assertIn("String(item.themeSource || '') !== 'lexical'", block)
+        self.assertIn("if (item.adId) return;", block)
+        self.assertNotIn("page.keyboard.type", block)
+        self.assertNotIn("msearch_keyboard_search_not_confirmed", block)
+        self.assertNotIn("https://search.shopping.naver.com/search/all?", block)
 
     def test_title_optimizer_filters_non_shopping_and_category_mismatch_keywords(self):
         self.assertEqual(

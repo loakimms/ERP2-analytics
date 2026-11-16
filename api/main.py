@@ -2407,13 +2407,30 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
 
     def _collect() -> tuple[list[str], str | None, dict]:
         ctx = _ensure_pw_context()
-        page = ctx.new_page()
+        page = None
+        close_after = True
+        keep_open_for_user = False
         try:
-            # query 포함 URL은 모바일 msearch에서도 차단 신호가 될 수 있다.
-            # 먼저 검색 홈을 연 뒤 실제 키보드 입력 이벤트로 검색한다.
-            search_url = "https://msearch.shopping.naver.com/search"
+            # 오가닉 순위 수집기와 같은 모바일 msearch 결과 URL을 직접 연다.
+            # 기존 keyboard 입력 방식은 검색어 반영 실패와 캡차 탭 자동 닫힘 혼동을 만들 수 있었다.
+            try:
+                for p in list(getattr(ctx, "pages", []) or []):
+                    try:
+                        if "msearch.shopping.naver.com" in str(getattr(p, "url", "") or ""):
+                            page = p
+                            close_after = False
+                            break
+                    except Exception:
+                        continue
+            except Exception:
+                page = None
+            if page is None:
+                page = ctx.new_page()
+                close_after = True
+            search_url = "https://msearch.shopping.naver.com/search/all?" + urllib.parse.urlencode({"query": q})
             debug["searchUrl"] = search_url
-            debug["source"] = "msearch_keyboard"
+            debug["source"] = "msearch_direct_query"
+            debug["reusedMsearchTab"] = not close_after
             try:
                 page.goto(search_url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
@@ -2423,72 +2440,59 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
             except Exception:
                 pass
             try:
-                typed = False
-                selectors = [
-                    'input[type="search"]',
-                    'input[name="query"]',
-                    'input[name="q"]',
-                    'input[placeholder*="검색"]',
-                    'textarea[placeholder*="검색"]',
-                    '[contenteditable="true"]',
-                ]
-                for sel in selectors:
-                    if typed:
-                        break
-                    try:
-                        handles = page.query_selector_all(sel)
-                    except Exception:
-                        handles = []
-                    for h in handles or []:
-                        try:
-                            if hasattr(h, "is_visible") and not h.is_visible():
-                                continue
-                        except Exception:
-                            pass
-                        try:
-                            h.click(timeout=3000)
-                            try:
-                                page.keyboard.press("Control+A")
-                            except Exception:
-                                pass
-                            page.keyboard.type(q, delay=35)
-                            page.keyboard.press("Enter")
-                            typed = True
-                            break
-                        except Exception:
-                            continue
-                debug["keyboardFocused"] = bool(typed)
-            except Exception as e:
-                debug["keyboardSearchError"] = str(e or "")[:200]
-            try:
-                page.wait_for_load_state("networkidle", timeout=15000)
-            except Exception:
-                pass
-            try:
-                page.wait_for_timeout(1000)
-            except Exception:
-                pass
-            try:
                 debug["pageUrlAfterSearch"] = str(getattr(page, "url", "") or "")
             except Exception:
                 pass
             try:
-                query_ok = page.evaluate(
-                    """(kw) => {
+                ready_info = None
+                for _ in range(12):
+                    ready_info = page.evaluate(
+                        """(kw) => {
                       const normalize = (v) => String(v || '').replace(/\\s+/g, '').toLowerCase();
+                      const compact = (v) => String(v || '').replace(/\\s+/g, ' ').trim();
                       const expected = normalize(kw);
+                      const url = String(location.href || '');
+                      const title = String(document.title || '');
                       const params = new URLSearchParams(location.search || '');
                       const query = normalize(params.get('query') || params.get('oquery') || params.get('q') || '');
-                      if (query && query === expected) return true;
+                      const queryMatches = !!query && query === expected;
                       const inputs = Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]'));
-                      return inputs.some((el) => {
+                      const inputMatches = inputs.some((el) => {
                         const value = normalize(el.value || el.textContent || el.getAttribute('aria-label') || '');
                         return value === expected;
                       });
+                      const text = compact(document.body?.innerText || '');
+                      const html = document.documentElement ? String(document.documentElement.innerHTML || '') : '';
+                      if (/보안\\s*확인|자동입력|captcha|캡차|로봇이\\s*아닙니다|접속이\\s*제한|비정상적인\\s*접근/i.test(text.slice(0, 2000))) {
+                        return { ok: false, fatal: true, reason: 'msearch_mobile_search_restricted_or_captcha', url, title, query, queryMatches, inputMatches, bodySample: text.slice(0, 500) };
+                      }
+                      const hasCardData = /themeSource|purchaseConditionInfos|collection|adId|nvMid/i.test(html);
+                      const hasResultChrome = /쇼핑검색|상품\\s*목록|검색결과|가격비교|네이버플러스/i.test(text.slice(0, 2500));
+                      const ok = (queryMatches || inputMatches) && (hasCardData || hasResultChrome || text.length > 500);
+                      return { ok, fatal: false, url, title, query, queryMatches, inputMatches, hasCardData, hasResultChrome, bodySample: text.slice(0, 300) };
                     }""",
-                    q,
-                )
-                debug["queryConfirmed"] = bool(query_ok)
+                        q,
+                    )
+                    if isinstance(ready_info, dict) and (ready_info.get("fatal") or ready_info.get("ok")):
+                        break
+                    try:
+                        page.wait_for_timeout(350)
+                    except Exception:
+                        pass
+                if isinstance(ready_info, dict):
+                    debug["queryConfirmed"] = bool(ready_info.get("queryMatches") or ready_info.get("inputMatches"))
+                    debug["msearchReady"] = bool(ready_info.get("ok"))
+                    debug["pageUrlAfterSearch"] = str(ready_info.get("url") or debug.get("pageUrlAfterSearch") or "")
+                    debug["pageTitleAfterSearch"] = str(ready_info.get("title") or "")
+                    debug["bodySample"] = str(ready_info.get("bodySample") or "")[:300]
+                    debug["hasCardData"] = bool(ready_info.get("hasCardData"))
+                    debug["hasResultChrome"] = bool(ready_info.get("hasResultChrome"))
+                    if ready_info.get("fatal"):
+                        keep_open_for_user = True
+                        debug["captchaTabKeptOpen"] = True
+                        return ([], str(ready_info.get("reason") or "msearch_mobile_search_restricted_or_captcha"), debug)
+                else:
+                    debug["queryConfirmed"] = False
             except Exception:
                 debug["queryConfirmed"] = False
 
@@ -2496,7 +2500,7 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
             # 조건: collection=product, themeSource=lexical, adId 없음, rank 1~40.
             # 넓은 DOM 텍스트 fallback은 UI 문구/상세 페이지 키워드를 상품명으로 오인하므로 사용하지 않는다.
             if not bool(debug.get("queryConfirmed")):
-                return ([], "msearch_keyboard_search_not_confirmed", debug)
+                return ([], "msearch_query_search_not_confirmed", debug)
             try:
                 result = page.evaluate(
                     """async ({ maxCount }) => {
@@ -2625,10 +2629,11 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
                 debug["lexicalExtractFailed"] = True
                 return ([], "msearch_lexical_extract_failed", debug)
         finally:
-            try:
-                page.close()
-            except Exception:
-                pass
+            if close_after and not keep_open_for_user:
+                try:
+                    page.close()
+                except Exception:
+                    pass
 
     try:
         if not _pw_in_worker_thread():
@@ -2676,7 +2681,7 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
 
 def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 40) -> tuple[list[dict], str | None, dict]:
     """
-    모바일 쇼핑 검색을 쿼리 없는 URL에서 키보드 입력으로 실행한 뒤,
+    오가닉 순위 수집기와 같은 모바일 msearch 결과 URL을 직접 연 뒤,
     msearch JSON/스크립트 데이터에서 오가닉 상품과 manuTag를 추출한다.
     """
     q = (keyword or "").strip()
@@ -2689,54 +2694,92 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
 
     def _collect() -> tuple[list[dict], str | None, dict]:
         ctx = _ensure_pw_context()
-        page = ctx.new_page()
+        page = None
+        close_after = True
+        keep_open_for_user = False
         try:
             try:
-                page.goto("https://msearch.shopping.naver.com/search", wait_until="domcontentloaded", timeout=60000)
+                for p in list(getattr(ctx, "pages", []) or []):
+                    try:
+                        if "msearch.shopping.naver.com" in str(getattr(p, "url", "") or ""):
+                            page = p
+                            close_after = False
+                            break
+                    except Exception:
+                        continue
+            except Exception:
+                page = None
+            if page is None:
+                page = ctx.new_page()
+                close_after = True
+            search_url = "https://msearch.shopping.naver.com/search/all?" + urllib.parse.urlencode({"query": q})
+            debug["searchUrl"] = search_url
+            debug["source"] = "msearch_direct_query"
+            debug["reusedMsearchTab"] = not close_after
+            try:
+                page.goto(search_url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
                 pass
             try:
-                page.wait_for_selector("input[type='search'], input[name='query'], input[title*='검색'], input[placeholder*='검색'], input", timeout=15000)
+                page.wait_for_load_state("networkidle", timeout=10000)
             except Exception:
                 pass
             try:
-                page.click("input[type='search'], input[name='query'], input[title*='검색'], input[placeholder*='검색'], input", timeout=5000)
-            except Exception:
-                pass
-            try:
-                page.keyboard.press("Control+A")
-                page.keyboard.type(q, delay=25)
-                page.keyboard.press("Enter")
-            except Exception:
-                pass
-            try:
-                page.wait_for_load_state("networkidle", timeout=15000)
-            except Exception:
-                pass
-            try:
-                page.wait_for_timeout(1500)
+                debug["pageUrlAfterSearch"] = str(getattr(page, "url", "") or "")
             except Exception:
                 pass
 
-            query_ok = False
             try:
-                query_ok = page.evaluate(
-                    """(kw) => {
+                ready_info = None
+                for _ in range(12):
+                    ready_info = page.evaluate(
+                        """(kw) => {
                       const normalize = (v) => String(v || '').replace(/\\s+/g, '').toLowerCase();
+                      const compact = (v) => String(v || '').replace(/\\s+/g, ' ').trim();
                       const expected = normalize(kw);
+                      const url = String(location.href || '');
+                      const title = String(document.title || '');
                       const params = new URLSearchParams(location.search || '');
                       const query = normalize(params.get('query') || params.get('oquery') || params.get('q') || '');
-                      if (query && query === expected) return true;
+                      const queryMatches = !!query && query === expected;
                       const inputs = Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]'));
-                      return inputs.some((el) => normalize(el.value || el.textContent || el.getAttribute('aria-label') || '') === expected);
+                      const inputMatches = inputs.some((el) => normalize(el.value || el.textContent || el.getAttribute('aria-label') || '') === expected);
+                      const text = compact(document.body?.innerText || '');
+                      const html = document.documentElement ? String(document.documentElement.innerHTML || '') : '';
+                      if (/보안\\s*확인|자동입력|captcha|캡차|로봇이\\s*아닙니다|접속이\\s*제한|비정상적인\\s*접근/i.test(text.slice(0, 2000))) {
+                        return { ok: false, fatal: true, reason: 'msearch_mobile_search_restricted_or_captcha', url, title, query, queryMatches, inputMatches, bodySample: text.slice(0, 500) };
+                      }
+                      const hasCardData = /themeSource|purchaseConditionInfos|collection|adId|nvMid|manuTag|hashTagList/i.test(html);
+                      const hasResultChrome = /쇼핑검색|상품\\s*목록|검색결과|가격비교|네이버플러스/i.test(text.slice(0, 2500));
+                      const ok = (queryMatches || inputMatches) && (hasCardData || hasResultChrome || text.length > 500);
+                      return { ok, fatal: false, url, title, query, queryMatches, inputMatches, hasCardData, hasResultChrome, bodySample: text.slice(0, 300) };
                     }""",
-                    q,
-                )
+                        q,
+                    )
+                    if isinstance(ready_info, dict) and (ready_info.get("fatal") or ready_info.get("ok")):
+                        break
+                    try:
+                        page.wait_for_timeout(350)
+                    except Exception:
+                        pass
+                if isinstance(ready_info, dict):
+                    debug["queryConfirmed"] = bool(ready_info.get("queryMatches") or ready_info.get("inputMatches"))
+                    debug["msearchReady"] = bool(ready_info.get("ok"))
+                    debug["pageUrlAfterSearch"] = str(ready_info.get("url") or debug.get("pageUrlAfterSearch") or "")
+                    debug["pageTitleAfterSearch"] = str(ready_info.get("title") or "")
+                    debug["bodySample"] = str(ready_info.get("bodySample") or "")[:300]
+                    debug["hasCardData"] = bool(ready_info.get("hasCardData"))
+                    debug["hasResultChrome"] = bool(ready_info.get("hasResultChrome"))
+                    if ready_info.get("fatal"):
+                        keep_open_for_user = True
+                        debug["captchaTabKeptOpen"] = True
+                        return ([], str(ready_info.get("reason") or "msearch_mobile_search_restricted_or_captcha"), debug)
+                else:
+                    debug["queryConfirmed"] = False
             except Exception:
-                query_ok = False
-            debug["queryConfirmed"] = bool(query_ok)
-            if not bool(query_ok):
-                return ([], "msearch_keyboard_search_not_confirmed", debug)
+                debug["queryConfirmed"] = False
+            if not bool(debug.get("queryConfirmed")):
+                return ([], "msearch_query_search_not_confirmed", debug)
 
             result = page.evaluate(
                 """async ({ maxCount }) => {
@@ -2880,10 +2923,11 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
                     return (products[: max(0, int(limit))], None, debug)
             return ([], "msearch_lexical_products_not_found", debug)
         finally:
-            try:
-                page.close()
-            except Exception:
-                pass
+            if close_after and not keep_open_for_user:
+                try:
+                    page.close()
+                except Exception:
+                    pass
 
     try:
         if not _pw_in_worker_thread():
@@ -16708,7 +16752,8 @@ def _collection_table_max_date(db: Session, table_name: str) -> date | None:
     if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_table) or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_col):
         return None
     try:
-        v = db.execute(text(f"select max({safe_col}::date) from {safe_table}")).scalar()
+        date_expr = _collection_table_date_expr(safe_table, safe_col)
+        v = db.execute(text(f"select max({date_expr}) from {safe_table}")).scalar()
         return _collection_parse_date(v)
     except Exception:
         return None
@@ -17306,6 +17351,9 @@ def _collection_review_daily_missing_source_dates(db: Session, d0: date, d1: dat
 		return []
 
 
+TOGLE_NO_MISSING_DEFAULT_MODE = "__skip_togle_no_missing_dates"
+
+
 def _collection_missing_default_payload(db: Session, task_id: str, payload: CollectionRunPayload) -> CollectionRunPayload:
     if _collection_has_explicit_dates(payload):
         return payload
@@ -17355,9 +17403,26 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
         min_date = _collection_table_min_date(db, table) or max_date
         scan_start = max(min_date if min_date <= target else target, target - timedelta(days=119))
         source_filter = _collection_table_source_filter(task_id, table)
-        missing_dates.extend(_collection_table_missing_dates(db, table, scan_start, target, source=source_filter))
+        table_missing = _collection_table_missing_dates(db, table, scan_start, target, source=source_filter)
+        if task_id == "sales_togle_product_stats" and table == "naver_commerce_product_sales_daily" and table_missing:
+            empty_summary = _collection_togle_success_empty_dates(db, scan_start, target)
+            confirmed = {
+                x
+                for x in (_collection_parse_date(v) for v in (empty_summary.get("confirmed_empty_dates") or []))
+                if x is not None
+            }
+            table_missing = [d for d in table_missing if d not in confirmed]
+        missing_dates.extend(table_missing)
     if not missing_dates:
+        if task_id == "sales_togle_product_stats":
+            return payload.model_copy(update={"mode": TOGLE_NO_MISSING_DEFAULT_MODE})
         return payload
+    if task_id == "sales_togle_product_stats":
+        segments = _collection_contiguous_date_segments(sorted(set(missing_dates)))
+        if not segments:
+            return payload.model_copy(update={"mode": TOGLE_NO_MISSING_DEFAULT_MODE})
+        start, end = segments[0]
+        return payload.model_copy(update={"date": None, "date_from": start, "date_to": end})
     start = min(missing_dates)
     # 개별 수집 API의 방어 상한(대부분 120일)에 맞춰 과도한 자동 백필을 막는다. 비연속 누락은 가장 이른 누락일부터 연속 범위로 보강한다.
     start = max(start, target - timedelta(days=119))
@@ -20880,6 +20945,19 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
         if not cfg.enabled and not payload.force:
             raise HTTPException(status_code=409, detail="collection task is disabled")
         payload = _collection_missing_default_payload(db, task_id, payload)
+        if task_id == "sales_togle_product_stats" and str(payload.mode or "") == TOGLE_NO_MISSING_DEFAULT_MODE and not payload.force:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "togle_no_missing_dates_after_confirmed_empty",
+                "result": {
+                    "ok": True,
+                    "status": "SKIPPED",
+                    "reason": "togle_no_missing_dates_after_confirmed_empty",
+                    "rows_written": 0,
+                },
+                "db_persistence": None,
+            }
         if not payload.force:
             active = _collection_find_active_job(db, task_id)
             if active is not None:
@@ -59114,7 +59192,7 @@ def sales_coverage(
 INTEGRATED_DIRECT_SMARTSTORE_KEY = "smartstore"
 INTEGRATED_DIRECT_COUPANG_KEY = "coupang"
 INTEGRATED_TOGGLE_DAILY_SOURCE = "togle_mall_amount_daily"
-INTEGRATED_HELD_MALL_NAMES = {"로아글로벌 주식회사", "R)기타 미용실"}
+INTEGRATED_ERP_EXCLUDED_MALL_NAMES = {"로아글로벌 주식회사", "R)기타 미용실"}
 INTEGRATED_SMARTSTORE_DAILY_NAMES = {"스마트스토어", "N배송(스마트스토어)"}
 INTEGRATED_COUPANG_DAILY_NAMES = {"쿠팡", "로켓그로스(쿠팡)"}
 
@@ -59147,8 +59225,6 @@ def _sales_integrated_exact_mall_key(*, mall: str | None, mall_name: str | None)
 def _sales_integrated_daily_mall_key(*, mall: str | None, mall_name: str | None) -> tuple[str | None, str | None, str | None]:
     mall0 = str(mall or "").strip()
     name0 = str(mall_name or "").strip()
-    if name0 in INTEGRATED_HELD_MALL_NAMES:
-        return None, None, "held_owner_review_required"
     if name0 in INTEGRATED_SMARTSTORE_DAILY_NAMES:
         return INTEGRATED_DIRECT_SMARTSTORE_KEY, "스마트스토어", None
     if name0 in INTEGRATED_COUPANG_DAILY_NAMES:
@@ -59180,8 +59256,9 @@ def _sales_integrated_empty_rollup(*, date_from: date, date_to: date) -> dict:
                 "coupang_direct_over_togle_daily",
                 "togle_sku_over_togle_daily",
                 "daily_amount_used_only_when_no_higher_priority_source",
-                "owner_review_required_malls_excluded",
+                "erp_excluded_malls_included_for_analytics",
             ],
+            "erp_excluded_mall_names": sorted(INTEGRATED_ERP_EXCLUDED_MALL_NAMES),
         },
     }
 
@@ -59394,6 +59471,7 @@ def _sales_integrated_dashboard(*, db: Session, date_from: date, date_to: date, 
     for rec in selected.values():
         d0 = str(rec.get("date") or "")
         month0 = d0[:7]
+        erp_transfer_allowed = str(rec.get("mall_label") or "") not in INTEGRATED_ERP_EXCLUDED_MALL_NAMES
         daily = daily_by_date.get(d0) or {"date": d0, "amount": 0.0, "order_count": 0, "quantity": 0, "product_count": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0}
         bump(daily, rec)
         daily["product_count"] = int(daily.get("product_count") or 0) + 1
@@ -59404,8 +59482,9 @@ def _sales_integrated_dashboard(*, db: Session, date_from: date, date_to: date, 
         monthly_by_month[month0] = monthly
 
         mall_key = str(rec.get("mall_key") or "")
-        mall = mall_by_key.get(mall_key) or {"mall_key": mall_key, "mall_name": rec.get("mall_label"), "amount": 0.0, "order_count": 0, "quantity": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0, "sources": {}}
+        mall = mall_by_key.get(mall_key) or {"mall_key": mall_key, "mall_name": rec.get("mall_label"), "amount": 0.0, "order_count": 0, "quantity": 0, "refund_amount": 0.0, "refund_order_count": 0, "refund_quantity": 0, "sources": {}, "erp_transfer_allowed": erp_transfer_allowed}
         bump(mall, rec)
+        mall["erp_transfer_allowed"] = bool(mall.get("erp_transfer_allowed", True)) and erp_transfer_allowed
         mall["sources"][str(rec.get("source_key") or "")] = str(rec.get("source_label") or "")
         mall_by_key[mall_key] = mall
 
@@ -59437,6 +59516,7 @@ def _sales_integrated_dashboard(*, db: Session, date_from: date, date_to: date, 
             "order_count": int(m.get("order_count") or 0),
             "quantity": int(m.get("quantity") or 0),
             "applied_sources": sorted((m.get("sources") or {}).values()),
+            "erp_transfer_allowed": bool(m.get("erp_transfer_allowed", True)),
         }
         for m in malls[: int(limit_products)]
     ]
@@ -59462,10 +59542,11 @@ def _sales_integrated_dashboard(*, db: Session, date_from: date, date_to: date, 
         "categories": categories,
         "integration_policy": {
             "unit": "mall_date",
-            "held_mall_names": sorted(INTEGRATED_HELD_MALL_NAMES),
+            "erp_excluded_mall_names": sorted(INTEGRATED_ERP_EXCLUDED_MALL_NAMES),
             "direct_mall_keys": [INTEGRATED_DIRECT_SMARTSTORE_KEY, INTEGRATED_DIRECT_COUPANG_KEY],
             "daily_amount_basis": "product_payment_amount",
             "settlement_amount_note": "정산금액은 원본으로 보존하되 통합 매출 기준으로 자동 사용하지 않는다.",
+            "erp_transfer_note": "ERP 전송/분개 가능 여부는 Analytics 매출 포함 여부와 별도로 판단한다.",
         },
     }
 

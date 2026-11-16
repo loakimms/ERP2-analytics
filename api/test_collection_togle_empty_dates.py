@@ -1,0 +1,172 @@
+import json
+import os
+import unittest
+from datetime import date, timedelta
+from unittest.mock import patch
+
+os.environ.setdefault("ANALYTICS_TESTING", "1")
+
+from db import CollectionJobRun, NaverCommerceProductSalesDaily, SessionLocal, init_db  # noqa: E402
+from main import (  # noqa: E402
+    TOGLE_NO_MISSING_DEFAULT_MODE,
+    _collection_missing_default_payload,
+    _collection_pending_summary,
+    CollectionRunPayload,
+)
+
+
+TODAY = date(2026, 11, 16)
+EMPTY_START = date(2026, 7, 20)
+TOGLE_START = date(2026, 8, 14)
+
+
+def days(a: date, b: date) -> list[date]:
+    out: list[date] = []
+    cur = a
+    while cur <= b:
+        out.append(cur)
+        cur += timedelta(days=1)
+    return out
+
+
+class TogleConfirmedEmptyDatesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        init_db()
+        self._reset_db()
+
+    def tearDown(self) -> None:
+        self._reset_db()
+
+    def _reset_db(self) -> None:
+        with SessionLocal() as db:
+            db.query(CollectionJobRun).delete()
+            db.query(NaverCommerceProductSalesDaily).delete()
+            db.commit()
+
+    def _seed_confirmed_empty_job(self) -> None:
+        no_data = [d.isoformat() for d in days(EMPTY_START, date(2026, 8, 12))]
+        excluded = ["2026-08-13"]
+        detail = {
+            "collector_job": {
+                "date_from": EMPTY_START.isoformat(),
+                "date_to": date(2026, 8, 13).isoformat(),
+                "last_result": {
+                    "metrics": {
+                        "upload_response": {
+                            "inserted_by_date": {},
+                            "no_data_dates": no_data,
+                            "excluded_only_dates": excluded,
+                            "confirmed_empty_dates": no_data + excluded,
+                        }
+                    }
+                },
+            }
+        }
+        with SessionLocal() as db:
+            db.add(
+                CollectionJobRun(
+                    job_id="togle-empty-ok",
+                    task_id="sales_togle_product_stats",
+                    run_mode="schedule",
+                    source_type="host_cdp",
+                    status="SUCCESS",
+                    target_date=date(2026, 8, 13),
+                    date_from=EMPTY_START,
+                    date_to=date(2026, 8, 13),
+                    rows_written=0,
+                    detail_json=json.dumps(detail),
+                )
+            )
+            db.commit()
+
+    def _seed_rows(self, *, missing_togle_date: date | None = None, missing_togle_dates: set[date] | None = None) -> None:
+        missing = set(missing_togle_dates or set())
+        if missing_togle_date is not None:
+            missing.add(missing_togle_date)
+        with SessionLocal() as db:
+            # 다른 source의 과거 행이 있으면 scan_start가 119일 전까지 내려간다.
+            db.add(
+                NaverCommerceProductSalesDaily(
+                    date=EMPTY_START,
+                    product_id=900000,
+                    source="commerce_orders",
+                    product_name="naver",
+                    order_count=1,
+                    quantity=1,
+                    amount=1,
+                )
+            )
+            for idx, d in enumerate(days(TOGLE_START, TODAY)):
+                if d in missing:
+                    continue
+                db.add(
+                    NaverCommerceProductSalesDaily(
+                        date=d,
+                        product_id=100000 + idx,
+                        source="togle_dispatch",
+                        product_name="togle",
+                        platform="togle",
+                        mall_name="mall",
+                        order_count=1,
+                        quantity=1,
+                        amount=10,
+                    )
+                )
+            db.commit()
+
+    def test_confirmed_empty_dates_do_not_create_default_togle_job(self) -> None:
+        self._seed_confirmed_empty_job()
+        self._seed_rows()
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                pending = _collection_pending_summary(db, "sales_togle_product_stats")
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+        self.assertFalse(pending["has_pending"])
+        self.assertEqual(payload.mode, TOGLE_NO_MISSING_DEFAULT_MODE)
+
+    def test_actual_missing_date_is_kept_without_confirmed_empty_prefix(self) -> None:
+        missing = date(2026, 9, 10)
+        self._seed_confirmed_empty_job()
+        self._seed_rows(missing_togle_date=missing)
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+        self.assertEqual(payload.date_from, missing)
+        self.assertEqual(payload.date_to, missing)
+
+    def test_non_contiguous_missing_dates_advance_after_first_segment_is_filled(self) -> None:
+        first = date(2026, 9, 10)
+        second = date(2026, 9, 12)
+        self._seed_confirmed_empty_job()
+        self._seed_rows(missing_togle_dates={first, second})
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+        self.assertEqual(payload.date_from, first)
+        self.assertEqual(payload.date_to, first)
+
+        with SessionLocal() as db:
+            db.add(
+                NaverCommerceProductSalesDaily(
+                    date=first,
+                    product_id=919191,
+                    source="togle_dispatch",
+                    product_name="togle-filled",
+                    platform="togle",
+                    mall_name="mall",
+                    order_count=1,
+                    quantity=1,
+                    amount=10,
+                )
+            )
+            db.commit()
+
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+        self.assertEqual(payload.date_from, second)
+        self.assertEqual(payload.date_to, second)
+
+
+if __name__ == "__main__":
+    unittest.main()

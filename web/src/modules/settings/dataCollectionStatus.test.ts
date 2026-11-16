@@ -7,6 +7,7 @@ import {
 	deriveTaskState,
 	deriveVersionCheck,
 	summarizeCollectionDashboard,
+	UNIFIED_STATE_TONE,
 	type CollectorOverviewInput,
 	type DashboardTaskInput,
 	type TaskStateInput,
@@ -239,7 +240,7 @@ describe('deriveTaskState', () => {
 
 	it('keeps last failure separate and honours recovery', () => {
 		expect(task({ latestStatus: 'FAILED', resultTone: 'danger', resultTitle: '수집 실패' })).toEqual({ state: 'failed', reason: '수집 실패' });
-		expect(task({ latestStatus: 'FAILED', resultTone: 'ok', resultTitle: '이후 재수집 성공' })).toEqual({ state: 'idle', reason: '재수집으로 복구됨' });
+		expect(task({ latestStatus: 'FAILED', resultTone: 'ok', resultTitle: '이후 재수집 성공' })).toEqual({ state: 'complete', reason: '재수집으로 복구됨' });
 	});
 
 	it('maps warn results to attention', () => {
@@ -252,7 +253,11 @@ describe('deriveTaskState', () => {
 
 	it('flags pending dates and handles empty history', () => {
 		expect(task({ hasPendingCollection: true }).state).toBe('attention');
-		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음' })).toEqual({ state: 'idle', reason: '오늘 실행 기록 없음' });
+		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음' })).toEqual({ state: 'not_collected', reason: '오늘 실행 기록 없음' });
+		expect(task({ latestStatus: 'SUCCESS', resultTitle: '수집·저장 완료' })).toEqual({ state: 'complete', reason: '수집·저장 완료' });
+		expect(UNIFIED_STATE_TONE.complete).toBe('ok');
+		expect(UNIFIED_STATE_TONE.not_collected).toBe('muted');
+		expect(UNIFIED_STATE_TONE.idle).toBe('muted');
 	});
 
 	it('shows collection calculation errors separately from normal pending dates', () => {
@@ -344,9 +349,9 @@ describe('summarizeCollectionDashboard', () => {
 	});
 
 	it('counts done only when today succeeded and nothing is pending', () => {
-		expect(dashboardBucket(t('a', 'nas', 'idle', '최근 실행 완료', true))).toBe('done');
+		expect(dashboardBucket(t('a', 'nas', 'complete', '수집·저장 완료', true))).toBe('done');
 		expect(dashboardBucket(t('b', 'nas', 'attention', '추가 수집 필요', true))).toBe('attention');
-		expect(dashboardBucket(t('c', 'nas', 'idle', '오늘 실행 기록 없음', false))).toBe('other');
+		expect(dashboardBucket(t('c', 'nas', 'not_collected', '오늘 실행 기록 없음', false))).toBe('other');
 	});
 
 	it('does not count a user-stopped latest run as done even if today had an earlier success', () => {
@@ -362,7 +367,7 @@ describe('summarizeCollectionDashboard', () => {
 	});
 
 	it('does not treat missing history or pending dates as failure', () => {
-		expect(dashboardBucket(t('a', 'collector_pc', 'idle', '오늘 실행 기록 없음'))).toBe('other');
+		expect(dashboardBucket(t('a', 'collector_pc', 'not_collected', '오늘 실행 기록 없음'))).toBe('other');
 		expect(dashboardBucket(t('b', 'collector_pc', 'attention', '추가 수집 필요'))).toBe('attention');
 		expect(dashboardBucket(t('c', 'collector_pc', 'failed', '수집 실패'))).toBe('failed');
 	});
@@ -377,9 +382,9 @@ describe('summarizeCollectionDashboard', () => {
 	it('reproduces the live 22-task composition (17 pending, nothing failed)', () => {
 		const tasks: DashboardTaskInput[] = [
 			...Array.from({ length: 8 }, (_, i) => t(`nas-p${i}`, 'nas', 'attention', '추가 수집 필요')),
-			t('nas-draft', 'nas', 'idle', '오늘 실행 기록 없음'),
+			t('nas-draft', 'nas', 'not_collected', '오늘 실행 기록 없음'),
 			...Array.from({ length: 9 }, (_, i) => t(`pc-p${i}`, 'collector_pc', 'attention', '추가 수집 필요')),
-			...Array.from({ length: 3 }, (_, i) => t(`pc-i${i}`, 'collector_pc', 'idle', '오늘 실행 기록 없음')),
+			...Array.from({ length: 3 }, (_, i) => t(`pc-i${i}`, 'collector_pc', 'not_collected', '오늘 실행 기록 없음')),
 			t('manual', 'manual', 'idle', '수동 업로드 전용'),
 		];
 		const d = summarizeCollectionDashboard(tasks);
@@ -397,7 +402,7 @@ describe('summarizeCollectionDashboard', () => {
 			t('x', 'collector_pc', 'attention', '부분 수집'),
 			t('r', 'collector_pc', 'running', '수집 중'),
 			t('f', 'nas', 'failed', '수집 실패'),
-			t('d', 'nas', 'idle', '최근 실행 완료', true),
+			t('d', 'nas', 'complete', '수집·저장 완료', true),
 		]);
 		expect(d.attentionBreakdown).toEqual({ pending: 1, warning: 1, workerWait: 1 });
 		expect(d.checkList.map((c) => c.taskId)).toEqual(['f', 'r', 'p', 'w', 'x']);

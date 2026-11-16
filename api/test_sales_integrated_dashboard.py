@@ -13,7 +13,7 @@ def _load_modules(tmp_path, monkeypatch):
     return main, db
 
 
-def test_integrated_sales_uses_higher_priority_source_and_holds_owner_review_malls(tmp_path, monkeypatch):
+def test_integrated_sales_uses_priority_sources_and_marks_erp_excluded_malls(tmp_path, monkeypatch):
     main, dbm = _load_modules(tmp_path, monkeypatch)
 
     with dbm.SessionLocal() as db:
@@ -121,19 +121,58 @@ def test_integrated_sales_uses_higher_priority_source_and_holds_owner_review_mal
                 source_row_hash="h4",
             )
         )
+        db.add(
+            dbm.NaverCommerceProductSalesDaily(
+                date=date(2026, 1, 5),
+                product_id=3,
+                source="togle_dispatch",
+                product_name="ERP 제외 SKU",
+                platform="기타쇼핑몰",
+                mall_name="R)기타 미용실",
+                order_count=1,
+                quantity=1,
+                amount=600,
+            )
+        )
+        db.add(
+            dbm.SalesMallAmountDaily(
+                id=5,
+                sales_date=date(2026, 1, 5),
+                mall="기타쇼핑몰",
+                mall_name="R)기타 미용실",
+                order_count=7,
+                product_payment_amount=7000,
+                shipping_amount=0,
+                order_amount=7000,
+                fee_amount=0,
+                settlement_amount=0,
+                source="togle_mall_amount_daily",
+                source_file_name="erp-excluded-overlap.xlsx",
+                source_file_sha256="e",
+                source_zip_sha256="z",
+                source_row_number=2,
+                source_row_hash="h5",
+            )
+        )
         db.commit()
 
-        result = main._sales_integrated_dashboard(db=db, date_from=date(2026, 1, 1), date_to=date(2026, 1, 4), limit_products=10)
+        result = main._sales_integrated_dashboard(db=db, date_from=date(2026, 1, 1), date_to=date(2026, 1, 5), limit_products=10)
 
     assert result["source_used"] == "integrated"
-    assert result["totals"]["amount"] == 6000
+    assert result["totals"]["amount"] == 11600
     assert {row["date"]: row["amount"] for row in result["daily"]} == {
         "2026-01-01": 1000,
         "2026-01-02": 2000,
         "2026-01-03": 3000,
+        "2026-01-04": 5000,
+        "2026-01-05": 600,
     }
     reasons = {row["reason"] for row in result["excluded_sources"]}
     assert "superseded_by:smartstore_direct" in reasons
     assert "superseded_by:togle_sku" in reasons
-    assert "held_owner_review_required" in reasons
+    assert "held_owner_review_required" not in reasons
+    assert result["integration_policy"]["erp_excluded_mall_names"] == ["R)기타 미용실", "로아글로벌 주식회사"]
+    malls = {row["mall_name"]: row for row in result["malls"]}
+    assert malls["로아글로벌 주식회사"]["erp_transfer_allowed"] is False
+    assert malls["R)기타 미용실"]["erp_transfer_allowed"] is False
 
