@@ -16746,27 +16746,39 @@ def _collection_table_coverage(db: Session, table_name: str, date_col: str = "da
         return {"table": table_name, "rows": 0, "error": str(e)}
 
 
-def _collection_table_max_date(db: Session, table_name: str) -> date | None:
+def _collection_table_max_date(db: Session, table_name: str, *, source: str | None = None, sources: tuple[str, ...] | None = None) -> date | None:
     safe_table = str(table_name or "").strip()
     safe_col = str(COLLECTION_TABLE_DATE_COLUMNS.get(safe_table) or "").strip()
     if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_table) or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_col):
         return None
     try:
         date_expr = _collection_table_date_expr(safe_table, safe_col)
-        v = db.execute(text(f"select max({date_expr}) from {safe_table}")).scalar()
+        source_clause = " where source = :source" if source else " where source = any(:sources)" if sources else ""
+        params: dict[str, object] = {}
+        if source:
+            params["source"] = source
+        if sources:
+            params["sources"] = list(sources)
+        v = db.execute(text(f"select max({date_expr}) from {safe_table}{source_clause}"), params).scalar()
         return _collection_parse_date(v)
     except Exception:
         return None
 
 
-def _collection_table_min_date(db: Session, table_name: str) -> date | None:
+def _collection_table_min_date(db: Session, table_name: str, *, source: str | None = None, sources: tuple[str, ...] | None = None) -> date | None:
     safe_table = str(table_name or "").strip()
     safe_col = str(COLLECTION_TABLE_DATE_COLUMNS.get(safe_table) or "").strip()
     if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_table) or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", safe_col):
         return None
     try:
         date_expr = _collection_table_date_expr(safe_table, safe_col)
-        v = db.execute(text(f"select min({date_expr}) from {safe_table}")).scalar()
+        source_clause = " where source = :source" if source else " where source = any(:sources)" if sources else ""
+        params: dict[str, object] = {}
+        if source:
+            params["source"] = source
+        if sources:
+            params["sources"] = list(sources)
+        v = db.execute(text(f"select min({date_expr}) from {safe_table}{source_clause}"), params).scalar()
         return _collection_parse_date(v)
     except Exception:
         db.rollback()
@@ -16804,7 +16816,12 @@ def _collection_togle_success_empty_dates(db: Session, d0: date, d1: date) -> di
     rows = (
         db.query(CollectionJobRun)
         .filter(CollectionJobRun.task_id == "sales_togle_product_stats")
-        .filter(CollectionJobRun.status == "SUCCESS")
+        .filter(
+            or_(
+                CollectionJobRun.status == "SUCCESS",
+                and_(CollectionJobRun.status == "FAILED", CollectionJobRun.error == "no_db_rows_saved"),
+            )
+        )
         .order_by(CollectionJobRun.finished_at.desc().nullslast(), CollectionJobRun.started_at.desc())
         .limit(50)
         .all()
@@ -16915,7 +16932,7 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             else None
         )
         try:
-            min_date = _collection_table_min_date(db, table)
+            min_date = _collection_table_min_date(db, table, source=source_filter, sources=source_filters)
             d0 = scan_from if task_id in {"gfa_performance_daily", "purchase_keywords"} else max(scan_from, min_date) if min_date else scan_from
             if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily":
                 gfa_missing_units_by_date = _collection_gfa_performance_missing_units(db, d0, target, require_payload=True)
@@ -17396,13 +17413,13 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
         table = str(table_name)
         if table not in COLLECTION_TABLE_DATE_COLUMNS:
             continue
-        max_date = _collection_table_max_date(db, table)
+        source_filter = _collection_table_source_filter(task_id, table)
+        max_date = _collection_table_max_date(db, table, source=source_filter)
         if not max_date:
             missing_dates.append(target)
             continue
-        min_date = _collection_table_min_date(db, table) or max_date
+        min_date = _collection_table_min_date(db, table, source=source_filter) or max_date
         scan_start = max(min_date if min_date <= target else target, target - timedelta(days=119))
-        source_filter = _collection_table_source_filter(task_id, table)
         table_missing = _collection_table_missing_dates(db, table, scan_start, target, source=source_filter)
         if task_id == "sales_togle_product_stats" and table == "naver_commerce_product_sales_daily" and table_missing:
             empty_summary = _collection_togle_success_empty_dates(db, scan_start, target)
@@ -17618,6 +17635,11 @@ def _collection_apply_persistence_status(task_id: str, status: str, rows_written
         return status, None
     persisted_rows = int((persisted or {}).get("rows_total") or 0)
     rows = int(rows_written or 0)
+    if task_id == "sales_togle_product_stats" and status in {"SUCCESS", "PARTIAL"}:
+        # 토글 출고내역서는 정상 조회 후에도 주문이 없거나 제외 대상만 있는 날짜가 있다.
+        # 이 경우 rows=0은 실패가 아니라 "수집 완료 · 저장 대상 없음"이다.
+        _collection_mark_persistence_verification(persisted, verified=True, reason="togle_order_date_rows_verified")
+        return "SUCCESS", None
     if status in {"SUCCESS", "PARTIAL"} and persisted_rows <= 0 and rows <= 0:
         _collection_mark_persistence_verification(persisted, verified=False, reason="no_db_rows_saved")
         return "FAILED", "no_db_rows_saved"
@@ -17652,11 +17674,6 @@ def _collection_apply_persistence_status(task_id: str, status: str, rows_written
         # This task can only mirror dates where page metrics already have
         # review/rating values. Calendar gaps without source rows are not partial failures.
         _collection_mark_persistence_verification(persisted, verified=True, reason="derived_rows_verified")
-        return "SUCCESS", None
-    if task_id == "sales_togle_product_stats" and status in {"SUCCESS", "PARTIAL"} and (persisted_rows > 0 or rows > 0):
-        # 토글 출고내역서는 넓은 주문일 범위를 한 번에 내려받고, 파일 내부 주문일시가
-        # 있는 날짜만 저장한다. 주문이 없는 날짜는 빈 행이 정상이라 empty date로 실패 처리하지 않는다.
-        _collection_mark_persistence_verification(persisted, verified=True, reason="togle_order_date_rows_verified")
         return "SUCCESS", None
     if task_id == "rank_openapi" and status in {"SUCCESS", "PARTIAL"}:
         missing_keywords = int((persisted or {}).get("missing_keyword_count") or 0)
@@ -37060,10 +37077,12 @@ def seo_suggestions(
 
 @app.get("/research/seo/hashtag-audit", response_model=dict)
 def seo_hashtag_audit(
+    request: Request,
     keyword: str = Query(..., description="검색 키워드"),
     max_products: int = Query(40, ge=5, le=60, description="쇼핑 검색에서 확인할 상품 개수(기본 40)"),
     use_browser: bool = Query(False, description="차단 시 Playwright 세션(캡차) 재사용 시도"),
     tag_limit_per_product: int = Query(30, ge=5, le=60, description="상품별 표시할 해시태그 최대 개수"),
+    client_ip: str | None = Query(None, description="NAS에서 Host Chrome CDP를 실행하는 운영 PC IP"),
     scrape_products: int = Query(
         12,
         ge=1,
@@ -37086,10 +37105,19 @@ def seo_hashtag_audit(
     if not base:
         raise HTTPException(status_code=400, detail="keyword_required")
 
-    items, top_err, top_dbg = _shopping_top_products_via_msearch_playwright(keyword=base, limit=int(max_products))
+    cdp_override = _host_cdp_override_url_from_request(request, explicit_ip=client_ip)
+    if cdp_override:
+        items, top_err, top_dbg = _with_pw_cdp_url_override(
+            cdp_override,
+            lambda: _shopping_top_products_via_msearch_playwright(keyword=base, limit=int(max_products)),
+        )
+    else:
+        items, top_err, top_dbg = _shopping_top_products_via_msearch_playwright(keyword=base, limit=int(max_products))
     items = [it for it in items if isinstance(it, dict)]
 
     debug: dict = {"blocked": 0, "fetched": 0, "usedBrowser": bool(use_browser), "fast": bool(fast), "topProducts": top_dbg}
+    if cdp_override:
+        debug["cdpOverride"] = cdp_override
     blocked_any = False
     blocked_reason: str | None = None
 
@@ -37672,6 +37700,7 @@ def seo_keyword_metrics(payload: dict = Body(...)):
 
 @app.post("/research/seo/title-optimizer", response_model=dict)
 def seo_title_optimizer(
+    request: Request,
     product_name: str = Query(..., description="상품명 prefix(맨 앞에 고정 노출)"),
     category_id: str = Query(..., description="DataLab 쇼핑 상세 카테고리 ID"),
     category_path: str = Query(..., description="선택한 카테고리 경로(표시용)"),
@@ -37683,6 +37712,7 @@ def seo_title_optimizer(
     combo_count: int = Query(10, ge=5, le=20, description="추천 조합 후보 개수(기본 10)"),
     max_tokens_total: int = Query(8, ge=5, le=12, description="상품명 토큰 최대 개수(기본 8)"),
     include_autocomplete: bool = Query(False, description="자동완성 키워드 포함 여부(기본: 수동 확인 유도)"),
+    client_ip: str | None = Query(None, description="NAS에서 Host Chrome CDP를 실행하는 운영 PC IP"),
 ):
     """
     메뉴5(SEO 최적화) v2:
@@ -37707,7 +37737,19 @@ def seo_title_optimizer(
         raise HTTPException(status_code=400, detail="category_id_must_be_digits")
 
     # 1) 쇼핑 Top 타이틀 40개
-    titles, title_err, title_dbg = _shopping_top_titles_via_playwright(keyword=mk, limit=int(limit_titles))
+    cdp_override = _host_cdp_override_url_from_request(request, explicit_ip=client_ip)
+    if cdp_override:
+        titles, title_err, title_dbg = _with_pw_cdp_url_override(
+            cdp_override,
+            lambda: _shopping_top_titles_via_playwright(keyword=mk, limit=int(limit_titles)),
+        )
+    else:
+        titles, title_err, title_dbg = _shopping_top_titles_via_playwright(keyword=mk, limit=int(limit_titles))
+    if cdp_override:
+        try:
+            title_dbg["cdpOverride"] = cdp_override
+        except Exception:
+            pass
     needs_captcha = bool(title_err and ("418" in title_err or "403" in title_err or "captcha" in title_err))
 
     # 2) 토큰 빈도
@@ -58981,6 +59023,12 @@ def _get_sales_coverage(*, db: Session, date_from: date, date_to: date, source: 
         raise HTTPException(status_code=400, detail="date_to must be >= date_from")
 
     src = str(source or "").strip().lower() or "commerce_orders"
+    source_aliases = {
+        "togle_product_stats": TOGLE_SOURCE,
+        "togle_dispatch": TOGLE_SOURCE,
+        "coupang_wing": COUPANG_SOURCE,
+    }
+    src = source_aliases.get(src, src)
     axis = _sales_date_axis(date_from, date_to)
     axis_set = set(axis)
 
@@ -59547,6 +59595,345 @@ def _sales_integrated_dashboard(*, db: Session, date_from: date, date_to: date, 
             "daily_amount_basis": "product_payment_amount",
             "settlement_amount_note": "정산금액은 원본으로 보존하되 통합 매출 기준으로 자동 사용하지 않는다.",
             "erp_transfer_note": "ERP 전송/분개 가능 여부는 Analytics 매출 포함 여부와 별도로 판단한다.",
+        },
+    }
+
+
+SALES_SKU_UNPROVIDED_KEY = "__SKU_UNPROVIDED__"
+SALES_SKU_UNPROVIDED_LABEL = "SKU 미제공"
+
+
+def _sales_product_source_identity(row: NaverCommerceProductSalesDaily) -> tuple[str | None, str | None, str | None, str | None, int]:
+    src = str(getattr(row, "source", "") or "").strip()
+    if src == "commerce_orders":
+        return INTEGRATED_DIRECT_SMARTSTORE_KEY, "스마트스토어", "smartstore_direct", "스마트스토어 직접수집", 10
+    if src == "coupang_wing":
+        return INTEGRATED_DIRECT_COUPANG_KEY, "쿠팡", "coupang_direct", "쿠팡 직접수집", 10
+    if src == "togle_dispatch":
+        mall_key, mall_label = _sales_integrated_exact_mall_key(
+            mall=str(getattr(row, "platform", "") or ""),
+            mall_name=str(getattr(row, "mall_name", "") or ""),
+        )
+        return mall_key, mall_label, "togle_sku", "토글 SKU 출고내역", 20
+    return None, None, None, None, 999
+
+
+def _sales_mall_product_period(*, db: Session, date_from: date, date_to: date, mall_key: str | None = None) -> dict:
+    product_rows = (
+        db.query(NaverCommerceProductSalesDaily)
+        .filter(
+            NaverCommerceProductSalesDaily.date >= date_from,
+            NaverCommerceProductSalesDaily.date <= date_to,
+            NaverCommerceProductSalesDaily.source.in_(["commerce_orders", "coupang_wing", "togle_dispatch"]),
+        )
+        .all()
+        or []
+    )
+    daily_rows = (
+        db.query(SalesMallAmountDaily)
+        .filter(
+            SalesMallAmountDaily.sales_date >= date_from,
+            SalesMallAmountDaily.sales_date <= date_to,
+            SalesMallAmountDaily.source == INTEGRATED_TOGGLE_DAILY_SOURCE,
+        )
+        .all()
+        or []
+    )
+
+    candidates: dict[tuple[str, str, str], dict] = {}
+    products_by_unit: dict[tuple[str, str, str], list[NaverCommerceProductSalesDaily]] = defaultdict(list)
+
+    def add_candidate(
+        *,
+        sales_date: date,
+        mall_key0: str,
+        mall_label: str,
+        source_key: str,
+        source_label: str,
+        priority: int,
+        amount: float,
+        order_count: int,
+        quantity: int,
+        sku_provided: bool,
+    ) -> None:
+        d0 = sales_date.isoformat()
+        key = (d0, mall_key0, source_key)
+        cur = candidates.get(key) or {
+            "date": d0,
+            "mall_key": mall_key0,
+            "mall_label": mall_label,
+            "source_key": source_key,
+            "source_label": source_label,
+            "priority": int(priority),
+            "amount": 0.0,
+            "order_count": 0,
+            "quantity": 0,
+            "sku_provided": bool(sku_provided),
+        }
+        cur["amount"] = float(cur.get("amount") or 0.0) + float(amount or 0.0)
+        cur["order_count"] = int(cur.get("order_count") or 0) + int(order_count or 0)
+        cur["quantity"] = int(cur.get("quantity") or 0) + int(quantity or 0)
+        candidates[key] = cur
+
+    for row in product_rows:
+        d0 = getattr(row, "date", None)
+        if not d0:
+            continue
+        mall_key0, mall_label, source_key, source_label, priority = _sales_product_source_identity(row)
+        if not mall_key0 or not mall_label or not source_key or not source_label:
+            continue
+        add_candidate(
+            sales_date=d0,
+            mall_key0=mall_key0,
+            mall_label=mall_label,
+            source_key=source_key,
+            source_label=source_label,
+            priority=priority,
+            amount=_sales_integrated_float(getattr(row, "amount", 0)),
+            order_count=_sales_integrated_int(getattr(row, "order_count", 0)),
+            quantity=_sales_integrated_int(getattr(row, "quantity", 0)),
+            sku_provided=True,
+        )
+        products_by_unit[(d0.isoformat(), mall_key0, source_key)].append(row)
+
+    for row in daily_rows:
+        d0 = getattr(row, "sales_date", None)
+        if not d0:
+            continue
+        mall_key0, mall_label, hold_reason = _sales_integrated_daily_mall_key(
+            mall=str(getattr(row, "mall", "") or ""),
+            mall_name=str(getattr(row, "mall_name", "") or ""),
+        )
+        if hold_reason or not mall_key0 or not mall_label:
+            continue
+        add_candidate(
+            sales_date=d0,
+            mall_key0=mall_key0,
+            mall_label=mall_label,
+            source_key=INTEGRATED_TOGGLE_DAILY_SOURCE,
+            source_label="토글 일일 쇼핑몰별 통계",
+            priority=30,
+            amount=_sales_integrated_float(getattr(row, "product_payment_amount", 0)),
+            order_count=_sales_integrated_int(getattr(row, "order_count", 0)),
+            quantity=0,
+            sku_provided=False,
+        )
+
+    selected: dict[tuple[str, str], dict] = {}
+    for cand in sorted(candidates.values(), key=lambda x: (str(x.get("date") or ""), str(x.get("mall_key") or ""), int(x.get("priority") or 999))):
+        key = (str(cand.get("date") or ""), str(cand.get("mall_key") or ""))
+        cur = selected.get(key)
+        if cur is None or int(cand.get("priority") or 999) < int(cur.get("priority") or 999):
+            selected[key] = cand
+
+    mall_totals: dict[str, dict] = {}
+    for rec in selected.values():
+        label = str(rec.get("mall_label") or "")
+        # 상품별 SKU 화면에서는 ERP 전송 제외 판매처를 선택 대상에서 제외한다.
+        if label in INTEGRATED_ERP_EXCLUDED_MALL_NAMES:
+            continue
+        key = str(rec.get("mall_key") or "")
+        cur = mall_totals.get(key) or {
+            "mall_key": key,
+            "mall_name": label,
+            "amount": 0.0,
+            "order_count": 0,
+            "quantity": 0,
+            "sku_amount": 0.0,
+            "sku_order_count": 0,
+            "sku_quantity": 0,
+            "sku_unprovided_amount": 0.0,
+            "sku_unprovided_order_count": 0,
+            "sku_days": 0,
+            "sku_unprovided_days": 0,
+            "days": 0,
+        }
+        cur["amount"] = float(cur.get("amount") or 0.0) + float(rec.get("amount") or 0.0)
+        cur["order_count"] = int(cur.get("order_count") or 0) + int(rec.get("order_count") or 0)
+        cur["quantity"] = int(cur.get("quantity") or 0) + int(rec.get("quantity") or 0)
+        cur["days"] = int(cur.get("days") or 0) + 1
+        if bool(rec.get("sku_provided")):
+            cur["sku_amount"] = float(cur.get("sku_amount") or 0.0) + float(rec.get("amount") or 0.0)
+            cur["sku_order_count"] = int(cur.get("sku_order_count") or 0) + int(rec.get("order_count") or 0)
+            cur["sku_quantity"] = int(cur.get("sku_quantity") or 0) + int(rec.get("quantity") or 0)
+            cur["sku_days"] = int(cur.get("sku_days") or 0) + 1
+        else:
+            cur["sku_unprovided_amount"] = float(cur.get("sku_unprovided_amount") or 0.0) + float(rec.get("amount") or 0.0)
+            cur["sku_unprovided_order_count"] = int(cur.get("sku_unprovided_order_count") or 0) + int(rec.get("order_count") or 0)
+            cur["sku_unprovided_days"] = int(cur.get("sku_unprovided_days") or 0) + 1
+        mall_totals[key] = cur
+
+    malls = sorted(mall_totals.values(), key=lambda x: float(x.get("amount") or 0.0), reverse=True)
+    selected_mall_key = str(mall_key or "").strip()
+    if not selected_mall_key and malls:
+        selected_mall_key = str(malls[0].get("mall_key") or "")
+    if selected_mall_key and selected_mall_key not in mall_totals:
+        selected_mall_key = str(malls[0].get("mall_key") or "") if malls else ""
+
+    products: dict[str, dict] = {}
+
+    def bump_product(key: str, rec: dict) -> None:
+        cur = products.get(key) or rec
+        if cur is not rec:
+            cur["amount"] = float(cur.get("amount") or 0.0) + float(rec.get("amount") or 0.0)
+            cur["order_count"] = int(cur.get("order_count") or 0) + int(rec.get("order_count") or 0)
+            q0 = cur.get("quantity")
+            q1 = rec.get("quantity")
+            cur["quantity"] = None if q0 is None or q1 is None else int(q0 or 0) + int(q1 or 0)
+            cur["date_count"] = int(cur.get("date_count") or 0) + int(rec.get("date_count") or 0)
+        products[key] = cur
+
+    for rec in selected.values():
+        if str(rec.get("mall_key") or "") != selected_mall_key:
+            continue
+        if str(rec.get("mall_label") or "") in INTEGRATED_ERP_EXCLUDED_MALL_NAMES:
+            continue
+        d0 = str(rec.get("date") or "")
+        source_key = str(rec.get("source_key") or "")
+        if bool(rec.get("sku_provided")):
+            for row in products_by_unit.get((d0, selected_mall_key, source_key), []):
+                product_id = _sales_integrated_int(getattr(row, "product_id", 0))
+                external = str(getattr(row, "external_item_key", "") or "").strip()
+                option = str(getattr(row, "option_name", "") or "").strip()
+                product_name = str(getattr(row, "product_name", "") or "").strip() or f"상품 {product_id}"
+                sku_key = f"{source_key}|{external or product_id}|{option}"
+                bump_product(
+                    sku_key,
+                    {
+                        "sku_key": sku_key,
+                        "product_id": product_id,
+                        "product_name": product_name,
+                        "option_name": option or None,
+                        "external_item_key": external or None,
+                        "source_key": source_key,
+                        "source_label": str(rec.get("source_label") or ""),
+                        "sku_provided": True,
+                        "amount": _sales_integrated_float(getattr(row, "amount", 0)),
+                        "order_count": _sales_integrated_int(getattr(row, "order_count", 0)),
+                        "quantity": _sales_integrated_int(getattr(row, "quantity", 0)),
+                        "date_count": 1,
+                    },
+                )
+        else:
+            bump_product(
+                SALES_SKU_UNPROVIDED_KEY,
+                {
+                    "sku_key": SALES_SKU_UNPROVIDED_KEY,
+                    "product_id": 0,
+                    "product_name": SALES_SKU_UNPROVIDED_LABEL,
+                    "option_name": None,
+                    "external_item_key": None,
+                    "source_key": INTEGRATED_TOGGLE_DAILY_SOURCE,
+                    "source_label": "토글 ZIP 보완",
+                    "sku_provided": False,
+                    "amount": float(rec.get("amount") or 0.0),
+                    "order_count": int(rec.get("order_count") or 0),
+                    "quantity": None,
+                    "date_count": 1,
+                },
+            )
+
+    selected_mall = mall_totals.get(selected_mall_key) if selected_mall_key else None
+    return {
+        "from": date_from.isoformat(),
+        "to": date_to.isoformat(),
+        "selected_mall_key": selected_mall_key,
+        "selected_mall": selected_mall,
+        "malls": malls,
+        "products": sorted(products.values(), key=lambda x: float(x.get("amount") or 0.0), reverse=True),
+    }
+
+
+def _sales_merge_current_compare_rows(current_rows: list[dict], compare_rows: list[dict]) -> list[dict]:
+    keys = {str(r.get("sku_key") or "") for r in current_rows} | {str(r.get("sku_key") or "") for r in compare_rows}
+    cur_by = {str(r.get("sku_key") or ""): r for r in current_rows}
+    cmp_by = {str(r.get("sku_key") or ""): r for r in compare_rows}
+    out = []
+    for key in keys:
+        cur = cur_by.get(key) or {}
+        cmp = cmp_by.get(key) or {}
+        base = cur or cmp
+        cur_amount = float(cur.get("amount") or 0.0)
+        cmp_amount = float(cmp.get("amount") or 0.0)
+        cur_qty = cur.get("quantity")
+        cmp_qty = cmp.get("quantity")
+        sku_provided = bool(base.get("sku_provided"))
+        comparable = sku_provided and bool(cur) and bool(cmp)
+        out.append(
+            {
+                "sku_key": key,
+                "product_id": base.get("product_id") or 0,
+                "product_name": base.get("product_name") or "",
+                "option_name": base.get("option_name"),
+                "external_item_key": base.get("external_item_key"),
+                "source_key": base.get("source_key"),
+                "source_label": base.get("source_label"),
+                "sku_provided": sku_provided,
+                "comparison_status": "comparable" if comparable else ("sku_unprovided" if not sku_provided else "comparison_unavailable"),
+                "current": {
+                    "amount": cur_amount,
+                    "order_count": int(cur.get("order_count") or 0),
+                    "quantity": cur_qty,
+                    "date_count": int(cur.get("date_count") or 0),
+                },
+                "compare": {
+                    "amount": cmp_amount,
+                    "order_count": int(cmp.get("order_count") or 0),
+                    "quantity": cmp_qty,
+                    "date_count": int(cmp.get("date_count") or 0),
+                },
+                "diff": {
+                    "amount": cur_amount - cmp_amount,
+                    "order_count": int(cur.get("order_count") or 0) - int(cmp.get("order_count") or 0),
+                    "quantity": None if cur_qty is None or cmp_qty is None else int(cur_qty or 0) - int(cmp_qty or 0),
+                    "amount_pct": ((cur_amount - cmp_amount) / cmp_amount * 100.0) if comparable and cmp_amount else None,
+                },
+            }
+        )
+    return sorted(out, key=lambda x: float((x.get("current") or {}).get("amount") or (x.get("compare") or {}).get("amount") or 0.0), reverse=True)
+
+
+@app.get("/sales/products/by-mall", response_model=dict)
+def sales_products_by_mall(
+    date_from: date,
+    date_to: Optional[date] = None,
+    compare_date_from: Optional[date] = None,
+    compare_date_to: Optional[date] = None,
+    mall_key: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    if date_to is None:
+        date_to = date_from
+    if date_to < date_from:
+        raise HTTPException(status_code=400, detail="date_to must be >= date_from")
+    current = _sales_mall_product_period(db=db, date_from=date_from, date_to=date_to, mall_key=mall_key)
+    selected_key = str(current.get("selected_mall_key") or "")
+    compare = None
+    rows = _sales_merge_current_compare_rows(current.get("products") or [], [])
+    if compare_date_from is not None:
+        c_to = compare_date_to or compare_date_from
+        if c_to < compare_date_from:
+            raise HTTPException(status_code=400, detail="compare_date_to must be >= compare_date_from")
+        compare = _sales_mall_product_period(db=db, date_from=compare_date_from, date_to=c_to, mall_key=selected_key)
+        rows = _sales_merge_current_compare_rows(current.get("products") or [], compare.get("products") or [])
+    return {
+        "ok": True,
+        "source_used": "integrated_sku_by_mall",
+        "from": date_from.isoformat(),
+        "to": date_to.isoformat(),
+        "compare_from": compare_date_from.isoformat() if compare_date_from else None,
+        "compare_to": (compare_date_to or compare_date_from).isoformat() if compare_date_from else None,
+        "selected_mall_key": selected_key,
+        "selected_mall": current.get("selected_mall"),
+        "malls": current.get("malls") or [],
+        "current": current,
+        "compare": compare,
+        "rows": rows,
+        "policy": {
+            "sku_unprovided_label": SALES_SKU_UNPROVIDED_LABEL,
+            "excluded_mall_names": sorted(INTEGRATED_ERP_EXCLUDED_MALL_NAMES),
+            "identity": "mall_date_source_priority_then_sku",
+            "reconciliation": "mall_total_amount = sku_amount + sku_unprovided_amount",
         },
     }
 

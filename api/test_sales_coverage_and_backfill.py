@@ -114,6 +114,37 @@ class TestSalesCoverageAndBackfill(unittest.TestCase):
         self.assertEqual(by_date[str(d4)]["coverage_status"], "pending_empty")
         self.assertEqual(by_date[str(d5)]["coverage_status"], "missing")
 
+    def test_sales_coverage_maps_togle_product_stats_to_dispatch_source(self) -> None:
+        target = date(2026, 11, 17)
+        with SessionLocal() as db:
+            db.add(
+                NaverCommerceProductSalesDaily(
+                    date=target,
+                    product_id=111,
+                    source="togle_dispatch",
+                    product_name="토글 SKU 상품",
+                    order_count=1,
+                    quantity=1,
+                    amount=210720,
+                )
+            )
+            db.commit()
+
+        res = self.client.get(
+            "/sales/coverage",
+            params={
+                "date_from": str(target),
+                "date_to": str(target),
+                "source": "togle_product_stats",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["source_used"], "togle_dispatch")
+        self.assertEqual(data["missing_days"], [])
+        self.assertEqual(int(data["aggregate_days_count"]), 1)
+        self.assertEqual(data["items"][0]["coverage_status"], "covered")
+
     def test_sales_sync_yesterday_backfills_recent_unsettled_days(self) -> None:
         today = date(2026, 3, 30)
         d0 = today - timedelta(days=3)  # pending_empty -> 포함
