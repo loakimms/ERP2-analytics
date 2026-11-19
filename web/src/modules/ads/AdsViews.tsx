@@ -3189,7 +3189,7 @@ export function GfaOperatingCheckView(props: { apiBaseUrl: string }): JSX.Elemen
 			? 'adgroup'
 			: 'campaign';
 	return (
-		<div style={{ display: 'grid', gap: 14 }}>
+		<div style={{ display: 'grid', gap: 14, minWidth: 0, maxWidth: '100%' }}>
 			<div className="card">
 				<div className="card-title">GFA 운영 체크</div>
 				<div style={{ fontSize: 12, color: '#9ca3af' }}>
@@ -3213,7 +3213,7 @@ export function GfaOperatingCheckView(props: { apiBaseUrl: string }): JSX.Elemen
 					</button>
 				))}
 			</div>
-			<div>
+			<div style={{ minWidth: 0, maxWidth: '100%' }}>
 				{stage === 'campaign' ? <AdsCampaignView apiBaseUrl={props.apiBaseUrl} kind="campaign" platform="gfa" /> : stage === 'adgroup' ? <AdsCampaignView apiBaseUrl={props.apiBaseUrl} kind="adgroup" platform="gfa" /> : <AdsCreativeView apiBaseUrl={props.apiBaseUrl} platform="gfa" />}
 			</div>
 		</div>

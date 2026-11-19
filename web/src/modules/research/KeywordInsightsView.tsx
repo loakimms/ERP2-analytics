@@ -1615,6 +1615,8 @@ export function KeywordInsightsView(props: {
 								maxDate={parseYmd(dateTo) ?? undefined}
 								customInput={<DatePickerInput id="date-from-input" aria-label="시작일" />}
 								popperPlacement="bottom-start"
+								popperClassName="app-datepicker-popper"
+								portalId="app-datepicker-portal"
 							/>
 							<span className="kw-period-sep">~</span>
 							<DatePicker
@@ -1628,6 +1630,8 @@ export function KeywordInsightsView(props: {
 								maxDate={today}
 								customInput={<DatePickerInput id="date-to-input" aria-label="종료일" />}
 								popperPlacement="bottom-start"
+								popperClassName="app-datepicker-popper"
+								portalId="app-datepicker-portal"
 							/>
 						</div>
 						<div className="kw-quick-row">

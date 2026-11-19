@@ -10,6 +10,7 @@ import main
 from db import CollectionJobRun, SessionLocal
 
 APPROVED = ("2026.11.12-purchase-query-path-basis", "20261112-1810")
+ONLINE_SALES_APPROVED = ("2026.11.19-coupang-xauth-fallback-fix", "20261119-1056")
 DEVICE = "settings-data-collection:pc-a"
 VISIT_URL = "https://sell.smartstore.naver.com/#/bizadvisor/marketing?analyticsVisitDateFrom=2026-10-01&analyticsVisitDateTo=2026-10-01"
 
@@ -117,6 +118,19 @@ class CollectorCapabilityGuardTest(unittest.TestCase):
         job = self._poll(APPROVED_HEADERS)
         self.assertEqual(job["mode"], "store_visit_path_cdp")
         self.assertEqual(job["status"], "CLAIMED")
+
+    def test_latest_host_agent_supports_online_sales_cdp_jobs(self) -> None:
+        headers = _release_headers(*ONLINE_SALES_APPROVED)
+        self._create_collector_job("sales_coupang_wing_metrics_cdp", "https://wing.coupang.com/tenants/business-insight/sales-analysis", DEVICE)
+        self._create_collector_job("sales_togle_product_stats_cdp", "https://www.togle.io/app/orders/process/sent", DEVICE)
+
+        coupang = self._poll(headers)
+        self.assertEqual(coupang["mode"], "sales_coupang_wing_metrics_cdp")
+        self.assertEqual(coupang["status"], "CLAIMED")
+
+        togle = self._poll(headers)
+        self.assertEqual(togle["mode"], "sales_togle_product_stats_cdp")
+        self.assertEqual(togle["status"], "CLAIMED")
 
     # 7: agent swapped to a legacy build while the job waits -> re-checked at dispatch
     def test_agent_change_while_queued_is_rechecked_at_dispatch(self) -> None:

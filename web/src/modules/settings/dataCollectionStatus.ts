@@ -9,7 +9,7 @@ export const UNIFIED_STATE_LABEL: Record<UnifiedState, string> = {
 	complete: '완료',
 	not_collected: '미수집',
 	running: '실행 중',
-	attention: '주의',
+	attention: '수집 필요',
 	failed: '실패',
 	stopped: '중지',
 	unknown: '확인 불가',
@@ -20,7 +20,7 @@ export const UNIFIED_STATE_TONE: Record<UnifiedState, StateTone> = {
 	unconfigured: 'muted',
 	idle: 'muted',
 	complete: 'ok',
-	not_collected: 'muted',
+	not_collected: 'warn',
 	running: 'info',
 	attention: 'warn',
 	failed: 'danger',
@@ -378,18 +378,19 @@ export function deriveTaskState(input: TaskStateInput): TaskState {
 		return input.queuedWithoutWorker ? { state: 'attention', reason: 'Worker 중지로 대기 중' } : { state: 'running', reason: '수집 중' };
 	}
 	const recovered = input.resultTitle === '이후 재수집 성공';
+	const completionTitle = input.resultTitle === '수집·저장 완료' || input.resultTitle === '수집 완료';
 	if (status === 'FAILED' && !recovered) return { state: 'failed', reason: input.resultTitle || '수집 실패' };
 	if (!recovered && (input.resultTone === 'warn' || input.resultTone === 'danger')) return { state: 'attention', reason: input.resultTitle };
-	// 중단된 실행은 끝까지 수집하지 않았으므로 같은 날 이전 성공이 있어도 '오늘 완료'로 세지 않는다.
-	if (status === 'CANCELLED') return { state: 'attention', reason: '최근 실행 사용자 중단' };
+	// 중단된 실행은 끝까지 수집하지 않았으므로 같은 날 이전 성공이 있어도 완료로 세지 않는다.
+	if (status === 'CANCELLED') return { state: 'failed', reason: '최근 실행 사용자 중단' };
 	if (input.hasCollectionError) return { state: 'attention', reason: '수집현황 계산 오류' };
 	if (input.hasPendingCollection) return { state: 'attention', reason: '추가 수집 필요' };
-	if (!input.hasLatest) return { state: 'not_collected', reason: '오늘 실행 기록 없음' };
+	if (!input.hasLatest) return { state: 'attention', reason: '미수집' };
 	if (recovered) return { state: 'complete', reason: '재수집으로 복구됨' };
-	if ((status === 'SUCCESS' || status === 'DONE') && input.resultTitle === '수집·저장 완료') {
+	if ((status === 'SUCCESS' || status === 'DONE' || status === 'SKIPPED') && completionTitle) {
 		return { state: 'complete', reason: input.resultTitle };
 	}
-	return { state: 'idle', reason: input.resultTitle || '최근 실행 완료' };
+	return { state: 'complete', reason: input.resultTitle || '추가 수집 없음' };
 }
 
 export type VersionRowState = 'required' | 'matched' | 'mismatched' | 'unknown';
@@ -448,7 +449,7 @@ export function deriveVersionCheck(input: VersionCheckInput): VersionCheck {
 	return { state, rows, indicator, needsUpdate: state === 'mismatched' && input.agentReachable };
 }
 
-export type DashboardRuntime = 'nas' | 'collector_pc' | 'manual' | 'other';
+export type DashboardRuntime = 'api' | 'cdp' | 'batch' | 'manual' | 'other';
 
 export type DashboardBucket = 'done' | 'running' | 'attention' | 'failed' | 'other';
 
@@ -473,8 +474,11 @@ export type CollectionDashboard = {
 
 export function dashboardRuntime(sourceType?: string | null, preferredRuntime?: string | null): DashboardRuntime {
 	if (sourceType === 'manual_import') return 'manual';
-	if (preferredRuntime === 'nas') return 'nas';
-	if (preferredRuntime === 'collector_pc') return 'collector_pc';
+	if (sourceType === 'server_api') return 'api';
+	if (sourceType === 'host_cdp') return 'cdp';
+	if (sourceType === 'server_batch') return 'batch';
+	if (preferredRuntime === 'nas') return 'api';
+	if (preferredRuntime === 'collector_pc') return 'cdp';
 	return 'other';
 }
 
@@ -482,7 +486,7 @@ export function dashboardBucket(task: DashboardTaskInput): DashboardBucket {
 	if (task.runtime === 'manual') return 'other';
 	if (task.state === 'running') return 'running';
 	if (task.state === 'failed') return 'failed';
-	if (task.state === 'attention') return 'attention';
+	if (task.state === 'attention' || task.state === 'not_collected') return 'attention';
 	if (task.state === 'complete' && task.hasTodaySuccess) return 'done';
 	return 'other';
 }
@@ -493,7 +497,7 @@ const CHECK_ORDER: Record<'failed' | 'running' | 'attention', number> = { failed
 
 export function summarizeCollectionDashboard(tasks: DashboardTaskInput[]): CollectionDashboard {
 	const scheduled = emptyCounts();
-	const byRuntime: Record<DashboardRuntime, DashboardCounts> = { nas: emptyCounts(), collector_pc: emptyCounts(), manual: emptyCounts(), other: emptyCounts() };
+	const byRuntime: Record<DashboardRuntime, DashboardCounts> = { api: emptyCounts(), cdp: emptyCounts(), batch: emptyCounts(), manual: emptyCounts(), other: emptyCounts() };
 	const attentionBreakdown = { pending: 0, warning: 0, workerWait: 0 };
 	const checkList: CollectionDashboard['checkList'] = [];
 	for (const task of tasks) {

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import type { HashtagAuditResponse, ShoppingTagsProduct } from './hashtagSeoTypes';
+import { seoHostCdpRequestOptions } from './seoHostCdp';
 import {
 	aggregateMatchedTags,
 	matchTopProductsToManuTags,
@@ -62,6 +63,7 @@ function fmtPct(v: number | null | undefined): string {
 	if (!Number.isFinite(v)) return '-';
 	return `${Number(v).toFixed(1)}%`;
 }
+
 
 type TagSortKey = 'recommended' | 'tag' | 'search' | 'ctr' | 'count' | 'coverage' | 'bestRank' | 'avgRank';
 type SortDir = 'asc' | 'desc';
@@ -328,8 +330,11 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 		setTopError(null);
 		setManuError(null);
 		try {
+			const searchUrl = `https://msearch.shopping.naver.com/search/all?${new URLSearchParams({ query: q }).toString()}`;
+			const cdp = await seoHostCdpRequestOptions(searchUrl);
 			const resp = await axios.get<HashtagAuditResponse>(`${api}/research/seo/hashtag-audit`, {
-				params: { keyword: q, max_products: 40, scrape_products: 12, fast: true },
+				params: { ...(cdp.params || {}), keyword: q, max_products: 40, scrape_products: 12, fast: true },
+				headers: cdp.headers,
 			});
 			const rows = Array.isArray(resp.data?.products) ? resp.data.products : [];
 			setTopProducts(rows.map((row) => ({

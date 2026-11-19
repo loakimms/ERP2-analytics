@@ -40,6 +40,37 @@ export type SalesDashboardResponse = {
 	integration_policy?: Record<string, unknown>;
 };
 
+export type SalesMallProductRow = {
+	sku_key: string;
+	product_id: number;
+	product_name: string;
+	option_name?: string | null;
+	external_item_key?: string | null;
+	source_key?: string | null;
+	source_label?: string | null;
+	sku_provided: boolean;
+	comparison_status: 'comparable' | 'sku_unprovided' | 'comparison_unavailable';
+	current: { amount: number; order_count: number; quantity: number | null; date_count: number };
+	compare: { amount: number; order_count: number; quantity: number | null; date_count: number };
+	diff: { amount: number; order_count: number; quantity: number | null; amount_pct: number | null };
+};
+
+export type SalesMallProductResponse = {
+	ok: boolean;
+	source_used: string;
+	from: string;
+	to: string;
+	compare_from?: string | null;
+	compare_to?: string | null;
+	selected_mall_key: string;
+	selected_mall?: any;
+	malls: any[];
+	current: any;
+	compare?: any | null;
+	rows: SalesMallProductRow[];
+	policy?: Record<string, unknown>;
+};
+
 export type SalesCoverageItem = {
 	date: string;
 	raw_count: number | null;
@@ -85,6 +116,26 @@ export async function fetchSalesDashboard(params: {
 		},
 	});
 	return res.data as SalesDashboardResponse;
+}
+
+export async function fetchSalesProductsByMall(params: {
+	apiBaseUrl: string;
+	from: string;
+	to: string;
+	compareFrom?: string;
+	compareTo?: string;
+	mallKey?: string;
+}): Promise<SalesMallProductResponse> {
+	const res = await axios.get(`${params.apiBaseUrl}/sales/products/by-mall`, {
+		params: {
+			date_from: params.from,
+			date_to: params.to,
+			compare_date_from: params.compareFrom || undefined,
+			compare_date_to: params.compareTo || undefined,
+			mall_key: params.mallKey || undefined,
+		},
+	});
+	return res.data as SalesMallProductResponse;
 }
 
 export async function fetchSalesCoverage(params: {

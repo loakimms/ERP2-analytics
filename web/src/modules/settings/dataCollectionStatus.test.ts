@@ -248,15 +248,16 @@ describe('deriveTaskState', () => {
 	});
 
 	it('never shows user cancellation as success', () => {
-		expect(task({ latestStatus: 'CANCELLED', resultTitle: '사용자 중단' })).toEqual({ state: 'attention', reason: '최근 실행 사용자 중단' });
+		expect(task({ latestStatus: 'CANCELLED', resultTitle: '사용자 중단' })).toEqual({ state: 'failed', reason: '최근 실행 사용자 중단' });
 	});
 
 	it('flags pending dates and handles empty history', () => {
 		expect(task({ hasPendingCollection: true }).state).toBe('attention');
-		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음' })).toEqual({ state: 'not_collected', reason: '오늘 실행 기록 없음' });
+		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음' })).toEqual({ state: 'attention', reason: '미수집' });
 		expect(task({ latestStatus: 'SUCCESS', resultTitle: '수집·저장 완료' })).toEqual({ state: 'complete', reason: '수집·저장 완료' });
+		expect(task({ latestStatus: 'SKIPPED', resultTitle: '수집 완료' })).toEqual({ state: 'complete', reason: '수집 완료' });
 		expect(UNIFIED_STATE_TONE.complete).toBe('ok');
-		expect(UNIFIED_STATE_TONE.not_collected).toBe('muted');
+		expect(UNIFIED_STATE_TONE.not_collected).toBe('warn');
 		expect(UNIFIED_STATE_TONE.idle).toBe('muted');
 	});
 
@@ -343,15 +344,16 @@ describe('summarizeCollectionDashboard', () => {
 
 	it('maps sources to runtimes like the registration counts', () => {
 		expect(dashboardRuntime('manual_import', 'web_manual')).toBe('manual');
-		expect(dashboardRuntime('server_api', 'nas')).toBe('nas');
-		expect(dashboardRuntime('host_cdp', 'collector_pc')).toBe('collector_pc');
-		expect(dashboardRuntime('server_api', null)).toBe('other');
+		expect(dashboardRuntime('server_api', 'nas')).toBe('api');
+		expect(dashboardRuntime('host_cdp', 'collector_pc')).toBe('cdp');
+		expect(dashboardRuntime('server_batch', null)).toBe('batch');
+		expect(dashboardRuntime('server_api', null)).toBe('api');
 	});
 
 	it('counts done only when today succeeded and nothing is pending', () => {
-		expect(dashboardBucket(t('a', 'nas', 'complete', '수집·저장 완료', true))).toBe('done');
-		expect(dashboardBucket(t('b', 'nas', 'attention', '추가 수집 필요', true))).toBe('attention');
-		expect(dashboardBucket(t('c', 'nas', 'not_collected', '오늘 실행 기록 없음', false))).toBe('other');
+		expect(dashboardBucket(t('a', 'api', 'complete', '수집·저장 완료', true))).toBe('done');
+		expect(dashboardBucket(t('b', 'api', 'attention', '추가 수집 필요', true))).toBe('attention');
+		expect(dashboardBucket(t('c', 'api', 'not_collected', '오늘 실행 기록 없음', false))).toBe('attention');
 	});
 
 	it('does not count a user-stopped latest run as done even if today had an earlier success', () => {
@@ -359,21 +361,21 @@ describe('summarizeCollectionDashboard', () => {
 			enabled: true, runnable: true, sourceType: 'host_cdp', active: false, latestStatus: 'CANCELLED',
 			hasLatest: true, resultTone: 'muted', resultTitle: '사용자 중단',
 		});
-		const bucket = dashboardBucket(t('v', 'collector_pc', stopped.state, stopped.reason, true));
-		expect(bucket).toBe('attention');
-		const d = summarizeCollectionDashboard([t('v', 'collector_pc', stopped.state, stopped.reason, true)]);
+		const bucket = dashboardBucket(t('v', 'cdp', stopped.state, stopped.reason, true));
+		expect(bucket).toBe('failed');
+		const d = summarizeCollectionDashboard([t('v', 'cdp', stopped.state, stopped.reason, true)]);
 		expect(d.scheduled.done).toBe(0);
-		expect(d.checkList).toEqual([{ taskId: 'v', label: 'v', bucket: 'attention', reason: '최근 실행 사용자 중단' }]);
+		expect(d.checkList).toEqual([{ taskId: 'v', label: 'v', bucket: 'failed', reason: '최근 실행 사용자 중단' }]);
 	});
 
 	it('does not treat missing history or pending dates as failure', () => {
-		expect(dashboardBucket(t('a', 'collector_pc', 'not_collected', '오늘 실행 기록 없음'))).toBe('other');
-		expect(dashboardBucket(t('b', 'collector_pc', 'attention', '추가 수집 필요'))).toBe('attention');
-		expect(dashboardBucket(t('c', 'collector_pc', 'failed', '수집 실패'))).toBe('failed');
+		expect(dashboardBucket(t('a', 'cdp', 'not_collected', '오늘 실행 기록 없음'))).toBe('attention');
+		expect(dashboardBucket(t('b', 'cdp', 'attention', '추가 수집 필요'))).toBe('attention');
+		expect(dashboardBucket(t('c', 'cdp', 'failed', '수집 실패'))).toBe('failed');
 	});
 
 	it('keeps manual uploads out of scheduled counts', () => {
-		const d = summarizeCollectionDashboard([t('m', 'manual', 'idle', '수동 업로드 전용'), t('a', 'nas', 'running', '수집 중')]);
+		const d = summarizeCollectionDashboard([t('m', 'manual', 'idle', '수동 업로드 전용'), t('a', 'api', 'running', '수집 중')]);
 		expect(d.scheduled).toEqual({ total: 1, done: 0, running: 1, attention: 0, failed: 0, other: 0 });
 		expect(d.byRuntime.manual.total).toBe(1);
 		expect(d.byRuntime.manual.other).toBe(1);
@@ -381,34 +383,34 @@ describe('summarizeCollectionDashboard', () => {
 
 	it('reproduces the live 22-task composition (17 pending, nothing failed)', () => {
 		const tasks: DashboardTaskInput[] = [
-			...Array.from({ length: 8 }, (_, i) => t(`nas-p${i}`, 'nas', 'attention', '추가 수집 필요')),
-			t('nas-draft', 'nas', 'not_collected', '오늘 실행 기록 없음'),
-			...Array.from({ length: 9 }, (_, i) => t(`pc-p${i}`, 'collector_pc', 'attention', '추가 수집 필요')),
-			...Array.from({ length: 3 }, (_, i) => t(`pc-i${i}`, 'collector_pc', 'not_collected', '오늘 실행 기록 없음')),
+			...Array.from({ length: 8 }, (_, i) => t(`api-p${i}`, 'api', 'attention', '추가 수집 필요')),
+			t('api-draft', 'api', 'not_collected', '오늘 실행 기록 없음'),
+			...Array.from({ length: 9 }, (_, i) => t(`cdp-p${i}`, 'cdp', 'attention', '추가 수집 필요')),
+			...Array.from({ length: 3 }, (_, i) => t(`cdp-i${i}`, 'cdp', 'not_collected', '오늘 실행 기록 없음')),
 			t('manual', 'manual', 'idle', '수동 업로드 전용'),
 		];
 		const d = summarizeCollectionDashboard(tasks);
-		expect(d.byRuntime.nas.total + d.byRuntime.collector_pc.total + d.byRuntime.manual.total).toBe(22);
-		expect([d.byRuntime.nas.total, d.byRuntime.collector_pc.total, d.byRuntime.manual.total]).toEqual([9, 12, 1]);
-		expect(d.scheduled).toEqual({ total: 21, done: 0, running: 0, attention: 17, failed: 0, other: 4 });
-		expect(d.attentionBreakdown).toEqual({ pending: 17, warning: 0, workerWait: 0 });
-		expect(d.checkList).toHaveLength(17);
+		expect(d.byRuntime.api.total + d.byRuntime.cdp.total + d.byRuntime.manual.total).toBe(22);
+		expect([d.byRuntime.api.total, d.byRuntime.cdp.total, d.byRuntime.manual.total]).toEqual([9, 12, 1]);
+		expect(d.scheduled).toEqual({ total: 21, done: 0, running: 0, attention: 21, failed: 0, other: 0 });
+		expect(d.attentionBreakdown).toEqual({ pending: 17, warning: 4, workerWait: 0 });
+		expect(d.checkList).toHaveLength(21);
 	});
 
 	it('splits attention reasons and orders the check list failed, running, attention', () => {
 		const d = summarizeCollectionDashboard([
-			t('p', 'nas', 'attention', '추가 수집 필요'),
-			t('w', 'collector_pc', 'attention', 'Worker 중지로 대기 중'),
-			t('x', 'collector_pc', 'attention', '부분 수집'),
-			t('r', 'collector_pc', 'running', '수집 중'),
-			t('f', 'nas', 'failed', '수집 실패'),
-			t('d', 'nas', 'complete', '수집·저장 완료', true),
+			t('p', 'api', 'attention', '추가 수집 필요'),
+			t('w', 'cdp', 'attention', 'Worker 중지로 대기 중'),
+			t('x', 'cdp', 'attention', '부분 수집'),
+			t('r', 'cdp', 'running', '수집 중'),
+			t('f', 'api', 'failed', '수집 실패'),
+			t('d', 'api', 'complete', '수집·저장 완료', true),
 		]);
 		expect(d.attentionBreakdown).toEqual({ pending: 1, warning: 1, workerWait: 1 });
 		expect(d.checkList.map((c) => c.taskId)).toEqual(['f', 'r', 'p', 'w', 'x']);
 		expect(d.scheduled).toEqual({ total: 6, done: 1, running: 1, attention: 3, failed: 1, other: 0 });
-		const sum = (k: 'nas' | 'collector_pc') => d.byRuntime[k].done + d.byRuntime[k].running + d.byRuntime[k].attention + d.byRuntime[k].failed + d.byRuntime[k].other;
-		expect(sum('nas')).toBe(d.byRuntime.nas.total);
-		expect(sum('collector_pc')).toBe(d.byRuntime.collector_pc.total);
+		const sum = (k: 'api' | 'cdp') => d.byRuntime[k].done + d.byRuntime[k].running + d.byRuntime[k].attention + d.byRuntime[k].failed + d.byRuntime[k].other;
+		expect(sum('api')).toBe(d.byRuntime.api.total);
+		expect(sum('cdp')).toBe(d.byRuntime.cdp.total);
 	});
 });

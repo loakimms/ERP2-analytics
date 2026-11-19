@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.11.15-online-sales-togle-filter-fix';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261115-2325';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.11.19-coupang-xauth-fallback-fix';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261119-1056';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -21,6 +21,8 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.11.14-online-sales-auto-collection', manageNo: '20261114-1635' },
 	{ version: '2026.11.15-online-sales-cdp-release-fix', manageNo: '20261115-2245' },
 	{ version: '2026.11.15-online-sales-togle-filter-fix', manageNo: '20261115-2325' },
+	{ version: '2026.11.19-coupang-login-click-fix', manageNo: '20261119-0920' },
+	{ version: '2026.11.19-coupang-xauth-fallback-fix', manageNo: '20261119-1056' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =

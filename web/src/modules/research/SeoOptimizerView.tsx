@@ -3,6 +3,7 @@ import axios from 'axios';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { CategoryPickerManual, type CategoryValue } from './CategoryPickerManual';
+import { seoHostCdpRequestOptions } from './seoHostCdp';
 import {
 	buildLiveCombos,
 	buildTokenMetrics,
@@ -102,6 +103,7 @@ function formatPct(v: number | null | undefined): string {
 	if (v == null || Number.isNaN(v)) return '-';
 	return `${v.toFixed(2)}%`;
 }
+
 
 export function SeoOptimizerView(props: { apiBaseUrl: string }): JSX.Element {
 	const api = props.apiBaseUrl;
@@ -701,8 +703,11 @@ export function SeoOptimizerView(props: { apiBaseUrl: string }): JSX.Element {
 
 		setRunning(true);
 		try {
+			const searchUrl = `https://msearch.shopping.naver.com/search/all?${new URLSearchParams({ query: mk }).toString()}`;
+			const cdp = await seoHostCdpRequestOptions(searchUrl);
 			const resp = await axios.post<TitleOptimizerResponse>(`${api}/research/seo/title-optimizer`, null, {
 				params: {
+					...(cdp.params || {}),
 					product_name: pn,
 					main_keyword: mk,
 					category_id: selectedCategory.id,
@@ -715,6 +720,7 @@ export function SeoOptimizerView(props: { apiBaseUrl: string }): JSX.Element {
 					max_tokens_total: 8,
 					include_autocomplete: includeAutocomplete,
 				},
+				headers: cdp.headers,
 			});
 			setResult(resp.data);
 		} catch (e: any) {
@@ -837,12 +843,18 @@ export function SeoOptimizerView(props: { apiBaseUrl: string }): JSX.Element {
 								onChange={(d) => d && setDateFrom(d)}
 								className="input"
 								dateFormat="yyyy-MM-dd"
+								popperPlacement="bottom-start"
+								popperClassName="app-datepicker-popper"
+								portalId="app-datepicker-portal"
 							/>
 							<DatePicker
 								selected={dateTo}
 								onChange={(d) => d && setDateTo(d)}
 								className="input"
 								dateFormat="yyyy-MM-dd"
+								popperPlacement="bottom-start"
+								popperClassName="app-datepicker-popper"
+								portalId="app-datepicker-portal"
 							/>
 						</div>
 					</div>

@@ -295,16 +295,16 @@ function getCollectorWorkerDeviceId(): string {
 }
 
 const sourceLabel: Record<string, string> = {
-	server_api: 'NAS API',
-	server_batch: 'NAS 배치',
-	host_cdp: 'Collector PC/CDP',
+	server_api: 'API',
+	server_batch: '배치',
+	host_cdp: 'CDP',
 	manual_import: '수동 업로드',
 };
 
-const runtimeLabel: Record<string, string> = {
+const environmentLabel: Record<'local' | 'nas' | 'unknown', string> = {
+	local: '로컬',
 	nas: 'NAS',
-	collector_pc: 'PC',
-	web_manual: '수동',
+	unknown: '환경 확인 불가',
 };
 
 const activeCollectionStatuses = new Set(['STARTED', 'RUNNING', 'POLLING', 'QUEUED', 'CLAIMED']);
@@ -540,18 +540,19 @@ function VersionRows(props: { check: VersionCheck }): JSX.Element {
 const DASHBOARD_METRICS: Array<{ bucket: Exclude<DashboardBucket, 'other'>; label: string; tone: BadgeTone }> = [
 	{ bucket: 'done', label: '오늘 완료', tone: 'ok' },
 	{ bucket: 'running', label: '현재 실행 중', tone: 'info' },
-	{ bucket: 'attention', label: '확인 필요', tone: 'warn' },
+	{ bucket: 'attention', label: '수집 필요', tone: 'warn' },
 	{ bucket: 'failed', label: '오늘 실패', tone: 'danger' },
 ];
 
 const DASHBOARD_RUNTIME_ROWS: Array<{ runtime: keyof CollectionDashboard['byRuntime']; label: string }> = [
-	{ runtime: 'nas', label: 'NAS' },
-	{ runtime: 'collector_pc', label: 'PC' },
+	{ runtime: 'api', label: 'API' },
+	{ runtime: 'cdp', label: 'CDP' },
+	{ runtime: 'batch', label: '배치' },
 	{ runtime: 'manual', label: '수동 업로드' },
 	{ runtime: 'other', label: '기타' },
 ];
 
-const DASHBOARD_BUCKET_LABEL: Record<DashboardBucket, string> = { done: '오늘 완료', running: '현재 실행 중', attention: '확인 필요', failed: '오늘 실패', other: '기타' };
+const DASHBOARD_BUCKET_LABEL: Record<DashboardBucket, string> = { done: '오늘 완료', running: '현재 실행 중', attention: '수집 필요', failed: '오늘 실패', other: '기타' };
 
 function dashboardMetricCaption(bucket: Exclude<DashboardBucket, 'other'>, dashboard: CollectionDashboard): string {
 	if (bucket === 'done') return '오늘 성공 실행이 있고 추가 수집이 남지 않은 수집기';
@@ -560,10 +561,10 @@ function dashboardMetricCaption(bucket: Exclude<DashboardBucket, 'other'>, dashb
 	const b = dashboard.attentionBreakdown;
 	const parts = [
 		b.pending ? `추가 수집 필요 ${b.pending}` : '',
-		b.warning ? `부분 실패·경고 ${b.warning}` : '',
+		b.warning ? `미수집·추가 수집 필요 ${b.warning}` : '',
 		b.workerWait ? `Worker 중지로 대기 ${b.workerWait}` : '',
 	].filter(Boolean);
-	return parts.length ? parts.join(' · ') : '확인이 필요한 수집기 없음';
+	return parts.length ? parts.join(' · ') : '수집할 대상이 남은 수집기 없음';
 }
 
 function CollectionDashboardPanel(props: {
@@ -615,7 +616,7 @@ function CollectionDashboardPanel(props: {
 				})}
 			</div>
 			<div style={{ fontSize: 12, color: TEXT_SECONDARY }}>
-				기타 {s.other}: 오늘 실행 기록 없음 · 비활성 · 직접 실행 미연결 · 사용자 중단 등
+				기타 {s.other}: 비활성 · 직접 실행 미연결 · 수동 업로드 등
 			</div>
 			<table data-testid="dashboard-runtime-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, color: '#cbd5e1' }}>
 				<thead>
@@ -624,7 +625,7 @@ function CollectionDashboardPanel(props: {
 						<th style={{ padding: '4px 6px' }}>전체</th>
 						<th style={{ padding: '4px 6px' }}>오늘 완료</th>
 						<th style={{ padding: '4px 6px' }}>실행 중</th>
-						<th style={{ padding: '4px 6px' }}>확인 필요</th>
+						<th style={{ padding: '4px 6px' }}>수집 필요</th>
 						<th style={{ padding: '4px 6px' }}>오늘 실패</th>
 					</tr>
 				</thead>
@@ -2222,10 +2223,11 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	}, [accessMode]);
 
 	const summary = useMemo(() => {
-		const nas = tasks.filter((t) => t.preferred_runtime === 'nas').length;
-		const collector = tasks.filter((t) => t.preferred_runtime === 'collector_pc').length;
+		const api = tasks.filter((t) => t.source_type === 'server_api').length;
+		const cdp = tasks.filter((t) => t.source_type === 'host_cdp').length;
+		const batch = tasks.filter((t) => t.source_type === 'server_batch').length;
 		const manual = tasks.filter((t) => t.source_type === 'manual_import').length;
-		return { total: tasks.length, nas, collector, manual };
+		return { total: tasks.length, api, cdp, batch, manual };
 	}, [tasks]);
 	const latestSuccessByTask = useMemo(() => {
 		const map = new Map<string, CollectionJob>();
@@ -2822,8 +2824,9 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				<div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, color: TEXT_SECONDARY }} data-testid="collection-type-counts">
 					<span>유형별 등록</span>
 					<span>전체 {summary.total}</span>
-					<span>NAS {summary.nas}</span>
-					<span>PC {summary.collector}</span>
+					<span>API {summary.api}</span>
+					<span>CDP {summary.cdp}</span>
+					<span>배치 {summary.batch}</span>
 					<span>수동 업로드 {summary.manual}</span>
 				</div>
 				{accessMode === 'unknown' ? <div style={alertStyle('warn')}>접속 환경을 판별하지 못해 NAS 작업 실행이 제한될 수 있습니다.</div> : null}
@@ -3117,8 +3120,11 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										</div>
 									</div>
 									<div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-										<span style={badgeStyle('muted')} title={sourceLabel[task.source_type] || task.source_type}>
-											{runtimeLabel[String(task.preferred_runtime || '')] || task.preferred_runtime || '미정'}
+										<span style={badgeStyle(accessMode === 'nas' ? 'ok' : accessMode === 'local' ? 'warn' : 'danger')} title={accessModeLabel}>
+											{environmentLabel[accessMode]}
+										</span>
+										<span style={badgeStyle('muted')} title={task.source_type}>
+											{sourceLabel[task.source_type] || task.source_type || '방식 미정'}
 										</span>
 										<StateBadge state={unified.state} reason={unified.reason} />
 									</div>
@@ -3454,7 +3460,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 											{latest?.status ? ` · ${jobStatusLabel(latest.status)}` : ''}
 										</div>
 										<div style={{ color: TEXT_SECONDARY }}>
-											실행 환경: {runtimeLabel[String(task.preferred_runtime || '')] || task.preferred_runtime || '미정'} · {sourceLabel[task.source_type] || task.source_type}
+											실행 환경: {environmentLabel[accessMode]} · 수집 방식: {sourceLabel[task.source_type] || task.source_type}
 											{task.schedule_enabled && task.schedule_time ? ` · 매일 ${task.schedule_time} 자동 실행` : ' · 자동 실행 꺼짐'}
 										</div>
 										{runDisabledReason && canRunInCurrentAccess ? <div style={{ color: TEXT_SECONDARY }}>{runDisabledReason}</div> : null}

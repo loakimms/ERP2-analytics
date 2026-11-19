@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import DatePicker from 'react-datepicker';
 import { registerLocale } from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
@@ -103,6 +103,11 @@ type Props = {
 export function AdsDateControls(props: Props): JSX.Element {
 	const [open, setOpen] = useState(false);
 	const [compareOpen, setCompareOpen] = useState(false);
+	const rootRef = useRef<HTMLDivElement | null>(null);
+	const rangeButtonRef = useRef<HTMLButtonElement | null>(null);
+	const compareButtonRef = useRef<HTMLButtonElement | null>(null);
+	const [rangePopoverStyle, setRangePopoverStyle] = useState<React.CSSProperties>({});
+	const [comparePopoverStyle, setComparePopoverStyle] = useState<React.CSSProperties>({});
 	const value = props.value ?? loadAdsDateState();
 	const persistState = (s: AdsDateState) => {
 		if (props.persist !== false) saveAdsDateState(s);
@@ -155,6 +160,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 	const toggleOpen = () => {
 		const next = !open;
 		setOpen(next);
+		if (next) setCompareOpen(false);
 		if (next) {
 			const r = normalizeRange(value.range);
 			setDraft(value);
@@ -189,6 +195,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 
 	const openCompareModal = () => {
 		const cr = resolveCompareRange(normalizeRange(value.range), value.compareMode, value.compareRange);
+		setOpen(false);
 		setCompareDraftStart(cr.from);
 		setCompareDraftEnd(cr.to);
 		const endM = startOfMonth(cr.to);
@@ -249,8 +256,53 @@ export function AdsDateControls(props: Props): JSX.Element {
 		return `${unit} · 비교기간: ${formatRangeLabel(pr)}`;
 	}, [value.range, value.compareMode, value.compareRange, props.fixedCompareLabel]);
 
+	const updatePopoverFrame = useCallback((anchor: HTMLElement | null, preferredWidth: number, setStyle: (style: React.CSSProperties) => void) => {
+		if (typeof window === 'undefined' || !anchor) return;
+		const rect = anchor.getBoundingClientRect();
+		const viewportWidth = Math.max(320, window.innerWidth || document.documentElement.clientWidth || 1024);
+		const viewportHeight = Math.max(360, window.innerHeight || document.documentElement.clientHeight || 768);
+		const margin = 20;
+		const gap = 10;
+		const width = Math.max(280, Math.min(preferredWidth, viewportWidth - margin * 2));
+		const maxLeft = Math.max(margin, viewportWidth - width - margin);
+		const left = Math.min(Math.max(rect.right - width, margin), maxLeft);
+		let top = rect.bottom + gap;
+		let maxHeight = viewportHeight - top - margin;
+		const spaceAbove = rect.top - margin - gap;
+		if (maxHeight < 320 && spaceAbove > maxHeight) {
+			maxHeight = Math.min(spaceAbove, viewportHeight - margin * 2);
+			top = Math.max(margin, rect.top - gap - maxHeight);
+		}
+		maxHeight = Math.max(280, Math.min(maxHeight, viewportHeight - margin * 2));
+		setStyle({ left, top, width, maxHeight });
+	}, []);
+
+	useLayoutEffect(() => {
+		if (!open) return;
+		const update = () => updatePopoverFrame(rangeButtonRef.current ?? rootRef.current, 980, setRangePopoverStyle);
+		update();
+		window.addEventListener('resize', update);
+		window.addEventListener('scroll', update, true);
+		return () => {
+			window.removeEventListener('resize', update);
+			window.removeEventListener('scroll', update, true);
+		};
+	}, [open, updatePopoverFrame]);
+
+	useLayoutEffect(() => {
+		if (!compareOpen) return;
+		const update = () => updatePopoverFrame(compareButtonRef.current ?? rootRef.current, 560, setComparePopoverStyle);
+		update();
+		window.addEventListener('resize', update);
+		window.addEventListener('scroll', update, true);
+		return () => {
+			window.removeEventListener('resize', update);
+			window.removeEventListener('scroll', update, true);
+		};
+	}, [compareOpen, updatePopoverFrame]);
+
 	return (
-		<div className="ads-controls">
+		<div className="ads-controls" ref={rootRef}>
 			<div className="ads-controls-left">
 				<div className="ads-controls-title">기간</div>
 				<div className="ads-controls-sub">{compareLabel}</div>
@@ -266,6 +318,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 					className="ads-range-btn"
 					onClick={toggleOpen}
 					aria-label="date-range"
+					ref={rangeButtonRef}
 				>
 					{(() => {
 						const r = normalizeRange(value.range);
@@ -298,6 +351,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 						persistState(next);
 						if (v === 'custom') {
 							const cr = normalizeRange(customRange ?? shiftRange(normalizeRange(value.range), 'prev_day'));
+							setOpen(false);
 							setCompareDraftStart(cr.from);
 							setCompareDraftEnd(cr.to);
 							setCompareOpen(true);
@@ -318,6 +372,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 						onClick={openCompareModal}
 						aria-label="compare-date-range"
 						title="비교 기간 직접 설정"
+						ref={compareButtonRef}
 					>
 						비교기간 설정
 					</button>
@@ -325,7 +380,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 			</div>
 
 			{open && (
-				<div className="ads-range-popover" role="dialog" aria-label="기간 선택">
+				<div className="ads-range-popover" role="dialog" aria-label="기간 선택" style={rangePopoverStyle}>
 					<div className="ads-range-popover-body">
 						<div className="ads-presets">
 							<div className="ads-presets-col">
@@ -474,7 +529,7 @@ export function AdsDateControls(props: Props): JSX.Element {
 			)}
 
 			{compareOpen && (
-				<div className="ads-range-popover" role="dialog" aria-label="비교 기간 선택">
+				<div className="ads-range-popover" role="dialog" aria-label="비교 기간 선택" style={comparePopoverStyle}>
 					<div className="ads-range-popover-body" style={{ maxWidth: 520 }}>
 						<div className="ads-calendar">
 							<div className="ads-calendar-head">

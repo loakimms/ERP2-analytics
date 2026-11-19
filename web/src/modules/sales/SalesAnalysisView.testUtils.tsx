@@ -24,11 +24,45 @@ export function mockSalesAnalysisApi(): void {
 					ok: true,
 					from: '2026-03-01',
 					to: '2026-03-14',
-					source_used: 'commerce_orders',
+					source_used: 'integrated',
 					totals: { amount: 10000, order_count: 1, quantity: 1, refund_amount: 0 },
 					daily: [{ date: '2026-03-14', amount: 10000, order_count: 1, quantity: 1, product_count: 1, refund_amount: 0 }],
-					products: [{ product_id: 1, product_name: '테스트 상품', amount: 10000, order_count: 1, quantity: 1 }],
+					products: [{ product_id: 0, product_name: '스마트스토어', mall_name: '스마트스토어', amount: 10000, order_count: 1, quantity: 1, applied_sources: ['스마트스토어 직접수집'] }],
+					malls: [
+						{ mall_key: 'smartstore', mall_name: '스마트스토어', amount: 10000, order_count: 1, quantity: 1, sources: { smartstore_direct: '스마트스토어 직접수집' } },
+						{ mall_key: 'beauty_etc', mall_name: 'R)기타 미용실', amount: 1200, order_count: 1, quantity: 1, sources: { togle_daily: '토글 ZIP 보완' } },
+					],
 					categories: [],
+				},
+			});
+		}
+		if (u.includes('/sales/products/by-mall')) {
+			return Promise.resolve({
+				data: {
+					ok: true,
+					source_used: 'integrated_sku_by_mall',
+					from: '2026-03-01',
+					to: '2026-03-14',
+					selected_mall_key: 'smartstore',
+					selected_mall: { mall_key: 'smartstore', mall_name: '스마트스토어', amount: 10000, order_count: 1, quantity: 1, sku_amount: 10000, sku_quantity: 1, sku_days: 1, sku_unprovided_amount: 0 },
+					malls: [{ mall_key: 'smartstore', mall_name: '스마트스토어', amount: 10000 }],
+					current: {},
+					compare: { selected_mall: { amount: 8000 } },
+					rows: [
+						{
+							sku_key: 'smartstore|sku-1',
+							product_id: 1,
+							product_name: '테스트 상품',
+							option_name: '옵션',
+							external_item_key: 'sku-1',
+							source_label: '스마트스토어 직접수집',
+							sku_provided: true,
+							comparison_status: 'comparable',
+							current: { amount: 10000, order_count: 1, quantity: 1, date_count: 1 },
+							compare: { amount: 8000, order_count: 1, quantity: 1, date_count: 1 },
+							diff: { amount: 2000, order_count: 0, quantity: 0, amount_pct: 25 },
+						},
+					],
 				},
 			});
 		}

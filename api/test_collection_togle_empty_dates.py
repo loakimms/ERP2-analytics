@@ -43,7 +43,7 @@ class TogleConfirmedEmptyDatesTest(unittest.TestCase):
             db.query(NaverCommerceProductSalesDaily).delete()
             db.commit()
 
-    def _seed_confirmed_empty_job(self) -> None:
+    def _seed_confirmed_empty_job(self, *, status: str = "SUCCESS", error: str | None = None) -> None:
         no_data = [d.isoformat() for d in days(EMPTY_START, date(2026, 8, 12))]
         excluded = ["2026-08-13"]
         detail = {
@@ -69,12 +69,13 @@ class TogleConfirmedEmptyDatesTest(unittest.TestCase):
                     task_id="sales_togle_product_stats",
                     run_mode="schedule",
                     source_type="host_cdp",
-                    status="SUCCESS",
+                    status=status,
                     target_date=date(2026, 8, 13),
                     date_from=EMPTY_START,
                     date_to=date(2026, 8, 13),
                     rows_written=0,
                     detail_json=json.dumps(detail),
+                    error=error,
                 )
             )
             db.commit()
@@ -116,6 +117,25 @@ class TogleConfirmedEmptyDatesTest(unittest.TestCase):
 
     def test_confirmed_empty_dates_do_not_create_default_togle_job(self) -> None:
         self._seed_confirmed_empty_job()
+        self._seed_rows()
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                pending = _collection_pending_summary(db, "sales_togle_product_stats")
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+        self.assertFalse(pending["has_pending"])
+        self.assertEqual(payload.mode, TOGLE_NO_MISSING_DEFAULT_MODE)
+
+    def test_failed_no_db_rows_saved_with_confirmed_empty_dates_is_counted(self) -> None:
+        self._seed_confirmed_empty_job(status="FAILED", error="no_db_rows_saved")
+        self._seed_rows()
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                pending = _collection_pending_summary(db, "sales_togle_product_stats")
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+        self.assertFalse(pending["has_pending"])
+        self.assertEqual(payload.mode, TOGLE_NO_MISSING_DEFAULT_MODE)
+
+    def test_togle_missing_scan_starts_from_togle_source_not_other_sales_sources(self) -> None:
         self._seed_rows()
         with patch("main._today_kst", return_value=TODAY):
             with SessionLocal() as db:

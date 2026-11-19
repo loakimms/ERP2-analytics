@@ -362,7 +362,7 @@ const SUB_MENUS: Record<ActiveMenu, SubMenuConfig[]> = {
 		{ id: 'purchase-keywords', label: '구매 키워드 분석' },
 	],
 	'menu7-sales': [
-		{ id: 'sales-dashboard', label: '상품별 판매 현황' },
+		{ id: 'sales-dashboard', label: '채널별 매출 현황' },
 		{ id: 'sales-visit', label: '유입 분석' },
 	],
 	'menu8-review-qa': [
@@ -625,7 +625,7 @@ const SUB_ROUTE_DEFS: SubRoute[] = [
 	{ menu: 'menu1-dashboard', sub: 'ai-logs', label: '검증/설명 로그', path: subPath('ai-logs') },
 	{ menu: 'menu2-performance', sub: 'ads-keywords', label: '광고 검색어 분석', path: subPath('ads-keywords') },
 	{ menu: 'menu2-performance', sub: 'purchase-keywords', label: '구매 키워드 분석', path: subPath('purchase-keywords') },
-	{ menu: 'menu7-sales', sub: 'sales-dashboard', label: '상품별 판매 현황', path: subPath('sales-dashboard') },
+	{ menu: 'menu7-sales', sub: 'sales-dashboard', label: '채널별 매출 현황', path: subPath('sales-dashboard') },
 	{ menu: 'menu7-sales', sub: 'sales-visit', label: '유입 분석', path: subPath('sales-visit') },
 	{ menu: 'menu7-sales', sub: 'sales-product-detail', label: '상품 판매 상세', path: subPath('sales-product-detail') },
 	{ menu: 'menu8-review-qa', sub: 'review-management', label: '리뷰 관리', path: subPath('review-management') },
@@ -692,6 +692,7 @@ function resolveActive(pathname: string): { activeMenu: ActiveMenu; activeSub: S
 	if (legacy === 'search-overview') return { activeMenu: 'menu4-rank', activeSub: 'search-overview' };
 	if (legacy === 'research-keyword') return { activeMenu: 'menu5-research', activeSub: 'research-product' };
 	if (legacy === 'analytics/settings' || legacy === 'analytics/settings/') return { activeMenu: 'menu6-settings', activeSub: 'settings-category-dict' };
+	if (legacy.startsWith('analytics/sales/products')) return { activeMenu: 'menu7-sales', activeSub: 'sales-dashboard' };
 	// sales detail(query 기반)도 판매 분석 메뉴로 유지
 	if (legacy.startsWith('analytics/sales/product')) return { activeMenu: 'menu7-sales', activeSub: 'sales-dashboard' };
 	return { activeMenu: 'menu4-rank', activeSub: 'search-tracking' };
