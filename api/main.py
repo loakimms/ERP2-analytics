@@ -67231,6 +67231,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.19-host-agent-updater-task-fix", "20261119-1359"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
+    ("2026.11.19-coupang-xauth-submit-fix", "20261119-1545"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}

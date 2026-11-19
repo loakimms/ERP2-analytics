@@ -64,7 +64,6 @@ function fmtPct(v: number | null | undefined): string {
 	return `${Number(v).toFixed(1)}%`;
 }
 
-
 type TagSortKey = 'recommended' | 'tag' | 'search' | 'ctr' | 'count' | 'coverage' | 'bestRank' | 'avgRank';
 type SortDir = 'asc' | 'desc';
 

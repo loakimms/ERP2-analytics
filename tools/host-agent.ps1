@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.19-host-agent-updater-task-fix"
-$AgentManageNo = "20261119-1359"
+$AgentVersion = "2026.11.19-coupang-xauth-submit-fix"
+$AgentManageNo = "20261119-1545"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -3091,10 +3091,39 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
     });
     return { button: candidates[0] || null, candidates: candidates.slice(0, 8).map(describe), passwordRect: pr ? { x: Math.round(pr.x), y: Math.round(pr.y), w: Math.round(pr.width), h: Math.round(pr.height) } : null };
   };
+  const trySubmitFilledLoginForm = async (loginSearch) => {
+    const passwordInput = document.querySelector("input[type='password'], input[autocomplete='current-password']");
+    if (!passwordInput || !visible(passwordInput) || !String(passwordInput.value || "").trim()) return null;
+    const userInput = Array.from(document.querySelectorAll("input")).find((el) => {
+      if (!visible(el) || el === passwordInput) return false;
+      const type = String(el.getAttribute?.("type") || "").toLowerCase();
+      const name = compact(String(el.getAttribute?.("name") || "") + " " + String(el.getAttribute?.("id") || "") + " " + String(el.getAttribute?.("autocomplete") || ""));
+      return /^(|text|email|tel|search)$/.test(type) && /id|user|login|email|아이디/i.test(name + compact(String(el.getAttribute?.("placeholder") || ""))) && String(el.value || "").trim();
+    });
+    if (!userInput) return null;
+    const form = passwordInput.closest?.("form") || userInput.closest?.("form") || null;
+    const submitButton = loginSearch?.button || form?.querySelector?.("button[type='submit'],input[type='submit'],button,[role='button']");
+    mark("coupang_login_auto_submit_attempt", { button: describe(submitButton), passwordRect: loginSearch?.passwordRect || null });
+    try { passwordInput.focus(); } catch (e) {}
+    try { passwordInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true })); } catch (e) {}
+    try { passwordInput.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true })); } catch (e) {}
+    try {
+      if (form && typeof form.requestSubmit === "function") {
+        if (submitButton && submitButton.tagName && /BUTTON|INPUT/i.test(submitButton.tagName)) form.requestSubmit(submitButton);
+        else form.requestSubmit();
+      }
+    } catch (e) {}
+    try { if (submitButton && typeof submitButton.click === "function") submitButton.click(); } catch (e) {}
+    try { if (form) form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); } catch (e) {}
+    await sleep(2200);
+    return fail({ human_action_required: true, human_action_reason: "login_auto_submitted_retry", error: "login_auto_submitted_retry", login_auto_submitted: true, login_click_required: false, login_click_source: "filled_form_auto_submit", stage_log: stageLog });
+  };
   const fail = (extra) => Object.assign({ ok: false, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "coupang_wing_sales_excel_cdp" }, extra);
   const bodyText = String(document.body?.innerText || "");
   if (/xauth\.coupang\.com|로그인|아이디|비밀번호/i.test(location.href + " " + bodyText.slice(0, 800))) {
     const loginSearch = findLoginButton();
+    const autoSubmitResult = await trySubmitFilledLoginForm(loginSearch);
+    if (autoSubmitResult) return autoSubmitResult;
     const loginButton = loginSearch.button;
     if (loginButton && visible(loginButton)) {
       try { loginButton.scrollIntoView({ block: "center", inline: "center" }); } catch (e) {}
@@ -3110,8 +3139,8 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
       const passwordInput = document.querySelector("input[type='password'], input[autocomplete='current-password']");
       const pr = passwordInput && visible(passwordInput) ? passwordInput.getBoundingClientRect() : null;
       const xauthDomBlind = !pr && loginSearch.candidates.length === 0 && /xauth\.coupang\.com|Sign\s*in\s*to\s*seller/i.test(location.href + " " + bodyText.slice(0, 1200));
-      const x0 = pr ? (pr.left + pr.width / 2) : (xauthDomBlind ? (window.innerWidth / 2 - 72) : (window.innerWidth / 2));
-      const y0 = pr ? (pr.bottom + 37) : (xauthDomBlind ? Math.max(260, Math.min(340, window.innerHeight * 0.47)) : Math.min(360, window.innerHeight * 0.55));
+      const x0 = pr ? (pr.left + pr.width / 2) : (window.innerWidth / 2);
+      const y0 = pr ? (pr.bottom + 82) : (xauthDomBlind ? Math.max(340, Math.min(520, window.innerHeight * 0.56)) : Math.min(460, window.innerHeight * 0.62));
       const x = Math.max(1, Math.min(window.innerWidth - 1, x0));
       const y = Math.max(1, Math.min(window.innerHeight - 1, y0));
       const hit = elementAt(x, y);

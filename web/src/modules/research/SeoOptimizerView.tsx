@@ -104,7 +104,6 @@ function formatPct(v: number | null | undefined): string {
 	return `${v.toFixed(2)}%`;
 }
 
-
 export function SeoOptimizerView(props: { apiBaseUrl: string }): JSX.Element {
 	const api = props.apiBaseUrl;
 	const SCORE_WEIGHTS: ScoreWeights = { search: 0.6, freq: 0.3, ctr: 0.1 };

@@ -1,13 +1,13 @@
 # Analytics master lock (immutable tag source of truth)
 # - 운영/개발 모두 analytics_master 스택은 이 파일의 ANALYTICS_IMAGE_TAG만 따른다.
 # - 같은 태그로 재빌드 금지(빌드마다 새 태그).
-ANALYTICS_IMAGE_TAG=analytics_20261113_180143
+ANALYTICS_IMAGE_TAG=analytics_20261119_161438
 
 # web/version.json 증거(빌드 시 주입)
-VITE_APP_VERSION=analytics_20261113_180143
-VITE_IMAGE_TAG=analytics_20261113_180143
-ANALYTICS_BUILD_TIME=2026-11-13T18:01:50
-ANALYTICS_GIT_SHA=2d745a3
+VITE_APP_VERSION=analytics_20261119_161438
+VITE_IMAGE_TAG=analytics_20261119_161438
+ANALYTICS_BUILD_TIME=2026-11-19T16:14:44
+ANALYTICS_GIT_SHA=3b62c1d
 
 # Firebase Auth 토큰 검증용 (비밀이 아닌 project id)
 FIREBASE_PROJECT_ID=money-management-e380f
