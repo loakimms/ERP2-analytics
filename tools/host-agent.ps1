@@ -1,4 +1,4 @@
-﻿param(
+param(
 	[int]$Port = 9230,
 	[int]$CdpPort = 9223,
 	[string]$UserDataDir = (Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostChrome"),
@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.19-coupang-xauth-fallback-fix"
-$AgentManageNo = "20261119-1056"
+$AgentVersion = "2026.11.19-host-agent-updater-task-fix"
+$AgentManageNo = "20261119-1359"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -218,6 +218,9 @@ $pwsh
 `$installer = @'
 $tmp
 '@
+`$updateUrl = @'
+$($uri.AbsoluteUri)
+'@
 `$installedAgent = @'
 $installedAgent
 '@
@@ -232,7 +235,7 @@ function Write-UpdateLog([string]`$message) {
 try {
   Start-Sleep -Seconds 1
   Write-UpdateLog "installer start"
-  & `$pwsh -NoProfile -ExecutionPolicy Bypass -File `$installer -Port `$port -CdpPort `$cdpPort -NoPause *> `$logPath
+  & `$pwsh -NoProfile -ExecutionPolicy Bypass -File `$installer -Port `$port -CdpPort `$cdpPort -UpdateUrl `$updateUrl -NoPause *> `$logPath
   if (`$LASTEXITCODE -ne 0) { throw ("installer_exit_" + `$LASTEXITCODE) }
   Write-UpdateLog "installer done"
   try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/collector/background/stop" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("background stop ignored: " + `$_.Exception.Message) }

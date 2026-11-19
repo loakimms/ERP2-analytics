@@ -10,7 +10,7 @@ import main
 from db import CollectionJobRun, SessionLocal
 
 APPROVED = ("2026.11.12-purchase-query-path-basis", "20261112-1810")
-ONLINE_SALES_APPROVED = ("2026.11.19-coupang-xauth-fallback-fix", "20261119-1056")
+ONLINE_SALES_APPROVED = ("2026.11.19-host-agent-updater-task-fix", "20261119-1359")
 DEVICE = "settings-data-collection:pc-a"
 VISIT_URL = "https://sell.smartstore.naver.com/#/bizadvisor/marketing?analyticsVisitDateFrom=2026-10-01&analyticsVisitDateTo=2026-10-01"
 

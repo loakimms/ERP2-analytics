@@ -144,6 +144,15 @@ class TogleConfirmedEmptyDatesTest(unittest.TestCase):
         self.assertFalse(pending["has_pending"])
         self.assertEqual(payload.mode, TOGLE_NO_MISSING_DEFAULT_MODE)
 
+    def test_togle_default_collection_does_not_include_today(self) -> None:
+        self._seed_rows(missing_togle_date=TODAY)
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                pending = _collection_pending_summary(db, "sales_togle_product_stats")
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+        self.assertFalse(pending["has_pending"])
+        self.assertEqual(payload.mode, TOGLE_NO_MISSING_DEFAULT_MODE)
+
     def test_actual_missing_date_is_kept_without_confirmed_empty_prefix(self) -> None:
         missing = date(2026, 9, 10)
         self._seed_confirmed_empty_job()

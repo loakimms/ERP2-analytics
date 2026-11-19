@@ -16893,10 +16893,6 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         scan_from = target
     else:
         target = _today_kst() - timedelta(days=1)
-        if task_id == "sales_togle_product_stats":
-            # 토글 출고내역서는 엑셀의 주문일시로 저장한다. 자동 수집도 주문일 기준
-            # 미수집 날짜를 채우므로, 어제 고정이 아니라 오늘까지의 빈 날짜를 본다.
-            target = _today_kst()
         if task_id == "purchase_keywords":
             target = min(target, _purchase_search_query_latest_collectable_date())
             scan_from = _purchase_search_query_scan_start(target)
@@ -17387,8 +17383,6 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
         # 예약(최근 7일)·누락 재시도(최근 60일) 범위는 작업 전용 gap-fill이 정한다. 여기서 기간을 채우면 gap-fill이 꺼진다.
         return payload
     target = _today_kst() - timedelta(days=1)
-    if task_id == "sales_togle_product_stats":
-        target = _today_kst()
     meta = COLLECTION_TASK_REGISTRY.get(task_id) or {}
     if task_id == "purchase_keywords":
         target = min(target, _purchase_search_query_latest_collectable_date())
@@ -67232,6 +67226,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.11.19-coupang-xauth-fallback-fix", "20261119-1056"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.19-host-agent-updater-task-fix", "20261119-1359"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }
