@@ -10,7 +10,8 @@ import main
 from db import CollectionJobRun, SessionLocal
 
 APPROVED = ("2026.11.12-purchase-query-path-basis", "20261112-1810")
-ONLINE_SALES_APPROVED = ("2026.11.19-coupang-xauth-submit-fix", "20261119-1545")
+ONLINE_SALES_PREVIOUS_APPROVED = ("2026.11.19-coupang-xauth-submit-fix", "20261119-1545")
+ONLINE_SALES_APPROVED = ("2026.11.20-coupang-xauth-dom-login-fix", "20261120-0938")
 DEVICE = "settings-data-collection:pc-a"
 VISIT_URL = "https://sell.smartstore.naver.com/#/bizadvisor/marketing?analyticsVisitDateFrom=2026-10-01&analyticsVisitDateTo=2026-10-01"
 
@@ -121,6 +122,19 @@ class CollectorCapabilityGuardTest(unittest.TestCase):
 
     def test_latest_host_agent_supports_online_sales_cdp_jobs(self) -> None:
         headers = _release_headers(*ONLINE_SALES_APPROVED)
+        self._create_collector_job("sales_coupang_wing_metrics_cdp", "https://wing.coupang.com/tenants/business-insight/sales-analysis", DEVICE)
+        self._create_collector_job("sales_togle_product_stats_cdp", "https://www.togle.io/app/orders/process/sent", DEVICE)
+
+        coupang = self._poll(headers)
+        self.assertEqual(coupang["mode"], "sales_coupang_wing_metrics_cdp")
+        self.assertEqual(coupang["status"], "CLAIMED")
+
+        togle = self._poll(headers)
+        self.assertEqual(togle["mode"], "sales_togle_product_stats_cdp")
+        self.assertEqual(togle["status"], "CLAIMED")
+
+    def test_previous_host_agent_still_supports_online_sales_cdp_jobs(self) -> None:
+        headers = _release_headers(*ONLINE_SALES_PREVIOUS_APPROVED)
         self._create_collector_job("sales_coupang_wing_metrics_cdp", "https://wing.coupang.com/tenants/business-insight/sales-analysis", DEVICE)
         self._create_collector_job("sales_togle_product_stats_cdp", "https://www.togle.io/app/orders/process/sent", DEVICE)
 

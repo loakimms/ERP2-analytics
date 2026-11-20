@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.19-coupang-xauth-submit-fix"
-$AgentManageNo = "20261119-1545"
+$AgentVersion = "2026.11.20-coupang-xauth-dom-login-fix"
+$AgentManageNo = "20261120-0938"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -3025,8 +3025,35 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
     const r = el.getBoundingClientRect();
     return s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity || 1) > 0.05 && r.width > 1 && r.height > 1;
   };
-  const controls = () => Array.from(document.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter(visible);
-  const clickables = () => Array.from(document.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit'],div,li,span")).filter(visible);
+  const deepElements = (selector) => {
+    const out = [];
+    const seen = new Set();
+    const add = (el) => {
+      if (!el || seen.has(el)) return;
+      seen.add(el);
+      out.push(el);
+    };
+    const visitRoot = (root, depth = 0) => {
+      if (!root || depth > 5) return;
+      try { root.querySelectorAll(selector).forEach(add); } catch (e) {}
+      try {
+        root.querySelectorAll("*").forEach((el) => {
+          if (el.shadowRoot) visitRoot(el.shadowRoot, depth + 1);
+          if (el.tagName === "IFRAME") {
+            try {
+              const doc = el.contentDocument || el.contentWindow?.document;
+              if (doc) visitRoot(doc, depth + 1);
+            } catch (e) {}
+          }
+        });
+      } catch (e) {}
+    };
+    visitRoot(document, 0);
+    return out;
+  };
+  const firstDeep = (selector) => deepElements(selector).find(visible) || null;
+  const controls = () => deepElements("button,a,[role='button'],input[type='button'],input[type='submit']").filter(visible);
+  const clickables = () => deepElements("button,a,[role='button'],input[type='button'],input[type='submit'],div,li,span").filter(visible);
   const rectOf = (el) => {
     const r = el.getBoundingClientRect();
     return { x: r.x, y: r.y, w: r.width, h: r.height };
@@ -3051,15 +3078,28 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
     if (!el) return false;
     const tag = String(el.tagName || "").toLowerCase();
     const type = String(el.getAttribute?.("type") || "").toLowerCase();
+    const id = String(el.getAttribute?.("id") || "");
+    const cls = String(el.className || "");
+    if (tag === "input" && /^(button|submit)$/.test(type) && (id === "kc-login" || /cp-loginpage__form__submit/.test(cls))) return false;
     return tag === "textarea" || tag === "input" || type === "password" || type === "email" || el.isContentEditable;
   };
+  const loginIdentity = (el) => compact([
+    textOf(el),
+    el?.id || "",
+    el?.className || "",
+    el?.getAttribute?.("name") || "",
+    el?.getAttribute?.("value") || "",
+    el?.getAttribute?.("aria-label") || "",
+    el?.getAttribute?.("title") || "",
+  ].join(" "));
   const findLoginButton = () => {
-    const passwordInput = document.querySelector("input[type='password'], input[autocomplete='current-password']");
+    const passwordInput = firstDeep("input[type='password'], input[autocomplete='current-password']");
     const pr = passwordInput && visible(passwordInput) ? passwordInput.getBoundingClientRect() : null;
     const pool = Array.from(new Set([
+      ...deepElements("#kc-login, input#kc-login, .cp-loginpage__form__submit, form input[type='submit']").filter(visible),
       ...controls(),
       ...clickables(),
-      ...Array.from(document.querySelectorAll("form button, form [role='button'], button[type='submit'], input[type='submit'], button,a,[role='button']")).filter(visible),
+      ...deepElements("form button, form [role='button'], button[type='submit'], input[type='submit'], button,a,[role='button']").filter(visible),
     ]));
     const candidates = pool.filter((el) => {
       const tag = String(el.tagName || "").toLowerCase();
@@ -3068,8 +3108,8 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
       if (tag === "textarea" || el.isContentEditable) return false;
       const r = el.getBoundingClientRect();
       if (r.width < 20 || r.height < 14 || r.width > Math.min(720, window.innerWidth * 0.95) || r.height > 180) return false;
-      const hay = compact(textOf(el)) + " " + compact(String(el.getAttribute?.("aria-label") || "")) + " " + compact(String(el.getAttribute?.("title") || ""));
-      return /로그인|login|signin|sign\s*in/i.test(hay);
+      const hay = loginIdentity(el);
+      return /로그인|login|signin|sign\s*in|kc-login|cp-loginpage__form__submit/i.test(hay);
     });
     candidates.sort((a, b) => {
       const ra = a.getBoundingClientRect();
@@ -3078,7 +3118,11 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
         const tag = String(el.tagName || "").toLowerCase();
         const type = String(el.getAttribute?.("type") || "").toLowerCase();
         const txt = compact(textOf(el));
+        const id = String(el.getAttribute?.("id") || "");
+        const cls = String(el.className || "");
         let s = 0;
+        if (id === "kc-login") s += 140;
+        if (/cp-loginpage__form__submit/.test(cls)) s += 120;
         if (/^로그인$|^login$/i.test(txt)) s += 80;
         if (type === "submit" || tag === "button") s += 50;
         if (String(el.getAttribute?.("role") || "").toLowerCase() === "button") s += 35;
@@ -3092,9 +3136,9 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
     return { button: candidates[0] || null, candidates: candidates.slice(0, 8).map(describe), passwordRect: pr ? { x: Math.round(pr.x), y: Math.round(pr.y), w: Math.round(pr.width), h: Math.round(pr.height) } : null };
   };
   const trySubmitFilledLoginForm = async (loginSearch) => {
-    const passwordInput = document.querySelector("input[type='password'], input[autocomplete='current-password']");
+    const passwordInput = firstDeep("input[type='password'], input[autocomplete='current-password']");
     if (!passwordInput || !visible(passwordInput) || !String(passwordInput.value || "").trim()) return null;
-    const userInput = Array.from(document.querySelectorAll("input")).find((el) => {
+    const userInput = deepElements("input").find((el) => {
       if (!visible(el) || el === passwordInput) return false;
       const type = String(el.getAttribute?.("type") || "").toLowerCase();
       const name = compact(String(el.getAttribute?.("name") || "") + " " + String(el.getAttribute?.("id") || "") + " " + String(el.getAttribute?.("autocomplete") || ""));
@@ -3122,7 +3166,7 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
   const bodyText = String(document.body?.innerText || "");
   if (/xauth\.coupang\.com|로그인|아이디|비밀번호/i.test(location.href + " " + bodyText.slice(0, 800))) {
     const loginSearch = findLoginButton();
-    const autoSubmitResult = await trySubmitFilledLoginForm(loginSearch);
+    const autoSubmitResult = loginSearch.button ? null : await trySubmitFilledLoginForm(loginSearch);
     if (autoSubmitResult) return autoSubmitResult;
     const loginButton = loginSearch.button;
     if (loginButton && visible(loginButton)) {
@@ -3136,21 +3180,8 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
       return fail({ human_action_required: true, human_action_reason: "coupang_login_trusted_click_required", error: "coupang_login_trusted_click_required", login_click_required: true, login_click_x: x, login_click_y: y, login_click_source: "login_candidate", login_click_target: describe(loginButton), login_click_hit: describe(hit), stage_log: stageLog });
     }
     if (/xauth\.coupang\.com|판매자\s*로그인|Sign\s*in\s*to\s*seller/i.test(location.href + " " + bodyText.slice(0, 1200))) {
-      const passwordInput = document.querySelector("input[type='password'], input[autocomplete='current-password']");
-      const pr = passwordInput && visible(passwordInput) ? passwordInput.getBoundingClientRect() : null;
-      const xauthDomBlind = !pr && loginSearch.candidates.length === 0 && /xauth\.coupang\.com|Sign\s*in\s*to\s*seller/i.test(location.href + " " + bodyText.slice(0, 1200));
-      const x0 = pr ? (pr.left + pr.width / 2) : (window.innerWidth / 2);
-      const y0 = pr ? (pr.bottom + 82) : (xauthDomBlind ? Math.max(340, Math.min(520, window.innerHeight * 0.56)) : Math.min(460, window.innerHeight * 0.62));
-      const x = Math.max(1, Math.min(window.innerWidth - 1, x0));
-      const y = Math.max(1, Math.min(window.innerHeight - 1, y0));
-      const hit = elementAt(x, y);
-      if (unsafeLoginClickTarget(hit)) {
-        mark("coupang_login_button_not_found", { x: Math.round(x), y: Math.round(y), source: pr ? "password_relative_blocked" : "fallback_center_blocked", hit: describe(hit), candidates: loginSearch.candidates, passwordRect: loginSearch.passwordRect });
-        return fail({ human_action_required: true, human_action_reason: "coupang_login_button_not_found", error: "coupang_login_button_not_found", login_click_required: false, login_click_source: pr ? "password_relative_blocked" : "fallback_center_blocked", login_click_hit: describe(hit), stage_log: stageLog });
-      }
-      const source = pr ? "password_relative" : (xauthDomBlind ? "xauth_known_login_button" : "fallback_center");
-      mark("coupang_login_trusted_click_required", { x: Math.round(x), y: Math.round(y), source, hit: describe(hit), candidates: loginSearch.candidates, passwordRect: loginSearch.passwordRect, viewport: { w: window.innerWidth, h: window.innerHeight } });
-      return fail({ human_action_required: true, human_action_reason: "coupang_login_trusted_click_required", error: "coupang_login_trusted_click_required", login_click_required: true, login_click_x: x, login_click_y: y, login_click_source: source, login_click_hit: describe(hit), stage_log: stageLog });
+      mark("coupang_login_button_not_found", { source: "dom_required_no_blind_fallback", candidates: loginSearch.candidates, passwordRect: loginSearch.passwordRect, viewport: { w: window.innerWidth, h: window.innerHeight } });
+      return fail({ human_action_required: true, human_action_reason: "coupang_login_button_not_found", error: "coupang_login_button_not_found", login_click_required: false, login_click_source: "dom_required_no_blind_fallback", stage_log: stageLog });
     }
     return fail({ human_action_required: true, human_action_reason: "login_required", error: "login_required" });
   }
