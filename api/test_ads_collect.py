@@ -4,6 +4,28 @@ from unittest.mock import MagicMock, patch
 
 
 class AdsCollectTest(unittest.TestCase):
+    def _clear_searchad_caches(self) -> None:
+        import sys
+
+        main_mod = sys.modules.get("main")
+        if main_mod is None:
+            return
+        for name in (
+            "_SEARCHAD_META_CACHE",
+            "_SEARCHAD_META_LIGHT_CACHE",
+            "_SEARCHAD_KEYWORDS_BY_ADGROUP_CACHE",
+            "_SEARCHAD_ADS_BY_ADGROUP_CACHE",
+        ):
+            cache = getattr(main_mod, name, None)
+            if isinstance(cache, dict):
+                cache.clear()
+
+    def setUp(self) -> None:
+        self._clear_searchad_caches()
+
+    def tearDown(self) -> None:
+        self._clear_searchad_caches()
+
     @patch.dict(
         os.environ,
         {
@@ -228,6 +250,189 @@ class AdsCollectTest(unittest.TestCase):
         self.assertEqual(str(out.iloc[0].get("캠페인유형")), "쇼핑검색")
         self.assertIn("총비용(원)", out.columns)
         self.assertEqual(int(out.iloc[0]["총비용(원)"]), 12345)
+
+    @patch.dict(
+        os.environ,
+        {
+            "NAVER_AD_API_KEY": "adkey",
+            "NAVER_AD_API_SECRET": "adsec",
+            "NAVER_AD_CUSTOMER_ID": "1234567",
+            "NAVER_AD_API_BASE": "https://api.searchad.naver.com",
+        },
+        clear=False,
+    )
+    @patch("main.upsert_searchword_daily_from_df")
+    @patch("main.upsert_keyword_daily_from_df")
+    @patch("main._collect_searchad_status_snapshot")
+    @patch("main.requests.get")
+    @patch("main.requests.post")
+    def test_collect_searchad_daily_empty_searchword_is_completed_report(
+        self,
+        mock_post: MagicMock,
+        mock_get: MagicMock,
+        mock_status_snapshot: MagicMock,
+        mock_upsert_kw: MagicMock,
+        mock_upsert_sw: MagicMock,
+    ) -> None:
+        from main import _collect_searchad_daily
+
+        mock_status_snapshot.return_value = {"ok": True, "campaigns": 1, "adgroups": 1}
+        job_to_download: dict[str, str] = {
+            "job-ad": "/download-ad",
+            "job-conv": "/download-conv",
+            "job-search": "/download-search",
+        }
+
+        def get_side_effect(url: str, *args, **kwargs):
+            r = MagicMock()
+            r.status_code = 200
+            if url.endswith("/ncc/campaigns"):
+                r.json.return_value = [{"nccCampaignId": "cmp-1", "name": "CAMP1"}]
+                return r
+            if url.endswith("/ncc/adgroups"):
+                r.json.return_value = [{"nccAdgroupId": "grp-1", "nccCampaignId": "cmp-1", "name": "GRP1"}]
+                return r
+            if "/stat-reports/" in url and not url.endswith("/download-ad") and not url.endswith("/download-conv") and not url.endswith("/download-search"):
+                job_id = url.rsplit("/", 1)[-1]
+                r.json.return_value = {"status": "BUILT", "downloadUrl": job_to_download.get(job_id, "/download-ad")}
+                return r
+            if url.endswith("/download-ad"):
+                r.text = "\t".join(["20251210", "1234567", "cmp-1", "grp-1", "kwd-1", "nad-x", "biz-x", "0", "P", "10", "1", "1000", "0", "0"])
+                return r
+            if url.endswith("/download-conv"):
+                r.text = ""
+                return r
+            if url.endswith("/download-search"):
+                r.text = ""
+                return r
+            r.status_code = 404
+            r.json.return_value = {}
+            r.text = ""
+            return r
+
+        def post_side_effect(url: str, *args, **kwargs):
+            r = MagicMock()
+            if url.endswith("/stat-reports"):
+                r.status_code = 200
+                tp = str((kwargs.get("json") or {}).get("reportTp") or "")
+                if tp == "AD_CONVERSION":
+                    r.json.return_value = {"reportJobId": "job-conv"}
+                elif tp == "SEARCH":
+                    r.json.return_value = {"reportJobId": "job-search"}
+                else:
+                    r.json.return_value = {"reportJobId": "job-ad"}
+                return r
+            r.status_code = 404
+            r.json.return_value = {}
+            return r
+
+        mock_get.side_effect = get_side_effect
+        mock_post.side_effect = post_side_effect
+        mock_upsert_kw.return_value = 1
+        mock_upsert_sw.return_value = 0
+
+        out = _collect_searchad_daily("2025-12-10", kinds=("keyword", "searchword"))
+
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(int(out.get("insertedKeyword") or 0), 1)
+        self.assertEqual(int(out.get("insertedSearchword") or 0), 0)
+        self.assertEqual(out.get("report_completion_by_kind", {}).get("searchword"), True)
+        self.assertIn("naver_ad_searchword_daily", out.get("normal_empty_tables") or [])
+
+    def test_ads_daily_normal_empty_table_does_not_become_partial(self) -> None:
+        from main import _collection_apply_persistence_status
+
+        persisted = {
+            "rows_total": 21,
+            "rows_by_table": {
+                "naver_ad_keyword_daily": 13,
+                "naver_ad_searchword_daily": 0,
+                "naver_ad_creative_daily": 8,
+            },
+            "checked_tables": [
+                "naver_ad_keyword_daily",
+                "naver_ad_searchword_daily",
+                "naver_ad_creative_daily",
+            ],
+            "empty_tables": ["naver_ad_searchword_daily"],
+            "missing_tables": ["naver_ad_searchword_daily"],
+            "empty_dates_by_table": {"naver_ad_searchword_daily": ["2025-12-10"]},
+            "missing_dates_by_table": {"naver_ad_searchword_daily": ["2025-12-10"]},
+            "normal_empty_tables": ["naver_ad_searchword_daily"],
+        }
+
+        status, error = _collection_apply_persistence_status("ads_daily", "SUCCESS", 21, persisted)
+
+        self.assertEqual(status, "SUCCESS")
+        self.assertIsNone(error)
+        self.assertEqual(persisted.get("verification_status"), "complete")
+        self.assertEqual(persisted.get("verification_reason"), "ads_daily_report_completion_verified")
+
+    @patch("main._searchad_creds")
+    @patch("main._searchad_get")
+    def test_collect_searchad_status_snapshot_stores_campaign_and_adgroup(self, mock_get: MagicMock, mock_creds: MagicMock) -> None:
+        from db import (
+            NaverSearchAdAdgroupStatusSnapshot,
+            NaverSearchAdCampaignStatusSnapshot,
+            SessionLocal,
+            init_db,
+            migrate_searchad_status_snapshot,
+        )
+        from main import _collect_searchad_status_snapshot
+
+        init_db()
+        migrate_searchad_status_snapshot()
+        with SessionLocal() as db:
+            db.query(NaverSearchAdAdgroupStatusSnapshot).delete()
+            db.query(NaverSearchAdCampaignStatusSnapshot).delete()
+            db.commit()
+
+        mock_creds.return_value = ("key", "sec", "1234567")
+
+        def get_side_effect(uri: str, *args, **kwargs):
+            r = MagicMock()
+            r.status_code = 200
+            if uri == "/ncc/campaigns":
+                r.json.return_value = [
+                    {
+                        "nccCampaignId": "cmp-1",
+                        "name": "CAMP1",
+                        "userLock": True,
+                        "status": "PAUSED",
+                        "statusReason": "CAMPAIGN_USER_LOCK",
+                    }
+                ]
+                return r
+            if uri == "/ncc/adgroups":
+                r.json.return_value = [
+                    {
+                        "nccAdgroupId": "grp-1",
+                        "nccCampaignId": "cmp-1",
+                        "name": "GRP1",
+                        "userLock": False,
+                        "status": "ELIGIBLE",
+                        "statusReason": "OK",
+                    }
+                ]
+                return r
+            r.status_code = 404
+            r.json.return_value = {}
+            return r
+
+        mock_get.side_effect = get_side_effect
+
+        out = _collect_searchad_status_snapshot()
+
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(out.get("campaigns"), 1)
+        self.assertEqual(out.get("adgroups"), 1)
+        with SessionLocal() as db:
+            campaign = db.query(NaverSearchAdCampaignStatusSnapshot).one()
+            adgroup = db.query(NaverSearchAdAdgroupStatusSnapshot).one()
+            self.assertEqual(campaign.status, "PAUSED")
+            self.assertEqual(campaign.user_lock, True)
+            self.assertEqual(adgroup.ncc_campaign_id, "cmp-1")
+            self.assertEqual(adgroup.campaign_name, "CAMP1")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, timedelta, datetime
+from datetime import date, timedelta, datetime, timezone
 from typing import List, Optional, Dict, Any
 from zoneinfo import ZoneInfo
 import html
@@ -51,6 +51,8 @@ from db import (
     NaverAdKeywordDaily,
     NaverAdSearchwordDaily,
     NaverAdCreativeDaily,
+    NaverSearchAdCampaignStatusSnapshot,
+    NaverSearchAdAdgroupStatusSnapshot,
     NaverGfaDaily,
     NaverGfaCampaignInventory,
     NaverGfaAdgroupInventory,
@@ -4847,6 +4849,120 @@ def _searchad_get(uri: str, *, params: dict | None = None, timeout: float = 12.0
     url = f"{base}{uri}"
     headers = _searchad_headers(method="GET", uri=uri)
     return requests.get(url, headers=headers, params=params, timeout=timeout)
+
+
+def _searchad_bool_or_none(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    s = str(value).strip().lower()
+    if s in {"true", "1", "y", "yes", "on", "lock", "locked"}:
+        return True
+    if s in {"false", "0", "n", "no", "off", "unlock", "unlocked"}:
+        return False
+    return None
+
+
+def _searchad_item_status_reason(item: dict) -> str | None:
+    for key in ("statusReason", "statusReasonType", "statusReasonCode", "statusReasonDetail"):
+        value = str(item.get(key) or "").strip()
+        if value:
+            return value
+    return None
+
+
+def _collect_searchad_status_snapshot() -> dict:
+    """
+    SearchAd 캠페인/광고그룹의 현재 운영 상태를 조회 시점 스냅샷으로 저장한다.
+
+    이 값은 과거 성과 날짜의 상태 변경 시각을 복원하지 않는다.
+    """
+    _, _, customer_id = _searchad_creds()
+    observed_at = datetime.now(timezone.utc)
+    out: dict = {
+        "ok": True,
+        "observed_at": observed_at.isoformat(),
+        "customer_id": customer_id,
+        "campaigns": 0,
+        "adgroups": 0,
+        "errors": [],
+    }
+
+    campaign_rows: list[dict] = []
+    adgroup_rows: list[dict] = []
+    try:
+        resp_c = _searchad_get("/ncc/campaigns", timeout=20.0)
+        if resp_c.status_code >= 400:
+            out["errors"].append(f"campaign_status_snapshot_failed: {resp_c.status_code}")
+        else:
+            raw = resp_c.json()
+            campaign_rows = [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+    except Exception as exc:
+        out["errors"].append(f"campaign_status_snapshot_failed: {type(exc).__name__}: {exc}")
+
+    campaign_name_by_id = {
+        str(row.get("nccCampaignId") or "").strip(): str(row.get("name") or "").strip()
+        for row in campaign_rows
+        if str(row.get("nccCampaignId") or "").strip()
+    }
+
+    try:
+        resp_g = _searchad_get("/ncc/adgroups", timeout=25.0)
+        if resp_g.status_code >= 400:
+            out["errors"].append(f"adgroup_status_snapshot_failed: {resp_g.status_code}")
+        else:
+            raw = resp_g.json()
+            adgroup_rows = [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+    except Exception as exc:
+        out["errors"].append(f"adgroup_status_snapshot_failed: {type(exc).__name__}: {exc}")
+
+    try:
+        with SessionLocal() as db:
+            for row in campaign_rows:
+                cid = str(row.get("nccCampaignId") or "").strip()
+                if not cid:
+                    continue
+                db.merge(
+                    NaverSearchAdCampaignStatusSnapshot(
+                        customer_id=str(customer_id),
+                        ncc_campaign_id=cid,
+                        observed_at=observed_at,
+                        campaign_name=str(row.get("name") or "").strip(),
+                        user_lock=_searchad_bool_or_none(row.get("userLock")),
+                        status=str(row.get("status") or "").strip() or None,
+                        status_reason=_searchad_item_status_reason(row),
+                        raw_payload_json=json.dumps(row, ensure_ascii=False, default=str),
+                    )
+                )
+            for row in adgroup_rows:
+                gid = str(row.get("nccAdgroupId") or "").strip()
+                if not gid:
+                    continue
+                cid = str(row.get("nccCampaignId") or "").strip() or None
+                db.merge(
+                    NaverSearchAdAdgroupStatusSnapshot(
+                        customer_id=str(customer_id),
+                        ncc_adgroup_id=gid,
+                        observed_at=observed_at,
+                        ncc_campaign_id=cid,
+                        campaign_name=campaign_name_by_id.get(cid or "") or None,
+                        adgroup_name=str(row.get("name") or "").strip(),
+                        user_lock=_searchad_bool_or_none(row.get("userLock")),
+                        status=str(row.get("status") or "").strip() or None,
+                        status_reason=_searchad_item_status_reason(row),
+                        raw_payload_json=json.dumps(row, ensure_ascii=False, default=str),
+                    )
+                )
+            db.commit()
+        out["campaigns"] = len(campaign_rows)
+        out["adgroups"] = len(adgroup_rows)
+    except Exception as exc:
+        out["errors"].append(f"searchad_status_snapshot_store_failed: {type(exc).__name__}: {exc}")
+
+    if out["errors"]:
+        out["ok"] = False
+    return out
 
 
 def _searchad_post(uri: str, *, body: dict | None = None, timeout: float = 18.0):
@@ -12459,9 +12575,16 @@ def _collect_searchad_daily(
         "insertedKeyword": 0,
         "insertedSearchword": 0,
         "insertedCreative": 0,
+        "report_completion_by_kind": {str(k): False for k in kinds},
         "errors": [],
     }
     timings: dict[str, float] = {"meta_sec": round(float(meta_sec), 4)}
+
+    try:
+        result["searchad_status_snapshot"] = _collect_searchad_status_snapshot()
+    except Exception as exc:
+        # 상태 스냅샷은 성과 수집과 독립이다. 실패해도 성과 수집 자체를 실패로 바꾸지 않는다.
+        result["searchad_status_snapshot"] = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
 
     # 키워드 리포트(AD)
     if "keyword" in kinds:
@@ -12562,6 +12685,7 @@ def _collect_searchad_daily(
             inserted = upsert_keyword_daily_from_df(df_kw, target, source="searchad_api")
             timings["kw_upsert_sec"] = round(float(time.perf_counter() - t_kwu0), 4)
             result["insertedKeyword"] = int(inserted or 0)
+            result["report_completion_by_kind"]["keyword"] = True
         except HTTPException as he:
             # 전일/당일 리포트 준비중(20007) → UI에 0으로 오해되지 않게 그대로 전파(503)
             if he.status_code == 503 and "REPORT_NOT_READY" in str(he.detail):
@@ -12625,6 +12749,7 @@ def _collect_searchad_daily(
             inserted = upsert_searchword_daily_from_df(df_sw, target, source="searchad_api")
             timings["sw_upsert_sec"] = round(float(time.perf_counter() - t_swu0), 4)
             result["insertedSearchword"] = int(inserted or 0)
+            result["report_completion_by_kind"]["searchword"] = True
         except HTTPException as he:
             if he.status_code == 503 and "REPORT_NOT_READY" in str(he.detail):
                 raise
@@ -13142,6 +13267,7 @@ def _collect_searchad_daily(
                 delete_mode="auto",
             )
             result["insertedCreative"] = int(inserted or 0)
+            result["report_completion_by_kind"]["creative"] = True
 
             # 저장 후 DB 소재ID 개수(범위가 있으면 그 범위만)
             try:
@@ -13198,13 +13324,18 @@ def _collect_searchad_daily(
         except Exception as e:
             result["errors"].append(f"creative_collect_failed: {e}")
 
-    if (
-        int(result.get("insertedKeyword") or 0) <= 0
-        and int(result.get("insertedSearchword") or 0) <= 0
-        and int(result.get("insertedCreative") or 0) <= 0
-    ):
-        # 요청한 작업이 전부 실패(또는 데이터 0)일 때만 ok=false
+    completion = result.get("report_completion_by_kind") if isinstance(result.get("report_completion_by_kind"), dict) else {}
+    if not any(bool(completion.get(str(k))) for k in kinds):
+        # 요청한 작업이 전부 실패했을 때만 ok=false. 정상 조회 후 0건은 실패가 아니다.
         result["ok"] = False
+    normal_empty_tables: list[str] = []
+    for kind, table in ADS_KIND_TABLES.items():
+        if kind in kinds and bool(completion.get(kind)):
+            inserted_key = "insertedKeyword" if kind == "keyword" else "insertedSearchword" if kind == "searchword" else "insertedCreative"
+            if int(result.get(inserted_key) or 0) <= 0:
+                normal_empty_tables.append(table)
+    if normal_empty_tables:
+        result["normal_empty_tables"] = normal_empty_tables
 
     result["_timings"] = timings
     return result
@@ -17679,6 +17810,35 @@ def _collection_apply_persistence_status(task_id: str, status: str, rows_written
         return status, None
     persisted_rows = int((persisted or {}).get("rows_total") or 0)
     rows = int(rows_written or 0)
+    if task_id == "ads_daily" and status in {"SUCCESS", "PARTIAL"}:
+        normal_empty_tables = {
+            str(x)
+            for x in ((persisted or {}).get("normal_empty_tables") or [])
+            if str(x or "").strip()
+        }
+        rows_by_table = (persisted or {}).get("rows_by_table") or {}
+        checked_tables = [str(x) for x in ((persisted or {}).get("checked_tables") or []) if str(x or "").strip()]
+        zero_tables = {str(k) for k, v in rows_by_table.items() if int(v or 0) <= 0}
+        empty_dates_by_table0 = (persisted or {}).get("empty_dates_by_table")
+        missing_date_tables = {
+            str(k)
+            for k, v in (empty_dates_by_table0.items() if isinstance(empty_dates_by_table0, dict) else [])
+            if bool(v)
+        }
+        unresolved_empty = (zero_tables | missing_date_tables) - normal_empty_tables
+        if checked_tables and not unresolved_empty:
+            _collection_mark_persistence_verification(persisted, verified=True, reason="ads_daily_report_completion_verified")
+            return "SUCCESS", None
+        if normal_empty_tables:
+            persisted["empty_tables"] = [t for t in ((persisted or {}).get("empty_tables") or []) if str(t) not in normal_empty_tables]
+            persisted["missing_tables"] = [t for t in ((persisted or {}).get("missing_tables") or []) if str(t) not in normal_empty_tables]
+            if isinstance(empty_dates_by_table0, dict):
+                persisted["empty_dates_by_table"] = {k: v for k, v in empty_dates_by_table0.items() if str(k) not in normal_empty_tables}
+                persisted["missing_dates_by_table"] = {
+                    k: v
+                    for k, v in ((persisted or {}).get("missing_dates_by_table") or {}).items()
+                    if str(k) not in normal_empty_tables
+                }
     if task_id == "sales_togle_product_stats" and status in {"SUCCESS", "PARTIAL"}:
         # 토글 출고내역서는 정상 조회 후에도 주문이 없거나 제외 대상만 있는 날짜가 있다.
         # 이 경우 rows=0은 실패가 아니라 "수집 완료 · 저장 대상 없음"이다.
@@ -18553,6 +18713,7 @@ def _collection_merge_ads_results(parts: list[dict], date_from: date, date_to: d
         "insertedCreative": 0,
         "processed": [],
         "errors": [],
+        "report_completion_by_kind": {},
     }
     for part in parts:
         if not isinstance(part, dict):
@@ -18572,9 +18733,27 @@ def _collection_merge_ads_results(parts: list[dict], date_from: date, date_to: d
             out["errors"].extend([str(x) for x in errors if str(x or "").strip()])
         elif isinstance(errors, dict):
             out["errors"].extend([f"{k}: {v}" for k, v in errors.items()])
+        completion = part.get("report_completion_by_kind")
+        if isinstance(completion, dict):
+            for k, v in completion.items():
+                kk = str(k or "").strip()
+                if not kk:
+                    continue
+                if kk not in out["report_completion_by_kind"]:
+                    out["report_completion_by_kind"][kk] = bool(v)
+                else:
+                    out["report_completion_by_kind"][kk] = bool(out["report_completion_by_kind"].get(kk)) and bool(v)
         if part.get("ok") is False:
             out["ok"] = False
     out["processed_dates"] = sorted(list(dict.fromkeys(out["processed_dates"])))
+    normal_empty_tables: list[str] = []
+    for kind, table in ADS_KIND_TABLES.items():
+        if bool(out["report_completion_by_kind"].get(kind)):
+            inserted_key = "insertedKeyword" if kind == "keyword" else "insertedSearchword" if kind == "searchword" else "insertedCreative"
+            if int(out.get(inserted_key) or 0) <= 0:
+                normal_empty_tables.append(table)
+    if normal_empty_tables:
+        out["normal_empty_tables"] = normal_empty_tables
     if out["errors"]:
         out["ok"] = False
     return out
@@ -21051,6 +21230,16 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
             if finished_status != "QUEUED" and raw_result_status != "SKIPPED":
                 persist_from, persist_to = _collection_result_range(result, job.date_from or job.target_date, job.date_to or job.target_date)
                 persisted = _collection_persistence_summary(db, task_id, persist_from, persist_to)
+                if task_id == "ads_daily" and isinstance(result, dict):
+                    normal_empty_tables = [
+                        str(x)
+                        for x in (result.get("normal_empty_tables") or [])
+                        if str(x or "").strip()
+                    ]
+                    if normal_empty_tables:
+                        persisted["normal_empty_tables"] = normal_empty_tables
+                    if isinstance(result.get("report_completion_by_kind"), dict):
+                        persisted["report_completion_by_kind"] = dict(result.get("report_completion_by_kind") or {})
                 finished_status, persistence_error = _collection_apply_persistence_status(task_id, finished_status, rows, persisted)
             detail = dict(result) if isinstance(result, dict) else {"result": result}
             if persisted is not None:

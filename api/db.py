@@ -389,6 +389,85 @@ class NaverAdCreativeDaily(Base):
     )
 
 
+SEARCHAD_STATUS_SNAPSHOT_MIGRATION_ID = "searchad_status_snapshot_v1"
+SearchAdStatusSnapshotBase = declarative_base()
+
+
+class NaverSearchAdCampaignStatusSnapshot(SearchAdStatusSnapshotBase):
+    """
+    SearchAd 캠페인 운영 상태의 조회 시점 스냅샷.
+
+    성과 날짜가 아니라 실제 API 조회 시각 기준의 관측값만 저장한다.
+    """
+
+    __tablename__ = "naver_searchad_campaign_status_snapshot"
+
+    customer_id = Column(String, primary_key=True)
+    ncc_campaign_id = Column(String, primary_key=True)
+    observed_at = Column(DateTime(timezone=True), primary_key=True)
+
+    campaign_name = Column(String, nullable=False, default="")
+    user_lock = Column(Boolean, nullable=True)
+    status = Column(String, nullable=True)
+    status_reason = Column(String, nullable=True)
+    raw_payload_json = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    __table_args__ = (
+        Index("ix_searchad_campaign_status_observed", "observed_at"),
+        Index("ix_searchad_campaign_status_name", "campaign_name"),
+        Index("ix_searchad_campaign_status_status", "status"),
+    )
+
+
+class NaverSearchAdAdgroupStatusSnapshot(SearchAdStatusSnapshotBase):
+    """
+    SearchAd 광고그룹 운영 상태의 조회 시점 스냅샷.
+
+    상위 캠페인과 광고그룹의 userLock/status/statusReason을 원본 의미로 보존한다.
+    """
+
+    __tablename__ = "naver_searchad_adgroup_status_snapshot"
+
+    customer_id = Column(String, primary_key=True)
+    ncc_adgroup_id = Column(String, primary_key=True)
+    observed_at = Column(DateTime(timezone=True), primary_key=True)
+
+    ncc_campaign_id = Column(String, nullable=True)
+    campaign_name = Column(String, nullable=True)
+    adgroup_name = Column(String, nullable=False, default="")
+    user_lock = Column(Boolean, nullable=True)
+    status = Column(String, nullable=True)
+    status_reason = Column(String, nullable=True)
+    raw_payload_json = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+    __table_args__ = (
+        Index("ix_searchad_adgroup_status_observed", "observed_at"),
+        Index("ix_searchad_adgroup_status_campaign", "ncc_campaign_id"),
+        Index("ix_searchad_adgroup_status_name", "adgroup_name"),
+        Index("ix_searchad_adgroup_status_status", "status"),
+    )
+
+
+def migrate_searchad_status_snapshot(bind=None) -> dict:
+    """Create SearchAd status snapshot tables if absent. Expand-only; never alters or drops existing tables."""
+    from sqlalchemy import inspect as _inspect
+
+    target = bind if bind is not None else engine
+    tables = [
+        NaverSearchAdCampaignStatusSnapshot.__table__,
+        NaverSearchAdAdgroupStatusSnapshot.__table__,
+    ]
+    inspector = _inspect(target)
+    existed = {table.name: inspector.has_table(table.name) for table in tables}
+    SearchAdStatusSnapshotBase.metadata.create_all(bind=target, tables=tables, checkfirst=True)
+    return {
+        "migration": SEARCHAD_STATUS_SNAPSHOT_MIGRATION_ID,
+        "tables": {table.name: {"created": not existed.get(table.name, False)} for table in tables},
+    }
+
+
 class NaverGfaDaily(Base):
     """
     Naver GFA(성과형 디스플레이 광고) 성과보고서 원천 일간 스냅샷.
