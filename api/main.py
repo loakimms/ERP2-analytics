@@ -16883,6 +16883,51 @@ def _collection_togle_success_empty_dates(db: Session, d0: date, d1: date) -> di
     }
 
 
+def _collection_togle_next_day_finalization_dates(db: Session, d0: date, d1: date) -> list[date]:
+    """
+    토글 출고내역서는 대상일 당일에 조회하면 장중 일부 데이터만 저장될 수 있다.
+    대상일 D를 D 당일에 성공 처리한 기록은 잠정 상태로 보고, D+1 이후 성공/빈 데이터
+    확인 기록이 있을 때만 최종 완료로 본다.
+    """
+    scope = {d for d in _collection_date_axis(d0, d1) if d < _today_kst()}
+    if not scope:
+        return []
+    rows = (
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.task_id == "sales_togle_product_stats")
+        .filter(
+            or_(
+                CollectionJobRun.status == "SUCCESS",
+                and_(CollectionJobRun.status == "FAILED", CollectionJobRun.error == "no_db_rows_saved"),
+            )
+        )
+        .filter(CollectionJobRun.finished_at.isnot(None))
+        .filter(CollectionJobRun.date_from <= d1)
+        .filter(CollectionJobRun.date_to >= d0)
+        .order_by(CollectionJobRun.finished_at.desc(), CollectionJobRun.started_at.desc())
+        .all()
+        or []
+    )
+    provisional: set[date] = set()
+    finalized: set[date] = set()
+    kst = ZoneInfo("Asia/Seoul")
+
+    for row in rows:
+        q_from = row.date_from or row.target_date
+        q_to = row.date_to or row.target_date
+        if q_from is None or q_to is None or row.finished_at is None:
+            continue
+        finished_at = row.finished_at
+        finished_kst = finished_at.replace(tzinfo=kst) if finished_at.tzinfo is None else finished_at.astimezone(kst)
+        finished_date = finished_kst.date()
+        for covered in (d for d in _collection_date_axis(q_from, q_to) if d in scope):
+            if finished_date > covered:
+                finalized.add(covered)
+            else:
+                provisional.add(covered)
+    return sorted(provisional - finalized)
+
+
 def _collection_pending_summary(db: Session, task_id: str) -> dict:
     meta = COLLECTION_TASK_REGISTRY.get(task_id) or {}
     if task_id in TODAY_ONLY_SNAPSHOT_TASKS:
@@ -17423,6 +17468,11 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
                 if x is not None
             }
             table_missing = [d for d in table_missing if d not in confirmed]
+        if task_id == "sales_togle_product_stats" and table == "naver_commerce_product_sales_daily":
+            table_missing = sorted(
+                set(table_missing)
+                | set(_collection_togle_next_day_finalization_dates(db, scan_start, target))
+            )
         missing_dates.extend(table_missing)
     if not missing_dates:
         if task_id == "sales_togle_product_stats":
@@ -67238,6 +67288,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.11.20-coupang-xauth-dom-login-fix", "20261120-0938"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.20-coupang-xauth-dom-wait-fix", "20261120-1308"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }

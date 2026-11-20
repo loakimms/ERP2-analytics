@@ -1,8 +1,9 @@
 import json
 import os
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 os.environ.setdefault("ANALYTICS_TESTING", "1")
 
@@ -76,6 +77,53 @@ class TogleConfirmedEmptyDatesTest(unittest.TestCase):
                     rows_written=0,
                     detail_json=json.dumps(detail),
                     error=error,
+                )
+            )
+            db.commit()
+
+    def _seed_togle_job(
+        self,
+        *,
+        d0: date,
+        d1: date | None = None,
+        finished_day: date,
+        job_id: str,
+        rows_written: int = 1,
+        confirmed_empty_dates: list[str] | None = None,
+    ) -> None:
+        d1 = d1 or d0
+        upload_response = {
+            "inserted_by_date": {} if rows_written <= 0 else {d0.isoformat(): rows_written},
+            "inserted_total": rows_written,
+            "confirmed_empty_dates": confirmed_empty_dates or [],
+        }
+        detail = {
+            "collector_job": {
+                "date_from": d0.isoformat(),
+                "date_to": d1.isoformat(),
+                "last_result": {
+                    "metrics": {
+                        "upload_response": upload_response,
+                    }
+                },
+            }
+        }
+        finished_at = datetime(finished_day.year, finished_day.month, finished_day.day, 11, 30, tzinfo=ZoneInfo("Asia/Seoul"))
+        with SessionLocal() as db:
+            db.add(
+                CollectionJobRun(
+                    job_id=job_id,
+                    task_id="sales_togle_product_stats",
+                    run_mode="schedule",
+                    source_type="host_cdp",
+                    status="SUCCESS",
+                    target_date=d0,
+                    date_from=d0,
+                    date_to=d1,
+                    rows_written=rows_written,
+                    detail_json=json.dumps(detail),
+                    started_at=finished_at,
+                    finished_at=finished_at,
                 )
             )
             db.commit()
@@ -195,6 +243,67 @@ class TogleConfirmedEmptyDatesTest(unittest.TestCase):
                 payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
         self.assertEqual(payload.date_from, second)
         self.assertEqual(payload.date_to, second)
+
+    def test_togle_same_day_success_is_rechecked_next_day(self) -> None:
+        target = TODAY - timedelta(days=1)
+        self._seed_confirmed_empty_job()
+        self._seed_rows()
+        self._seed_togle_job(d0=target, finished_day=target, job_id="togle-same-day-partial", rows_written=4)
+
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+
+        self.assertEqual(payload.date_from, target)
+        self.assertEqual(payload.date_to, target)
+
+    def test_togle_next_day_success_finalizes_date_once(self) -> None:
+        target = TODAY - timedelta(days=1)
+        self._seed_confirmed_empty_job()
+        self._seed_rows()
+        self._seed_togle_job(d0=target, finished_day=target, job_id="togle-same-day-partial", rows_written=4)
+        self._seed_togle_job(d0=target, finished_day=TODAY, job_id="togle-next-day-final", rows_written=41)
+
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+
+        self.assertEqual(payload.mode, TOGLE_NO_MISSING_DEFAULT_MODE)
+
+    def test_togle_same_day_confirmed_empty_is_rechecked_next_day(self) -> None:
+        target = TODAY - timedelta(days=1)
+        self._seed_confirmed_empty_job()
+        self._seed_rows(missing_togle_date=target)
+        self._seed_togle_job(
+            d0=target,
+            finished_day=target,
+            job_id="togle-same-day-empty",
+            rows_written=0,
+            confirmed_empty_dates=[target.isoformat()],
+        )
+
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="schedule"))
+
+        self.assertEqual(payload.date_from, target)
+        self.assertEqual(payload.date_to, target)
+
+    def test_togle_force_keeps_selected_date(self) -> None:
+        selected = date(2026, 9, 1)
+        self._seed_confirmed_empty_job()
+        self._seed_rows()
+
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                payload = _collection_missing_default_payload(
+                    db,
+                    "sales_togle_product_stats",
+                    CollectionRunPayload(mode="manual", force=True, date_from=selected, date_to=selected),
+                )
+
+        self.assertEqual(payload.date_from, selected)
+        self.assertEqual(payload.date_to, selected)
 
 
 if __name__ == "__main__":

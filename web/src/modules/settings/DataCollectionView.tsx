@@ -1330,6 +1330,13 @@ function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: Coll
 				detail: `${range ? `${range} 기준 ` : ''}상품 상세 메트릭에 평점·리뷰 수가 없어 리뷰 일간 데이터를 채우지 못했습니다. 상품 상세 메트릭(CDP) 수집 결과를 확인해 주세요.`,
 			};
 		}
+		if (taskId === 'sales_togle_product_stats' && reason === 'togle_no_missing_dates_after_confirmed_empty') {
+			return {
+				tone: 'muted',
+				title: '수집할 누락 날짜 없음',
+				detail: `${range ? `${range} 기준 ` : ''}토글은 저장 완료 날짜와 다음 날 재확인 완료 날짜를 제외하고, 추가 수집할 날짜가 없어서 실행하지 않았습니다.`,
+			};
+		}
 		if (isAlreadyStoredSkip(reason, detail)) {
 			return {
 				tone: 'muted',

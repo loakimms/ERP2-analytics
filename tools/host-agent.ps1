@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.20-coupang-xauth-dom-login-fix"
-$AgentManageNo = "20261120-0938"
+$AgentVersion = "2026.11.20-coupang-xauth-dom-wait-fix"
+$AgentManageNo = "20261120-1308"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -3135,6 +3135,20 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
     });
     return { button: candidates[0] || null, candidates: candidates.slice(0, 8).map(describe), passwordRect: pr ? { x: Math.round(pr.x), y: Math.round(pr.y), w: Math.round(pr.width), h: Math.round(pr.height) } : null };
   };
+  const waitForLoginButton = async () => {
+    let last = findLoginButton();
+    if (last.button) return { ...last, attempts: 1 };
+    for (let i = 0; i < 12; i += 1) {
+      await sleep(750);
+      last = findLoginButton();
+      if (last.button) {
+        mark("coupang_login_button_wait_found", { attempts: i + 2, button: describe(last.button), passwordRect: last.passwordRect });
+        return { ...last, attempts: i + 2 };
+      }
+    }
+    mark("coupang_login_button_wait_timeout", { attempts: 13, candidates: last.candidates, passwordRect: last.passwordRect, viewport: { w: window.innerWidth, h: window.innerHeight } });
+    return { ...last, attempts: 13 };
+  };
   const trySubmitFilledLoginForm = async (loginSearch) => {
     const passwordInput = firstDeep("input[type='password'], input[autocomplete='current-password']");
     if (!passwordInput || !visible(passwordInput) || !String(passwordInput.value || "").trim()) return null;
@@ -3165,7 +3179,7 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
   const fail = (extra) => Object.assign({ ok: false, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "coupang_wing_sales_excel_cdp" }, extra);
   const bodyText = String(document.body?.innerText || "");
   if (/xauth\.coupang\.com|로그인|아이디|비밀번호/i.test(location.href + " " + bodyText.slice(0, 800))) {
-    const loginSearch = findLoginButton();
+    const loginSearch = await waitForLoginButton();
     const autoSubmitResult = loginSearch.button ? null : await trySubmitFilledLoginForm(loginSearch);
     if (autoSubmitResult) return autoSubmitResult;
     const loginButton = loginSearch.button;
@@ -3180,8 +3194,8 @@ function Invoke-CoupangWingSalesDownload([int]$port, [string]$dateFrom, [string]
       return fail({ human_action_required: true, human_action_reason: "coupang_login_trusted_click_required", error: "coupang_login_trusted_click_required", login_click_required: true, login_click_x: x, login_click_y: y, login_click_source: "login_candidate", login_click_target: describe(loginButton), login_click_hit: describe(hit), stage_log: stageLog });
     }
     if (/xauth\.coupang\.com|판매자\s*로그인|Sign\s*in\s*to\s*seller/i.test(location.href + " " + bodyText.slice(0, 1200))) {
-      mark("coupang_login_button_not_found", { source: "dom_required_no_blind_fallback", candidates: loginSearch.candidates, passwordRect: loginSearch.passwordRect, viewport: { w: window.innerWidth, h: window.innerHeight } });
-      return fail({ human_action_required: true, human_action_reason: "coupang_login_button_not_found", error: "coupang_login_button_not_found", login_click_required: false, login_click_source: "dom_required_no_blind_fallback", stage_log: stageLog });
+      mark("coupang_login_button_not_found", { source: "dom_required_no_blind_fallback", waitAttempts: loginSearch.attempts, candidates: loginSearch.candidates, passwordRect: loginSearch.passwordRect, viewport: { w: window.innerWidth, h: window.innerHeight } });
+      return fail({ human_action_required: true, human_action_reason: "coupang_login_button_not_found", error: "coupang_login_button_not_found", login_click_required: false, login_click_source: "dom_required_no_blind_fallback", login_button_wait_attempts: loginSearch.attempts, stage_log: stageLog });
     }
     return fail({ human_action_required: true, human_action_reason: "login_required", error: "login_required" });
   }

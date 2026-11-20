@@ -17,6 +17,15 @@ Set-StrictMode -Version Latest
 
 function Write-Info([string] $msg) { Write-Host ("[INFO] " + $msg) -ForegroundColor Cyan }
 function Write-Warn([string] $msg) { Write-Host ("[WARN] " + $msg) -ForegroundColor Yellow }
+function Invoke-TimedStep([string] $Name, [scriptblock] $Action) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    & $Action
+  } finally {
+    $sw.Stop()
+    Write-Info ("TIMING {0}: {1:N1}s" -f $Name, $sw.Elapsed.TotalSeconds)
+  }
+}
 
 function Get-RepoRoot {
   $sd = Split-Path -Parent $PSCommandPath
@@ -82,39 +91,53 @@ if ($DryRun) {
 }
 
 Write-Info 'Candidate Source Gate'
-Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_rebuild_and_verify.ps1'
+Invoke-TimedStep 'Candidate Source Gate' {
+  Assert-ProductionRebuildPreflight -RepoRoot $repoRoot -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -Entrypoint 'analytics_rebuild_and_verify.ps1'
+}
 
 Write-Info 'SEO category dictionary guard snapshot'
 $categoryDictBefore = Join-Path ([IO.Path]::GetTempPath()) ('seo-category-dictionary-before-' + [guid]::NewGuid().ToString('N') + '.json')
-& $pwExe -NoProfile -ExecutionPolicy Bypass -File $categoryDictGuard -Mode Snapshot -OutJson $categoryDictBefore
-if ($LASTEXITCODE -ne 0) { throw "seo_category_dictionary_guard Snapshot failed (exit=$LASTEXITCODE)" }
-
-Write-Info 'Build candidate'
-& $pwExe -NoProfile -ExecutionPolicy Bypass -File $build -Version $Version -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -CandidateTag $CandidateTag
-if ($LASTEXITCODE -ne 0) { throw "build_candidate failed (exit=$LASTEXITCODE)" }
-
-Write-Info 'Switch to candidate and verify evidence'
-$verifyOk = $false
-try {
-  & $pwExe -NoProfile -ExecutionPolicy Bypass -File $verify
-  if ($LASTEXITCODE -eq 0) { $verifyOk = $true }
-} catch {
-  $verifyOk = $false
+Invoke-TimedStep 'SEO category dictionary guard snapshot' {
+  & $pwExe -NoProfile -ExecutionPolicy Bypass -File $categoryDictGuard -Mode Snapshot -OutJson $categoryDictBefore
+  if ($LASTEXITCODE -ne 0) { throw "seo_category_dictionary_guard Snapshot failed (exit=$LASTEXITCODE)" }
 }
 
-if ($verifyOk) {
+Write-Info 'Build candidate'
+Invoke-TimedStep 'Build candidate' {
+  & $pwExe -NoProfile -ExecutionPolicy Bypass -File $build -Version $Version -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -CandidateTag $CandidateTag
+  if ($LASTEXITCODE -ne 0) { throw "build_candidate failed (exit=$LASTEXITCODE)" }
+}
+
+Write-Info 'Switch to candidate and verify evidence'
+$script:verifyOk = $false
+try {
+  Invoke-TimedStep 'Switch to candidate and verify evidence' {
+    & $pwExe -NoProfile -ExecutionPolicy Bypass -File $verify
+    if ($LASTEXITCODE -eq 0) { $script:verifyOk = $true }
+  }
+} catch {
+  $script:verifyOk = $false
+}
+
+if ($script:verifyOk) {
   Write-Info 'VERIFY PASS -> promote to master + baseline freeze/pointer update'
-  & $pwExe -NoProfile -ExecutionPolicy Bypass -File $promote -Result PASS -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest
-  if ($LASTEXITCODE -ne 0) { throw "promote PASS failed (exit=$LASTEXITCODE)" }
+  Invoke-TimedStep 'Promote to master and freeze baseline' {
+    & $pwExe -NoProfile -ExecutionPolicy Bypass -File $promote -Result PASS -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest
+    if ($LASTEXITCODE -ne 0) { throw "promote PASS failed (exit=$LASTEXITCODE)" }
+  }
   Write-Info 'SEO category dictionary guard assert after promote'
-  & $pwExe -NoProfile -ExecutionPolicy Bypass -File $categoryDictGuard -Mode AssertAfter -BeforeJson $categoryDictBefore
-  if ($LASTEXITCODE -ne 0) { throw "seo_category_dictionary_guard AssertAfter failed (exit=$LASTEXITCODE)" }
+  Invoke-TimedStep 'SEO category dictionary guard assert after promote' {
+    & $pwExe -NoProfile -ExecutionPolicy Bypass -File $categoryDictGuard -Mode AssertAfter -BeforeJson $categoryDictBefore
+    if ($LASTEXITCODE -ne 0) { throw "seo_category_dictionary_guard AssertAfter failed (exit=$LASTEXITCODE)" }
+  }
   Write-Info 'DONE'
   exit 0
 }
 
 Write-Warn 'VERIFY FAIL -> rollback to master'
-& $pwExe -NoProfile -ExecutionPolicy Bypass -File $promote -Result FAIL
-if ($LASTEXITCODE -ne 0) { throw "rollback FAIL failed (exit=$LASTEXITCODE)" }
+Invoke-TimedStep 'Rollback to master after verify failure' {
+  & $pwExe -NoProfile -ExecutionPolicy Bypass -File $promote -Result FAIL
+  if ($LASTEXITCODE -ne 0) { throw "rollback FAIL failed (exit=$LASTEXITCODE)" }
+}
 throw 'VERIFY failed. Rolled back to master.'
 
