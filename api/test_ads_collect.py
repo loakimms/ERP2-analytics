@@ -368,6 +368,142 @@ class AdsCollectTest(unittest.TestCase):
         self.assertEqual(persisted.get("verification_status"), "complete")
         self.assertEqual(persisted.get("verification_reason"), "ads_daily_report_completion_verified")
 
+    @patch.dict(
+        os.environ,
+        {
+            "NAVER_AD_API_KEY": "adkey",
+            "NAVER_AD_API_SECRET": "adsec",
+            "NAVER_AD_CUSTOMER_ID": "1234567",
+            "NAVER_AD_API_BASE": "https://api.searchad.naver.com",
+        },
+        clear=False,
+    )
+    @patch("main.requests.post")
+    def test_searchad_stat_report_10004_recent_metric_absent_is_confirmed_empty(self, mock_post: MagicMock) -> None:
+        from datetime import datetime, timedelta
+
+        from main import _searchad_fetch_report_rows, _searchad_rows_confirmed_empty
+
+        recent_ymd = (datetime.utcnow() + timedelta(hours=9)).strftime("%Y-%m-%d")
+        r = MagicMock()
+        r.status_code = 400
+        r.text = '{"code":10004,"message":"선택하신 조건에 지표가 확인되지 않습니다. 보고서 항목이나 기간을 조정하세요.","status":"BAD_REQUEST"}'
+        mock_post.return_value = r
+
+        rows = _searchad_fetch_report_rows(
+            report_tp="AD",
+            date_ymd=recent_ymd,
+            levels=["keyword"],
+            fields=["impCnt", "clkCnt"],
+        )
+
+        self.assertEqual(list(rows), [])
+        self.assertTrue(_searchad_rows_confirmed_empty(rows))
+
+    @patch.dict(
+        os.environ,
+        {
+            "NAVER_AD_API_KEY": "adkey",
+            "NAVER_AD_API_SECRET": "adsec",
+            "NAVER_AD_CUSTOMER_ID": "1234567",
+            "NAVER_AD_API_BASE": "https://api.searchad.naver.com",
+        },
+        clear=False,
+    )
+    @patch("main.requests.post")
+    def test_searchad_stat_report_10004_out_of_window_remains_error(self, mock_post: MagicMock) -> None:
+        from datetime import datetime, timedelta
+
+        from fastapi import HTTPException
+        from main import _searchad_fetch_report_rows
+
+        old_ymd = (datetime.utcnow() + timedelta(hours=9) - timedelta(days=60)).strftime("%Y-%m-%d")
+        r = MagicMock()
+        r.status_code = 400
+        r.text = '{"code":10004,"message":"선택하신 조건에 지표가 확인되지 않습니다. 보고서 항목이나 기간을 조정하세요.","status":"BAD_REQUEST"}'
+        mock_post.return_value = r
+
+        with self.assertRaises(HTTPException) as ctx:
+            _searchad_fetch_report_rows(
+                report_tp="AD",
+                date_ymd=old_ymd,
+                levels=["keyword"],
+                fields=["impCnt", "clkCnt"],
+            )
+        self.assertEqual(ctx.exception.status_code, 502)
+
+    @patch.dict(
+        os.environ,
+        {
+            "NAVER_AD_API_KEY": "adkey",
+            "NAVER_AD_API_SECRET": "adsec",
+            "NAVER_AD_CUSTOMER_ID": "1234567",
+            "NAVER_AD_API_BASE": "https://api.searchad.naver.com",
+        },
+        clear=False,
+    )
+    @patch("main.upsert_creative_daily_from_df")
+    @patch("main.upsert_searchword_daily_from_df")
+    @patch("main.upsert_keyword_daily_from_df")
+    @patch("main._collect_searchad_status_snapshot")
+    @patch("main.requests.get")
+    @patch("main.requests.post")
+    def test_collect_searchad_daily_all_10004_confirmed_empty_is_success(
+        self,
+        mock_post: MagicMock,
+        mock_get: MagicMock,
+        mock_status_snapshot: MagicMock,
+        mock_upsert_kw: MagicMock,
+        mock_upsert_sw: MagicMock,
+        mock_upsert_creative: MagicMock,
+    ) -> None:
+        from datetime import datetime, timedelta
+
+        from main import _collect_searchad_daily
+
+        target_ymd = (datetime.utcnow() + timedelta(hours=9)).strftime("%Y-%m-%d")
+        mock_status_snapshot.return_value = {"ok": True, "campaigns": 39, "adgroups": 544}
+
+        def get_side_effect(url: str, *args, **kwargs):
+            r = MagicMock()
+            r.status_code = 200
+            if url.endswith("/ncc/campaigns"):
+                r.json.return_value = [{"nccCampaignId": "cmp-1", "name": "CAMP1"}]
+                return r
+            if url.endswith("/ncc/adgroups"):
+                r.json.return_value = [{"nccAdgroupId": "grp-1", "nccCampaignId": "cmp-1", "name": "GRP1"}]
+                return r
+            r.status_code = 404
+            r.json.return_value = {}
+            r.text = ""
+            return r
+
+        def post_side_effect(url: str, *args, **kwargs):
+            r = MagicMock()
+            if url.endswith("/stat-reports"):
+                r.status_code = 400
+                r.text = '{"code":10004,"message":"선택하신 조건에 지표가 확인되지 않습니다. 보고서 항목이나 기간을 조정하세요.","status":"BAD_REQUEST"}'
+                return r
+            r.status_code = 404
+            r.json.return_value = {}
+            return r
+
+        mock_get.side_effect = get_side_effect
+        mock_post.side_effect = post_side_effect
+        mock_upsert_kw.return_value = 0
+        mock_upsert_sw.return_value = 0
+        mock_upsert_creative.return_value = 0
+
+        out = _collect_searchad_daily(target_ymd, kinds=("keyword", "searchword", "creative"))
+
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(out.get("errors"), [])
+        self.assertEqual(out.get("report_completion_by_kind"), {"keyword": True, "searchword": True, "creative": True})
+        self.assertEqual(
+            sorted(out.get("normal_empty_tables") or []),
+            sorted(["naver_ad_keyword_daily", "naver_ad_searchword_daily", "naver_ad_creative_daily"]),
+        )
+
     @patch("main._searchad_creds")
     @patch("main._searchad_get")
     def test_collect_searchad_status_snapshot_stores_campaign_and_adgroup(self, mock_get: MagicMock, mock_creds: MagicMock) -> None:

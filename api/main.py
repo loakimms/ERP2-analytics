@@ -4980,6 +4980,63 @@ def _searchad_stat_dt(ymd: str) -> str:
     return s
 
 
+class SearchAdReportRows(list):
+    """SearchAd rows with internal collection metadata."""
+
+    def __init__(
+        self,
+        rows: list[dict] | None = None,
+        *,
+        confirmed_empty: bool = False,
+        empty_reason: str | None = None,
+    ) -> None:
+        super().__init__(rows or [])
+        self.confirmed_empty = bool(confirmed_empty)
+        self.empty_reason = empty_reason
+
+
+def _searchad_rows_confirmed_empty(rows: object) -> bool:
+    return bool(getattr(rows, "confirmed_empty", False))
+
+
+def _searchad_confirmed_empty_stat_report_10004(*, report_tp: str, stat_dt: str, detail: str) -> dict | None:
+    """
+    네이버 STAT-REPORT의 10004를 제한적으로 "확인된 빈 결과"로 정규화한다.
+
+    10004는 기간/조건 문제에서도 발생할 수 있으므로, 단일 날짜가 미래가 아니고
+    보수적인 조회 가능 범위(최근 45일) 안에 있으며, 원문 메시지가 지표 없음일 때만 인정한다.
+    """
+    tp = str(report_tp or "").strip().upper()
+    if tp not in {"AD", "AD_CONVERSION", "SEARCH", "EXPKEYWORD"}:
+        return None
+    try:
+        parsed = json.loads(str(detail or "{}"))
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        return None
+    if str(parsed.get("code") or "").strip() != "10004":
+        return None
+    message = str(parsed.get("message") or "")
+    if "지표가 확인되지 않습니다" not in message:
+        return None
+    try:
+        day = datetime.strptime(str(stat_dt or ""), "%Y%m%d").date()
+    except Exception:
+        return None
+    today_kst = (datetime.utcnow() + timedelta(hours=9)).date()
+    if day > today_kst:
+        return None
+    if day < today_kst - timedelta(days=45):
+        return None
+    return {
+        "reason": "searchad_stat_report_10004_confirmed_empty",
+        "reportTp": tp,
+        "statDt": str(stat_dt or ""),
+        "message": message,
+    }
+
+
 def _searchad_download_report(download_url: str) -> list[dict]:
     """
     stat-reports downloadUrl을 내려받아 list[dict]로 반환한다.
@@ -11196,6 +11253,18 @@ def _searchad_create_report(*, report_tp: str, stat_dt: str, levels: list[str], 
                     status_code=503,
                     detail=f"REPORT_NOT_READY: {stat_dt} 보고서가 아직 준비중입니다(네이버 집계 지연). 10~60분 후 다시 시도해주세요.",
                 )
+            confirmed_empty = _searchad_confirmed_empty_stat_report_10004(
+                report_tp=report_tp,
+                stat_dt=stat_dt,
+                detail=detail,
+            )
+            if confirmed_empty is not None:
+                return {
+                    "data": SearchAdReportRows(
+                        confirmed_empty=True,
+                        empty_reason=json.dumps(confirmed_empty, ensure_ascii=False),
+                    )
+                }
         msg = f"SearchAd stat-reports failed: {resp.status_code}"
         if detail:
             msg = f"{msg} / {detail[:400]}"
@@ -11214,6 +11283,8 @@ def _searchad_fetch_report_rows(*, report_tp: str, date_ymd: str, levels: list[s
     created = _searchad_create_report(report_tp=report_tp, stat_dt=stat_dt, levels=levels, fields=fields)
 
     data = created.get("data")
+    if isinstance(data, SearchAdReportRows):
+        return data
     if isinstance(data, list):
         return [x for x in data if isinstance(x, dict)]
 
@@ -12867,6 +12938,7 @@ def _collect_searchad_daily(
                 except Exception:
                     conv_rows = []
             timings["cr_fetch_sec"] = round(float(time.perf_counter() - t_cr0), 4)
+            ad_rows_confirmed_empty = _searchad_rows_confirmed_empty(ad_rows)
             if isinstance(ad_rows, list):
                 ad_rows = [r for r in ad_rows if isinstance(r, dict) and _in_scope(r)]
             if isinstance(conv_rows, list):
@@ -12878,7 +12950,12 @@ def _collect_searchad_daily(
             try:
                 kst_today = (datetime.utcnow() + timedelta(hours=9)).date()
                 dt_obj = datetime.strptime(target, "%Y-%m-%d").date()
-                if (not (ad_rows or [])) and (not (conv_rows or [])) and dt_obj >= (kst_today - timedelta(days=2)):
+                if (
+                    (not (ad_rows or []))
+                    and (not (conv_rows or []))
+                    and (not ad_rows_confirmed_empty)
+                    and dt_obj >= (kst_today - timedelta(days=2))
+                ):
                     stat_dt = _searchad_stat_dt(target)
                     raise HTTPException(
                         status_code=503,
