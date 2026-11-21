@@ -1,5 +1,8 @@
 import os
+import json
 import unittest
+from datetime import date, datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
@@ -460,6 +463,42 @@ class AdsCollectTest(unittest.TestCase):
         self.assertNotIn("naver_ad_searchword_daily", out.get("normal_empty_tables") or [])
         self.assertEqual(_collection_result_status(out), "PARTIAL")
         self.assertTrue(out.get("errors"))
+
+    def test_ads_daily_confirmed_empty_searchword_dates_are_not_pending(self) -> None:
+        from main import _collection_ads_daily_confirmed_empty_dates_from_jobs
+
+        row = SimpleNamespace(
+            task_id="ads_daily",
+            status="SUCCESS",
+            date_from=date(2026, 11, 19),
+            date_to=date(2026, 11, 20),
+            target_date=date(2026, 11, 20),
+            finished_at=datetime(2026, 11, 21, 10, 1, 30),
+            started_at=datetime(2026, 11, 21, 9, 55, 8),
+            detail_json=json.dumps(
+                {
+                    "date_from": "2026-11-19",
+                    "date_to": "2026-11-20",
+                    "report_completion_by_kind": {"searchword": True, "creative": True},
+                    "normal_empty_tables": ["naver_ad_searchword_daily"],
+                    "db_persistence": {
+                        "completion_verified": True,
+                        "verification_reason": "ads_daily_report_completion_verified",
+                        "normal_empty_tables": ["naver_ad_searchword_daily"],
+                        "report_completion_by_kind": {"searchword": True, "creative": True},
+                    },
+                }
+            ),
+        )
+
+        out = _collection_ads_daily_confirmed_empty_dates_from_jobs(
+            [row],
+            date(2026, 11, 19),
+            date(2026, 11, 20),
+            "naver_ad_searchword_daily",
+        )
+
+        self.assertEqual(out.get("confirmed_empty_dates"), ["2026-11-19", "2026-11-20"])
 
     @patch.dict(
         os.environ,

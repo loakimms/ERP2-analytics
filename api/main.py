@@ -17091,6 +17091,62 @@ def _collection_togle_success_empty_dates(db: Session, d0: date, d1: date) -> di
     }
 
 
+def _collection_ads_daily_confirmed_empty_dates_from_jobs(rows: list[CollectionJobRun], d0: date, d1: date, table_name: str) -> dict:
+    scope = set(_collection_date_axis(d0, d1))
+    if table_name != "naver_ad_searchword_daily" or not scope:
+        return {"queried_dates": [], "confirmed_empty_dates": []}
+
+    queried_dates: set[date] = set()
+    confirmed_empty_dates: set[date] = set()
+    for row in rows or []:
+        detail = _collection_json_loads(getattr(row, "detail_json", None))
+        if not isinstance(detail, dict):
+            continue
+        persisted = detail.get("db_persistence") if isinstance(detail.get("db_persistence"), dict) else {}
+        normal_empty = {
+            str(x or "").strip()
+            for x in list(detail.get("normal_empty_tables") or []) + list(persisted.get("normal_empty_tables") or [])
+            if str(x or "").strip()
+        }
+        completion = detail.get("report_completion_by_kind") if isinstance(detail.get("report_completion_by_kind"), dict) else {}
+        persisted_completion = persisted.get("report_completion_by_kind") if isinstance(persisted.get("report_completion_by_kind"), dict) else {}
+        searchword_completed = bool(completion.get("searchword") or persisted_completion.get("searchword"))
+        verified = bool(persisted.get("completion_verified") is True or persisted.get("verification_reason") == "ads_daily_report_completion_verified")
+        if table_name not in normal_empty or not searchword_completed or not verified:
+            continue
+
+        q_from = _collection_parse_date(detail.get("date_from") or persisted.get("date_from") or getattr(row, "date_from", None) or getattr(row, "target_date", None))
+        q_to = _collection_parse_date(detail.get("date_to") or persisted.get("date_to") or getattr(row, "date_to", None) or getattr(row, "target_date", None))
+        if q_from is None or q_to is None:
+            continue
+        covered = {d for d in _collection_date_axis(q_from, q_to) if d in scope}
+        queried_dates.update(covered)
+        confirmed_empty_dates.update(covered)
+
+    return {
+        "queried_dates": sorted(d.isoformat() for d in queried_dates),
+        "confirmed_empty_dates": sorted(d.isoformat() for d in confirmed_empty_dates),
+    }
+
+
+def _collection_ads_daily_confirmed_empty_dates(db: Session, d0: date, d1: date, table_name: str) -> dict:
+    if table_name != "naver_ad_searchword_daily":
+        return {"queried_dates": [], "confirmed_empty_dates": []}
+    rows = (
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.task_id == "ads_daily")
+        .filter(CollectionJobRun.status == "SUCCESS")
+        .filter(CollectionJobRun.finished_at.isnot(None))
+        .filter(CollectionJobRun.date_from <= d1)
+        .filter(CollectionJobRun.date_to >= d0)
+        .order_by(CollectionJobRun.finished_at.desc(), CollectionJobRun.started_at.desc())
+        .limit(50)
+        .all()
+        or []
+    )
+    return _collection_ads_daily_confirmed_empty_dates_from_jobs(rows, d0, d1, table_name)
+
+
 def _collection_togle_next_day_finalization_dates(db: Session, d0: date, d1: date) -> list[date]:
     """
     토글 출고내역서는 대상일 당일에 조회하면 장중 일부 데이터만 저장될 수 있다.
@@ -17202,6 +17258,17 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             db.rollback()
             collection_errors[table] = f"{type(exc).__name__}: {exc}"
             missing = []
+        if task_id == "ads_daily" and table == "naver_ad_searchword_daily" and missing:
+            ads_empty_summary = _collection_ads_daily_confirmed_empty_dates(db, d0, target, table)
+            confirmed = {
+                x
+                for x in (_collection_parse_date(v) for v in (ads_empty_summary.get("confirmed_empty_dates") or []))
+                if x is not None
+            }
+            confirmed_missing = sorted([d for d in missing if d in confirmed])
+            if confirmed_missing:
+                confirmed_empty_by_table[table] = [d.isoformat() for d in confirmed_missing]
+                missing = [d for d in missing if d not in confirmed]
         if task_id == "sales_togle_product_stats" and table == "naver_commerce_product_sales_daily" and missing:
             togle_empty_summary = _collection_togle_success_empty_dates(db, d0, target)
             confirmed = {
@@ -17668,6 +17735,14 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
         min_date = _collection_table_min_date(db, table, source=source_filter) or max_date
         scan_start = max(min_date if min_date <= target else target, target - timedelta(days=119))
         table_missing = _collection_table_missing_dates(db, table, scan_start, target, source=source_filter)
+        if task_id == "ads_daily" and table == "naver_ad_searchword_daily" and table_missing:
+            empty_summary = _collection_ads_daily_confirmed_empty_dates(db, scan_start, target, table)
+            confirmed = {
+                x
+                for x in (_collection_parse_date(v) for v in (empty_summary.get("confirmed_empty_dates") or []))
+                if x is not None
+            }
+            table_missing = [d for d in table_missing if d not in confirmed]
         if task_id == "sales_togle_product_stats" and table == "naver_commerce_product_sales_daily" and table_missing:
             empty_summary = _collection_togle_success_empty_dates(db, scan_start, target)
             confirmed = {
@@ -18438,7 +18513,16 @@ def _collection_ads_missing_kinds_by_date(db: Session, d0: date, d1: date, *, ki
     requested = tuple(k for k in kinds if k in ADS_KIND_TABLES)
     for kind in requested:
         table = ADS_KIND_TABLES[kind]
-        missing_by_kind[kind] = set(_collection_table_missing_dates(db, table, d0, d1, source="searchad_api"))
+        missing_dates = set(_collection_table_missing_dates(db, table, d0, d1, source="searchad_api"))
+        if kind == "searchword" and missing_dates:
+            empty_summary = _collection_ads_daily_confirmed_empty_dates(db, d0, d1, table)
+            confirmed = {
+                x
+                for x in (_collection_parse_date(v) for v in (empty_summary.get("confirmed_empty_dates") or []))
+                if x is not None
+            }
+            missing_dates = {d for d in missing_dates if d not in confirmed}
+        missing_by_kind[kind] = missing_dates
     out: dict[date, tuple[str, ...]] = {}
     for day in dates:
         missing_kinds = tuple(kind for kind in requested if day in missing_by_kind.get(kind, set()))
