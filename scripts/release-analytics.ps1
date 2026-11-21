@@ -10,8 +10,12 @@ param(
   [string] $Reason = 'approved analytics release changes',
 
   [string] $ReleaseTag = '',
+  [string] $ExpectedApiDigest = '',
+  [string] $ExpectedWebDigest = '',
+  [string] $OwnerApprovalCode = '',
   [string] $NasDbBackupPath = '',
   [switch] $RunNasVerifyOnly,
+  [switch] $RequireNasVerifyOnly,
   [switch] $SkipBuild,
   [switch] $ConfirmDeploy,
   [switch] $DeployVerifyOnly
@@ -39,6 +43,16 @@ function Read-LockTag([string] $Path) {
     if ($t -match '^ANALYTICS_IMAGE_TAG=(.+)$') { return $Matches[1].Trim() }
   }
   return ''
+}
+function Assert-ImageDigestMatches([string] $Label, [string] $Expected, [string] $Actual) {
+  $e = ('' + $Expected).Trim().ToLowerInvariant()
+  $a = ('' + $Actual).Trim().ToLowerInvariant()
+  if ($e -notmatch '^sha256:[0-9a-f]{64}$') {
+    Write-Hold ("HOLD_RELEASE_DIGEST_REQUIRED: " + $Label + " expected digest is required")
+  }
+  if ($a -ne $e) {
+    Write-Hold ("HOLD_RELEASE_DIGEST_MISMATCH: " + $Label + " expected=" + $e + " actual=" + $a)
+  }
 }
 function ConvertTo-ApprovedSourcePath([string] $Path) {
   $p = ('' + $Path).Trim().Replace('\', '/')
@@ -184,6 +198,7 @@ Assert-NoProductionBypassSwitch -ArgTokens @($MyInvocation.UnboundArguments)
 $baseline = Assert-CurrentProductionBaselineIntegrity -RepoRoot $repoRoot
 
 if ($Mode -eq 'Prepare') {
+  $nasVerifyOnlyRequested = [bool]($RunNasVerifyOnly -or $RequireNasVerifyOnly)
   if (-not $CandidateTag) { $CandidateTag = 'analytics_' + (Get-Date -Format 'yyyyMMdd_HHmmss') }
   if (-not $CandidateSnapshot) {
     $created = New-LocalCandidateSnapshot -RepoRoot $repoRoot -Baseline $baseline -Tag $CandidateTag -ApprovedFileList $ApprovedFiles -ChangeReason $Reason
@@ -211,7 +226,7 @@ if ($Mode -eq 'Prepare') {
     & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'scripts\analytics_rebuild_and_verify.ps1') -CandidateSnapshot $CandidateSnapshot -ApprovedChangeManifest $ApprovedChangeManifest -CandidateTag $CandidateTag
     Assert-LastExitOk 'analytics_rebuild_and_verify'
   }
-  if ($RunNasVerifyOnly) {
+  if ($nasVerifyOnlyRequested) {
     if (-not $NasDbBackupPath) { Write-Hold 'HOLD_NAS_DB_BACKUP_PATH_REQUIRED: -RunNasVerifyOnly requires -NasDbBackupPath' }
     Write-Info 'NAS VerifyOnly'
     & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'scripts\deploy-analytics-nas.ps1') -LocalRelease -VerifyOnly -NasDbBackupPath $NasDbBackupPath
@@ -224,7 +239,8 @@ if ($Mode -eq 'Prepare') {
     sourceSnapshot = $current.SourceSnapshot
     apiImageDigest = $current.ApiImageDigest
     webImageDigest = $current.WebImageDigest
-    nasVerifyOnly = [bool]$RunNasVerifyOnly
+    nasVerifyOnly = $nasVerifyOnlyRequested
+    nasVerifyOnlyStatus = $(if ($nasVerifyOnlyRequested) { 'PASS' } else { 'NOT_REQUESTED' })
   } | ConvertTo-Json -Depth 6 | Write-Host
   exit 0
 }
@@ -232,12 +248,18 @@ if ($Mode -eq 'Prepare') {
 if ($Mode -eq 'Deploy') {
   if (-not $ConfirmDeploy) { Write-Hold 'HOLD_OWNER_DEPLOY_APPROVAL_REQUIRED: Deploy requires -ConfirmDeploy' }
   if (-not $ReleaseTag) { Write-Hold 'HOLD_RELEASE_TAG_REQUIRED: Deploy requires -ReleaseTag' }
+  $requiredApprovalCode = 'OWNER_APPROVED_' + $ReleaseTag
+  if ((('' + $OwnerApprovalCode).Trim()) -ne $requiredApprovalCode) {
+    Write-Hold ("HOLD_OWNER_DEPLOY_APPROVAL_TOKEN_REQUIRED: pass -OwnerApprovalCode " + $requiredApprovalCode)
+  }
   if (-not $NasDbBackupPath) { Write-Hold 'HOLD_NAS_DB_BACKUP_PATH_REQUIRED: Deploy requires -NasDbBackupPath' }
   $masterTag = Read-LockTag (Join-Path $repoRoot 'docker\analytics.master.lock')
   $current = Assert-CurrentProductionBaselineIntegrity -RepoRoot $repoRoot
   if ($masterTag -ne $ReleaseTag -or [string]$current.RuntimeTag -ne $ReleaseTag) {
     Write-Hold ("HOLD_RELEASE_TAG_NOT_LOCALLY_VERIFIED: release=$ReleaseTag master=$masterTag baseline=$($current.RuntimeTag)")
   }
+  Assert-ImageDigestMatches -Label 'api' -Expected $ExpectedApiDigest -Actual ([string]$current.ApiImageDigest)
+  Assert-ImageDigestMatches -Label 'web' -Expected $ExpectedWebDigest -Actual ([string]$current.WebImageDigest)
   $args = @('-LocalRelease', '-NasDbBackupPath', $NasDbBackupPath)
   if ($DeployVerifyOnly) { $args += '-VerifyOnly' }
   & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'scripts\deploy-analytics-nas.ps1') @args

@@ -32,7 +32,10 @@ Expect-PrepareRequiresApprovedFiles
 
 $scriptText = Get-Content -LiteralPath $script -Raw -Encoding UTF8
 Add-Result 'deploy: owner approval guard is present' ($scriptText -match 'HOLD_OWNER_DEPLOY_APPROVAL_REQUIRED') 'static guard'
+Add-Result 'deploy: owner approval token guard is present' ($scriptText -match 'HOLD_OWNER_DEPLOY_APPROVAL_TOKEN_REQUIRED') 'static guard'
 Add-Result 'deploy: local verification guard is present' ($scriptText -match 'HOLD_RELEASE_TAG_NOT_LOCALLY_VERIFIED') 'static guard'
+Add-Result 'deploy: image digest guard is present' ($scriptText -match 'HOLD_RELEASE_DIGEST_MISMATCH' -and $scriptText -match 'HOLD_RELEASE_DIGEST_REQUIRED') 'static guard'
+Add-Result 'prepare: NAS VerifyOnly path is present' ($scriptText -match 'deploy-analytics-nas.ps1' -and $scriptText -match 'nasVerifyOnlyStatus') 'static guard'
 
 $results | Format-Table -AutoSize -Wrap Case, Pass, Evidence | Out-String -Width 180 | Write-Host
 $failed = @($results | Where-Object { -not $_.Pass })
