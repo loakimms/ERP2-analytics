@@ -368,6 +368,99 @@ class AdsCollectTest(unittest.TestCase):
         self.assertEqual(persisted.get("verification_status"), "complete")
         self.assertEqual(persisted.get("verification_reason"), "ads_daily_report_completion_verified")
 
+    def test_merge_ads_results_promotes_processed_normal_empty_completion(self) -> None:
+        from datetime import date
+
+        from main import _collection_merge_ads_results
+
+        out = _collection_merge_ads_results(
+            [
+                {
+                    "ok": True,
+                    "date_from": "2026-11-19",
+                    "date_to": "2026-11-20",
+                    "insertedKeyword": 0,
+                    "insertedSearchword": 0,
+                    "insertedCreative": 0,
+                    "processed": [
+                        {
+                            "ok": True,
+                            "date": "2026-11-19",
+                            "insertedSearchword": 0,
+                            "report_completion_by_kind": {"searchword": True},
+                            "normal_empty_tables": ["naver_ad_searchword_daily"],
+                        },
+                        {
+                            "ok": True,
+                            "date": "2026-11-20",
+                            "insertedSearchword": 0,
+                            "report_completion_by_kind": {"searchword": True},
+                            "normal_empty_tables": ["naver_ad_searchword_daily"],
+                        },
+                    ],
+                    "errors": [],
+                },
+                {
+                    "ok": True,
+                    "date_from": "2026-11-19",
+                    "date_to": "2026-11-20",
+                    "insertedKeyword": 29,
+                    "insertedSearchword": 0,
+                    "insertedCreative": 17,
+                    "report_completion_by_kind": {"keyword": True, "creative": True},
+                    "errors": [],
+                },
+            ],
+            date(2026, 11, 19),
+            date(2026, 11, 20),
+        )
+
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(out.get("report_completion_by_kind"), {"searchword": True, "keyword": True, "creative": True})
+        self.assertIn("naver_ad_searchword_daily", out.get("normal_empty_tables") or [])
+
+    def test_merge_ads_results_keeps_partial_when_one_processed_date_fails(self) -> None:
+        from datetime import date
+
+        from main import _collection_merge_ads_results, _collection_result_status
+
+        out = _collection_merge_ads_results(
+            [
+                {
+                    "ok": True,
+                    "insertedKeyword": 0,
+                    "insertedSearchword": 0,
+                    "insertedCreative": 0,
+                    "processed": [
+                        {
+                            "ok": True,
+                            "date": "2026-11-18",
+                            "insertedSearchword": 0,
+                            "report_completion_by_kind": {"searchword": True},
+                            "normal_empty_tables": ["naver_ad_searchword_daily"],
+                            "errors": [],
+                        },
+                        {
+                            "ok": False,
+                            "date": "2026-11-20",
+                            "insertedSearchword": 0,
+                            "report_completion_by_kind": {"searchword": False},
+                            "errors": ["searchword_collect_failed: upstream_error"],
+                        },
+                    ],
+                    "errors": [],
+                }
+            ],
+            date(2026, 11, 18),
+            date(2026, 11, 20),
+        )
+
+        self.assertTrue(out.get("ok"))
+        self.assertEqual(out.get("report_completion_by_kind"), {"searchword": False})
+        self.assertNotIn("naver_ad_searchword_daily", out.get("normal_empty_tables") or [])
+        self.assertEqual(_collection_result_status(out), "PARTIAL")
+        self.assertTrue(out.get("errors"))
+
     @patch.dict(
         os.environ,
         {

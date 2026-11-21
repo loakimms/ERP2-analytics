@@ -18792,6 +18792,30 @@ def _collection_merge_ads_results(parts: list[dict], date_from: date, date_to: d
         "errors": [],
         "report_completion_by_kind": {},
     }
+    any_failed = False
+    success_evidence_seen = False
+
+    def _merge_completion(completion: object) -> None:
+        nonlocal success_evidence_seen
+        if not isinstance(completion, dict):
+            return
+        for k, v in completion.items():
+            kk = str(k or "").strip()
+            if not kk:
+                continue
+            if bool(v):
+                success_evidence_seen = True
+            if kk not in out["report_completion_by_kind"]:
+                out["report_completion_by_kind"][kk] = bool(v)
+            else:
+                out["report_completion_by_kind"][kk] = bool(out["report_completion_by_kind"].get(kk)) and bool(v)
+
+    def _merge_errors(errors: object) -> None:
+        if isinstance(errors, list):
+            out["errors"].extend([str(x) for x in errors if str(x or "").strip()])
+        elif isinstance(errors, dict):
+            out["errors"].extend([f"{k}: {v}" for k, v in errors.items()])
+
     for part in parts:
         if not isinstance(part, dict):
             continue
@@ -18805,23 +18829,15 @@ def _collection_merge_ads_results(parts: list[dict], date_from: date, date_to: d
             for row in part.get("processed") or []:
                 if isinstance(row, dict) and row.get("date"):
                     out["processed_dates"].append(str(row.get("date")))
-        errors = part.get("errors")
-        if isinstance(errors, list):
-            out["errors"].extend([str(x) for x in errors if str(x or "").strip()])
-        elif isinstance(errors, dict):
-            out["errors"].extend([f"{k}: {v}" for k, v in errors.items()])
-        completion = part.get("report_completion_by_kind")
-        if isinstance(completion, dict):
-            for k, v in completion.items():
-                kk = str(k or "").strip()
-                if not kk:
-                    continue
-                if kk not in out["report_completion_by_kind"]:
-                    out["report_completion_by_kind"][kk] = bool(v)
-                else:
-                    out["report_completion_by_kind"][kk] = bool(out["report_completion_by_kind"].get(kk)) and bool(v)
+                if isinstance(row, dict):
+                    _merge_completion(row.get("report_completion_by_kind"))
+                    _merge_errors(row.get("errors"))
+                    if row.get("ok") is False:
+                        any_failed = True
+        _merge_errors(part.get("errors"))
+        _merge_completion(part.get("report_completion_by_kind"))
         if part.get("ok") is False:
-            out["ok"] = False
+            any_failed = True
     out["processed_dates"] = sorted(list(dict.fromkeys(out["processed_dates"])))
     normal_empty_tables: list[str] = []
     for kind, table in ADS_KIND_TABLES.items():
@@ -18831,7 +18847,13 @@ def _collection_merge_ads_results(parts: list[dict], date_from: date, date_to: d
                 normal_empty_tables.append(table)
     if normal_empty_tables:
         out["normal_empty_tables"] = normal_empty_tables
-    if out["errors"]:
+    has_success_evidence = (
+        success_evidence_seen
+        or int(out.get("insertedKeyword") or 0) > 0
+        or int(out.get("insertedSearchword") or 0) > 0
+        or int(out.get("insertedCreative") or 0) > 0
+    )
+    if any_failed and not has_success_evidence:
         out["ok"] = False
     return out
 
