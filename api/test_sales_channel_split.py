@@ -426,6 +426,8 @@ class ErpApiTest(ChannelSplitBase):
         body = r.json()
         self.assertTrue(body["rows"])
         self.assertIn("다시 차감하지 않는다", body["usage_policy"]["coupang_amount"])
+        self.assertIn("확정 순매출이 아니며", body["usage_policy"]["naver_amount"])
+        self.assertEqual({x["amount_basis"] for x in body["rows"]}, {"payment_amount"})
         for row in body["rows"]:
             self.assertFalse(row["erp_auto_post_eligible"])
             self.assertEqual(row["usage_level"], "ANALYSIS_ONLY")
