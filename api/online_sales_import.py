@@ -173,6 +173,7 @@ def parse_coupang_wing_metrics_xlsx(raw: bytes, *, target_date: date | None = No
             "mall_name": "쿠팡",
             "product_name": product_name,
             "option_name": option_name,
+            "sales_method_raw": _cell(row, header.get("판매방식")) or None,
             "category_large": _cell(row, header.get("카테고리")) or None,
             "order_count": _int(_cell(row, header.get("주문"))),
             "quantity": sold_qty,

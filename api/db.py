@@ -2837,7 +2837,73 @@ def replace_naver_commerce_product_sales_daily(
     """
     d = target_date
     src = str(source or "").strip() or "commerce_orders"
+    cleaned = _merge_naver_commerce_product_sales_daily_records(d, src, records)
 
+    with SessionLocal() as session:
+        # replace semantics: 같은 날짜+source 기존 집계는 전부 삭제 후 재적재
+        session.query(NaverCommerceProductSalesDaily).filter(
+            NaverCommerceProductSalesDaily.date == d,
+            NaverCommerceProductSalesDaily.source == src,
+        ).delete(synchronize_session=False)
+        session.commit()
+
+        if not cleaned:
+            return 0
+
+        res = session.execute(_naver_commerce_product_sales_daily_upsert_stmt(cleaned))
+        session.commit()
+        try:
+            rowcount = int(getattr(res, "rowcount", 0) or 0)
+            return rowcount if rowcount >= 0 else len(cleaned)
+        except Exception:
+            return len(cleaned)
+
+
+def replace_naver_commerce_product_sales_daily_in_session(
+    session: Session,
+    *,
+    target_date: date,
+    records: list[dict],
+    source: str = "commerce_orders",
+) -> int:
+    """Same rows as replace_naver_commerce_product_sales_daily, inside the caller's transaction (no commit)."""
+    d = target_date
+    src = str(source or "").strip() or "commerce_orders"
+    cleaned = _merge_naver_commerce_product_sales_daily_records(d, src, records)
+    session.query(NaverCommerceProductSalesDaily).filter(
+        NaverCommerceProductSalesDaily.date == d,
+        NaverCommerceProductSalesDaily.source == src,
+    ).delete(synchronize_session=False)
+    if not cleaned:
+        return 0
+    session.execute(_naver_commerce_product_sales_daily_upsert_stmt(cleaned))
+    return len(cleaned)
+
+
+def _naver_commerce_product_sales_daily_upsert_stmt(cleaned: list[dict]):
+    stmt = insert(NaverCommerceProductSalesDaily).values(cleaned)
+    update_cols: Iterable[str] = (
+        c.name
+        for c in NaverCommerceProductSalesDaily.__table__.columns
+        if c.name
+        not in (
+            "date",
+            "product_id",
+            "source",
+            "created_at",
+        )
+    )
+    return stmt.on_conflict_do_update(
+        index_elements=[
+            NaverCommerceProductSalesDaily.date,
+            NaverCommerceProductSalesDaily.product_id,
+            NaverCommerceProductSalesDaily.source,
+        ],
+        set_={col: getattr(stmt.excluded, col) for col in update_cols},
+    )
+
+
+def _merge_naver_commerce_product_sales_daily_records(d: date, src: str, records: list[dict]) -> list[dict]:
     # (안전) 동일 PK 중복이 들어와도 안정적으로 합쳐서 저장한다.
     # - Postgres는 같은 statement 안에 동일 PK가 중복되면 CardinalityViolation로 실패할 수 있다.
     merged: dict[tuple[str, int], dict] = {}
@@ -2922,46 +2988,7 @@ def replace_naver_commerce_product_sales_daily(
 
         merged[key] = cur
 
-    cleaned = list(merged.values())
-
-    with SessionLocal() as session:
-        # replace semantics: 같은 날짜+source 기존 집계는 전부 삭제 후 재적재
-        session.query(NaverCommerceProductSalesDaily).filter(
-            NaverCommerceProductSalesDaily.date == d,
-            NaverCommerceProductSalesDaily.source == src,
-        ).delete(synchronize_session=False)
-        session.commit()
-
-        if not cleaned:
-            return 0
-
-        stmt = insert(NaverCommerceProductSalesDaily).values(cleaned)
-        update_cols: Iterable[str] = (
-            c.name
-            for c in NaverCommerceProductSalesDaily.__table__.columns
-            if c.name
-            not in (
-                "date",
-                "product_id",
-                "source",
-                "created_at",
-            )
-        )
-        upsert_stmt = stmt.on_conflict_do_update(
-            index_elements=[
-                NaverCommerceProductSalesDaily.date,
-                NaverCommerceProductSalesDaily.product_id,
-                NaverCommerceProductSalesDaily.source,
-            ],
-            set_={col: getattr(stmt.excluded, col) for col in update_cols},
-        )
-        res = session.execute(upsert_stmt)
-        session.commit()
-        try:
-            rowcount = int(getattr(res, "rowcount", 0) or 0)
-            return rowcount if rowcount >= 0 else len(cleaned)
-        except Exception:
-            return len(cleaned)
+    return list(merged.values())
 
 
 class TrackedProductPageDaily(Base):

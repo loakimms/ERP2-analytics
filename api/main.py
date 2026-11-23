@@ -105,6 +105,7 @@ from db import (
     finish_daily_job_run,
     upsert_naver_commerce_product_order_raw,
     replace_naver_commerce_product_sales_daily,
+    replace_naver_commerce_product_sales_daily_in_session,
     upsert_tracked_product_page_daily,
     upsert_tracked_product_sales_manual,
     upsert_product_ranks_for_keyword,
@@ -160,6 +161,7 @@ from online_sales_import import (
     parse_coupang_wing_metrics_xlsx,
     parse_togle_product_stats_xlsx,
 )
+import sales_channel_split
 from settings_store import get_api_settings as _get_api_settings, save_api_settings as _save_api_settings
 from ai_settings_store import (
     get_ai_settings as _get_ai_settings,
@@ -15867,6 +15869,19 @@ async def firebase_auth_middleware(request: Request, call_next):
     for p in _AUTH_ALLOW_PREFIXES:
         if path == p or path.startswith(p + "/"):
             return await call_next(request)
+    erp_decision = sales_channel_split.erp_middleware_decision(request.method, path, dict(request.headers))
+    if erp_decision == "allow":
+        try:
+            request.state.claims = {"sub": "analytics-erp-reader", "role": "erp_reader"}
+        except Exception:
+            pass
+        return await call_next(request)
+    if erp_decision == "not_configured":
+        return JSONResponse(status_code=503, content={"error": "misconfigured", "message": "erp_read_token_not_configured"})
+    if erp_decision == "deny_scope":
+        return JSONResponse(status_code=401, content={"error": "unauthorized", "message": "erp_read_token_scope"})
+    if erp_decision == "deny_collector":
+        return JSONResponse(status_code=403, content={"error": "forbidden", "message": "collector_token_not_allowed"})
     if _valid_collector_worker_token(request):
         try:
             request.state.claims = {"sub": "analytics-collector-worker", "role": "collector_worker"}
@@ -57957,6 +57972,22 @@ def _commerce_resolve_items_with_detail(items: list[dict]) -> list[dict]:
     return _commerce_dedupe_items_by_product_order_id(base_items)
 
 
+def _channel_split_capture_commerce_details(items: list[dict], rows: list[dict]) -> None:
+    """Supplementary store of the delivery attribute and option fields; a failure never fails raw collection."""
+    if not rows or not sales_channel_split.schema_ready(engine):
+        return
+    ids = {str((r or {}).get("product_order_id") or "").strip() for r in rows} - {""}
+    try:
+        details = sales_channel_split.extract_commerce_order_details(items, allowed_ids=ids)
+        if not details:
+            return
+        with SessionLocal() as s:
+            sales_channel_split.upsert_commerce_order_details(s, details)
+            s.commit()
+    except Exception as e:
+        print("[channel_split] commerce detail capture failed:", type(e).__name__)
+
+
 def _commerce_rows_from_items(items: list[dict]) -> list[dict]:
     rows: list[dict] = []
     for it in items or []:
@@ -58367,6 +58398,17 @@ def _aggregate_product_sales_daily_from_commerce_raw(*, target_date: date, sourc
             pass
 
     recs = list(agg.values())
+    if source == sales_channel_split.COMMERCE_SOURCE and sales_channel_split.schema_ready(engine):
+        return int(
+            sales_channel_split.replace_commerce_daily_with_channels(
+                SessionLocal,
+                target_date=target_date,
+                legacy_records=recs,
+                raw_rows=rows,
+                legacy_replace_in_session=replace_naver_commerce_product_sales_daily_in_session,
+            )
+            or 0
+        )
     return int(replace_naver_commerce_product_sales_daily(target_date=target_date, records=recs, source=source) or 0)
 
 
@@ -58831,13 +58873,26 @@ async def upload_coupang_wing_sales_metrics(
     parsed = parse_coupang_wing_metrics_xlsx(raw or b"", target_date=date_from)
     if not parsed.get("ok"):
         raise HTTPException(status_code=400, detail={"reason": "coupang_wing_parse_failed", "errors": parsed.get("errors") or []})
-    inserted = _sales_import_records_by_date(
-        parsed.get("rows") or [],
-        source=COUPANG_SOURCE,
-        source_file_name=file.filename or "coupang_wing.xlsx",
-        source_file_sha256=file_sha256,
-    )
-    return {
+    channel_split = None
+    if (parsed.get("rows") or []) and sales_channel_split.schema_ready(engine):
+        applied = sales_channel_split.apply_coupang_upload(
+            SessionLocal,
+            target_date=date_from,
+            records=parsed.get("rows") or [],
+            file_name=file.filename or "coupang_wing.xlsx",
+            file_sha256=file_sha256,
+            legacy_replace_in_session=replace_naver_commerce_product_sales_daily_in_session,
+        )
+        inserted = {date_from.isoformat(): int(applied["legacy_rows"])}
+        channel_split = {"channel_rows": applied["channel_rows"], "channel_totals": applied["channel_totals"]}
+    else:
+        inserted = _sales_import_records_by_date(
+            parsed.get("rows") or [],
+            source=COUPANG_SOURCE,
+            source_file_name=file.filename or "coupang_wing.xlsx",
+            source_file_sha256=file_sha256,
+        )
+    out = {
         "ok": True,
         "source": COUPANG_SOURCE,
         "file_sha256": file_sha256,
@@ -58846,6 +58901,19 @@ async def upload_coupang_wing_sales_metrics(
         "inserted_total": int(sum(inserted.values())),
         "errors": parsed.get("errors") or [],
     }
+    if channel_split is not None:
+        out["channel_split"] = channel_split
+    return out
+
+
+app.include_router(
+    sales_channel_split.build_erp_router(
+        engine_getter=lambda: engine,
+        session_factory=lambda: SessionLocal(),
+        legacy_model=NaverCommerceProductSalesDaily,
+        role_check=lambda req: require_role_level(req, minimum="ops_admin"),
+    )
+)
 
 
 @app.post("/sales/import/togle-product-stats", response_model=dict)
@@ -58999,6 +59067,7 @@ def sales_sync(req: SalesSyncRequest, db: Session = Depends(get_db)):
                     continue
                 target_rows.append(row)
             n_up = int(upsert_naver_commerce_product_order_raw(target_rows) or 0)
+            _channel_split_capture_commerce_details(items, target_rows)
             raw_upserted_by_changed_day[d0.isoformat()] = n_up
             raw_skipped_out_of_target_by_changed_day[d0.isoformat()] = int(skipped)
             fetched_days_list.append(d0.isoformat())
@@ -59051,6 +59120,7 @@ def sales_sync(req: SalesSyncRequest, db: Session = Depends(get_db)):
                     direct_diag["candidate_count"] = int(len(direct_candidate_ids))
                     if direct_rows:
                         n_up_direct = int(upsert_naver_commerce_product_order_raw(direct_rows) or 0)
+                        _channel_split_capture_commerce_details(direct_items, direct_rows)
                         direct_raw_upserted_by_date[ymd] = n_up_direct
                         direct_diag["raw_upserted"] = int(n_up_direct)
                 except HTTPException as he:
