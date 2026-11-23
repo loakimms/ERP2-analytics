@@ -535,6 +535,27 @@ class MigrationSqlTest(unittest.TestCase):
             self.assertIn(f"DROP TABLE IF EXISTS {t.name}", drops)
         self.assertFalse(any("ALTER TABLE" in x or "naver_commerce_product_sales_daily" in x for x in stmts + drops))
 
+    def test_rollback_guard_runs_before_any_drop_and_covers_every_table(self) -> None:
+        import channel_split_migration as m
+
+        stmts = m.statements(m.ROLLBACK_SQL)
+        guard = [i for i, x in enumerate(stmts) if x.startswith("DO $$")]
+        first_drop = min(i for i, x in enumerate(stmts) if x.startswith("DROP TABLE"))
+        self.assertEqual(len(guard), 1)
+        self.assertLess(guard[0], first_drop)
+        body = stmts[guard[0]]
+        self.assertTrue(body.endswith("$$"))
+        self.assertIn(m.ROLLBACK_BLOCKED, body)
+        self.assertIn("ACCESS EXCLUSIVE", body)
+        for t in cs.CHANNEL_SPLIT_TABLES:
+            self.assertIn(f"'{t.name}'", body)
+
+    def test_statement_split_keeps_dollar_bodies_whole(self) -> None:
+        import channel_split_migration as m
+
+        self.assertEqual(m.statements("SET a = 1;\nDO $$ BEGIN x; y; END $$;\nDROP TABLE t;"),
+                         ["SET a = 1", "DO $$ BEGIN x; y; END $$", "DROP TABLE t"])
+
     def test_init_db_never_creates_channel_tables(self) -> None:
         _drop_channel_tables()
         init_db()

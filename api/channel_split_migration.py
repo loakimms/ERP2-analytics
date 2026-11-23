@@ -5,6 +5,11 @@ Dry run (default) reports the target and which tables exist. --apply runs FORWAR
 isolated target (ANALYTICS_ENVIRONMENT=ISOLATED_TEST and a PostgreSQL database named *_isolated_test) unless
 CHANNEL_SPLIT_MIGRATION_APPROVAL_ID names a separately approved operational change.
 
+--rollback only drops tables that hold no rows: the guard locks the three tables and raises inside the same transaction
+(also when ROLLBACK_SQL is run by hand), so backfilled data is never dropped by this tool. Once rows exist, an API
+problem is handled by returning to the previous API image (it ignores these tables) and a damaged database by a
+separately approved restore of a verified backup.
+
   python channel_split_migration.py --print-sql
   python channel_split_migration.py --expect-host <db host>
   python channel_split_migration.py --expect-host <db host> --apply
@@ -15,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from urllib.parse import urlparse
 
@@ -83,9 +89,28 @@ CREATE TABLE IF NOT EXISTS sales_source_file_import (
 CREATE INDEX IF NOT EXISTS ix_sales_source_file_import_source_date ON sales_source_file_import (source, target_date_from);
 """
 
+ROLLBACK_BLOCKED = "channel_split_rollback_blocked_tables_not_empty"
+
 ROLLBACK_SQL = """
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
+
+DO $$
+DECLARE
+    t text;
+    found boolean;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['sales_source_file_import', 'sales_channel_sku_daily', 'naver_commerce_product_order_detail'] LOOP
+        IF to_regclass(t) IS NOT NULL THEN
+            EXECUTE 'LOCK TABLE ' || quote_ident(t) || ' IN ACCESS EXCLUSIVE MODE';
+            EXECUTE 'SELECT EXISTS (SELECT 1 FROM ' || quote_ident(t) || ')' INTO found;
+            IF found THEN
+                RAISE EXCEPTION 'channel_split_rollback_blocked_tables_not_empty (%)', t;
+            END IF;
+        END IF;
+    END LOOP;
+END
+$$;
 
 DROP TABLE IF EXISTS sales_source_file_import;
 DROP TABLE IF EXISTS sales_channel_sku_daily;
@@ -94,7 +119,23 @@ DROP TABLE IF EXISTS naver_commerce_product_order_detail;
 
 
 def statements(sql: str) -> list[str]:
-    return [s.strip() for s in sql.split(";") if s.strip()]
+    """Split on ';' outside $$ bodies."""
+    out, buf, in_body = [], [], False
+    for part in re.split(r"(\$\$|;)", sql):
+        if part == "$$":
+            in_body = not in_body
+            buf.append(part)
+        elif part == ";" and not in_body:
+            stmt = "".join(buf).strip()
+            if stmt:
+                out.append(stmt)
+            buf = []
+        else:
+            buf.append(part)
+    tail = "".join(buf).strip()
+    if tail:
+        out.append(tail)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,18 +163,27 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     insp = inspect(db.engine)
     before = {t.name: insp.has_table(t.name) for t in cs.CHANNEL_SPLIT_TABLES}
+    with db.engine.connect() as conn:
+        has_rows = {name: bool(conn.execute(text(f"SELECT EXISTS (SELECT 1 FROM {name})")).scalar()) for name, ok in before.items() if ok}
     isolated = os.getenv("ANALYTICS_ENVIRONMENT") == "ISOLATED_TEST" and dbname.endswith("_isolated_test")
     approval = str(os.getenv(APPROVAL_ENV) or "").strip()
-    base = {"migration": cs.MIGRATION_ID, "db_host": host, "db_name": dbname, "isolated": isolated, "tables_before": before}
+    base = {"migration": cs.MIGRATION_ID, "db_host": host, "db_name": dbname, "isolated": isolated, "tables_before": before,
+            "tables_with_rows": has_rows}
     if not (a.apply or a.rollback):
         print(json.dumps({"ok": True, "mode": "dry_run", **base}))
         return 0
     if not isolated and not approval:
         print(json.dumps({"ok": False, "reason": "operational_migration_not_approved", **base}))
         return 3
-    with db.engine.begin() as conn:
-        for stmt in statements(FORWARD_SQL if a.apply else ROLLBACK_SQL):
-            conn.execute(text(stmt))
+    try:
+        with db.engine.begin() as conn:
+            for stmt in statements(FORWARD_SQL if a.apply else ROLLBACK_SQL):
+                conn.execute(text(stmt))
+    except Exception as e:
+        if ROLLBACK_BLOCKED not in str(e):
+            raise
+        print(json.dumps({"ok": False, "reason": ROLLBACK_BLOCKED, **base}))
+        return 4
     cs.reset_schema_cache()
     insp = inspect(db.engine)
     after = {t.name: insp.has_table(t.name) for t in cs.CHANNEL_SPLIT_TABLES}
