@@ -133,9 +133,13 @@ class RankOpenapiAnomalyRetryTest(unittest.TestCase):
         self.assertEqual(main._rank_openapi_block_reason_from_job(job), "shopping_rank_blocked_or_unreadable")
 
 
+HOST_AGENT_PATH = Path(main.__file__).resolve().parent.parent / "tools" / "host-agent.ps1"
+
+
+@unittest.skipUnless(HOST_AGENT_PATH.exists(), "tools/host-agent.ps1 is not part of the api image")
 class HostAgentNoCardGuardSourceTest(unittest.TestCase):
     def test_host_agent_treats_no_product_cards_as_failure(self) -> None:
-        text = (Path(main.__file__).resolve().parent.parent / "tools" / "host-agent.ps1").read_text(encoding="utf-8-sig", errors="ignore")
+        text = HOST_AGENT_PATH.read_text(encoding="utf-8-sig", errors="ignore")
         self.assertIn("error: 'mobile_search_no_product_cards'", text)
         self.assertIn("if (allLexicalCardIds.size === 0)", text)
         self.assertIn("$noCardStopThreshold = 3", text)
