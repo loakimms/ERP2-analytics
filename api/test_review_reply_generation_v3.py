@@ -1779,6 +1779,53 @@ class DailyAutomationDbTest(_DbTestBase):
             self._revisions("w0-d"),
         )
 
+    def test_collector_worker_failures_stop_run_with_classified_cause(self) -> None:
+        self._config(auto_post=True)
+        cases = {
+            "fs": (HTTPException(status_code=409, detail="reply_submit_failed"), "submit_failed", "reply_submit_failed"),
+            "fc": (HTTPException(status_code=503, detail="browser_host_cdp_not_enabled"), "chrome_not_connected", "browser_host_cdp_not_enabled"),
+            "ft": (TimeoutError("page.click: Timeout 30000ms exceeded"), "worker_timeout", "TimeoutError"),
+            "fu": (ValueError("secret-token=abc user=홍길동"), "unexpected", "ValueError"),
+        }
+        for prefix, (raised, cause, code) in cases.items():
+            ids = [f"{prefix}{i}-d" for i in range(2)]
+            for i, draft_id in enumerate(ids):
+                self._auto_approved_draft(draft_id, self._review(f"{prefix}{i}", days_ago=0))
+            with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+                 patch("main._submit_review_reply_and_sync", side_effect=raised) as submit:
+                result = self._collector_run(ids, direct_cdp_wrapper=False)
+            posting = result["auto_posting"]
+            self.assertEqual(submit.call_count, 1, msg=prefix)
+            self.assertEqual(posting["stopped_reason"], "unexpected_error", msg=prefix)
+            self.assertEqual(posting["stop_cause"], cause, msg=prefix)
+            self.assertEqual(posting["errors"], {code: 1}, msg=prefix)
+            sources = [src for stage, src in self._revisions(ids[0]) if stage == v3.AUTO_POST_RESULT_STAGE]
+            self.assertEqual(sources, [f"{v3.AUTO_POST_ATTEMPT_SOURCE}:failed:{code}"], msg=prefix)
+            self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions(ids[1])], msg=prefix)
+        with SessionLocal() as db:
+            stored = " ".join(
+                f"{r.source} {r.revision_text or ''}" for r in db.query(ReviewReplyDraftRevision).all()
+            )
+        for leaked in ("Traceback", "Playwright worker task failed", "secret-token", "홍길동"):
+            self.assertNotIn(leaked, stored)
+
+    def test_post_body_check_worker_failure_stops_as_unverified(self) -> None:
+        self._config(auto_post=True)
+        for i in range(2):
+            self._auto_approved_draft(f"vt{i}-d", self._review(f"vt{i}", days_ago=0))
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit, \
+             patch("main._verify_review_reply_post_body", side_effect=TimeoutError("read timed out")):
+            result = self._collector_run(["vt0-d", "vt1-d"], direct_cdp_wrapper=False)
+        posting = result["auto_posting"]
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(posting["stopped_reason"], "post_body_not_verified")
+        self.assertEqual(posting["stop_cause"], "post_body_not_verified")
+        self.assertEqual(posting["post_body_verified"], 0)
+        sources = [src for stage, src in self._revisions("vt0-d") if stage == v3.AUTO_POST_RESULT_STAGE]
+        self.assertEqual(len(sources), 1)
+        self.assertIn(f"post_body:{v3.POST_BODY_UNVERIFIABLE}:verify_worker_timeout:TimeoutError", sources[0])
+
     def test_same_collector_scope_rerun_never_resubmits_attempted_draft(self) -> None:
         self._config(auto_post=True)
         unconfirmed = lambda db, *, draft_row, review_row: main.ReviewReplyDraftSubmitResponse(  # noqa: E731

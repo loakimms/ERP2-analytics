@@ -20015,6 +20015,40 @@ def _record_review_reply_auto_post_outcome(db: Session, draft_id: str, outcome: 
     db.commit()
 
 
+_REVIEW_REPLY_AUTO_POST_CDP_UNAVAILABLE_MARKERS = (
+    "browser_host_cdp",
+    "host_cdp_required",
+    "client_pc_cdp",
+    "seller_review_menu_not_reached",
+    "connect_over_cdp",
+    "ECONNREFUSED",
+    "Target closed",
+    "has been closed",
+)
+
+
+def _review_reply_auto_post_failure(exc: Exception) -> dict:
+    """Classifies a submit/verify failure, unwrapping the Playwright worker RuntimeError.
+
+    Only the HTTP detail code or the exception class name is returned; worker messages carry
+    tracebacks and are never recorded.
+    """
+    cause = exc.__cause__ if isinstance(exc, RuntimeError) and exc.__cause__ is not None else exc
+    if isinstance(cause, HTTPException):
+        code = str(cause.detail or cause.status_code)[:120]
+        apply_state = str((cause.headers or {}).get("X-Reply-Apply-State") or "")
+        unavailable = any(marker in code for marker in _REVIEW_REPLY_AUTO_POST_CDP_UNAVAILABLE_MARKERS)
+        return {"code": code, "apply_state": apply_state, "kind": "chrome_not_connected" if unavailable else "submit_failed"}
+    name = type(cause).__name__
+    if isinstance(cause, TimeoutError) or name == "TimeoutError":
+        kind = "worker_timeout"
+    elif any(marker in str(cause) for marker in _REVIEW_REPLY_AUTO_POST_CDP_UNAVAILABLE_MARKERS):
+        kind = "chrome_not_connected"
+    else:
+        kind = "unexpected"
+    return {"code": name, "apply_state": "", "kind": kind}
+
+
 def _review_reply_daily_auto_post(
     db: Session, *, cdp_url_override: str | None = None, progress=None, draft_ids_override: list[str] | None = None
 ) -> dict:
@@ -20072,6 +20106,7 @@ def _review_reply_daily_auto_post_run(
     failed = 0
     consecutive_failures = 0
     stopped_reason: str | None = None
+    stop_cause: str | None = None
     blocked_reasons: Counter[str] = Counter()
     errors: Counter[str] = Counter()
     attempted_reviews: set[str] = set()
@@ -20191,11 +20226,19 @@ def _review_reply_daily_auto_post_run(
                 break
             continue
         except Exception as exc:
+            # Worker-path failures (collector PC CDP) always stop the run; the cause is kept for diagnosis.
             db.rollback()
             failed += 1
-            errors[type(exc).__name__] += 1
-            _record_review_reply_auto_post_outcome(db, draft_id, f"failed:{type(exc).__name__}")
-            stopped_reason = "unexpected_error"
+            failure = _review_reply_auto_post_failure(exc)
+            errors[failure["code"]] += 1
+            _record_review_reply_auto_post_outcome(
+                db, draft_id, f"failed:{failure['code']}", failure["apply_state"] or None
+            )
+            if failure["code"].startswith("reply_submit_click_uncertain"):
+                stopped_reason = "submit_click_uncertain"
+            else:
+                stopped_reason = "unexpected_error"
+                stop_cause = failure["kind"]
             break
         result_type = str(getattr(response, "result_type", "") or "")
         detail = str(getattr(response, "detail", "") or "")
@@ -20207,11 +20250,19 @@ def _review_reply_daily_auto_post_run(
                 _record_review_reply_auto_post_outcome(db, draft_id, "post_verify_unconfirmed")
                 stopped_reason = "post_verify_unconfirmed"
                 break
-            body_check = (
-                _with_pw_cdp_url_override(cdp_url_override, _verify_review_reply_post_body, review_row, expected_text)
-                if cdp_url_override
-                else _verify_review_reply_post_body(review_row, expected_text)
-            )
+            try:
+                body_check = (
+                    _with_pw_cdp_url_override(cdp_url_override, _verify_review_reply_post_body, review_row, expected_text)
+                    if cdp_url_override
+                    else _verify_review_reply_post_body(review_row, expected_text)
+                )
+            except Exception as exc:
+                failure = _review_reply_auto_post_failure(exc)
+                body_check = {
+                    "state": review_reply_v3.POST_BODY_UNVERIFIABLE,
+                    "reason": f"verify_{failure['kind']}:{failure['code']}"[:120],
+                    "body": None,
+                }
             body_state = str(body_check.get("state") or review_reply_v3.POST_BODY_UNVERIFIABLE)
             _record_review_reply_auto_post_outcome(
                 db, draft_id, f"post_body:{body_state}:{body_check.get('reason') or ''}", body_check.get("body")
@@ -20239,6 +20290,7 @@ def _review_reply_daily_auto_post_run(
         "blocked": blocked,
         "failed": failed,
         "stopped_reason": stopped_reason,
+        "stop_cause": stop_cause or stopped_reason,
         "blocked_reasons": dict(blocked_reasons),
         "errors": dict(errors),
     }
