@@ -1758,14 +1758,73 @@ class DailyAutomationDbTest(_DbTestBase):
 
     def test_same_collector_scope_rerun_never_resubmits_attempted_draft(self) -> None:
         self._config(auto_post=True)
-        self._auto_approved_draft("s0-d", self._review("s0", days_ago=0))
-        token = main._register_review_reply_daily_auto_post_scope(["s0-d"])
+        unconfirmed = lambda db, *, draft_row, review_row: main.ReviewReplyDraftSubmitResponse(  # noqa: E731
+            draft_id=draft_row.draft_id, review_key=draft_row.review_key, status="completed", result_type="submitted",
+            detail=f"답글이 등록되었습니다. {main.REVIEW_REPLY_POST_VERIFY_UNCONFIRMED_MARKER}",
+        )
+        outcomes = {
+            "sf": HTTPException(status_code=409, detail="reply_submit_failed"),
+            "su": HTTPException(status_code=409, detail="reply_submit_click_uncertain"),
+            "sb": self._submitted,
+            "sv": unconfirmed,
+        }
+        for prefix, outcome in outcomes.items():
+            draft_id = f"{prefix}-d"
+            self._auto_approved_draft(draft_id, self._review(prefix, days_ago=0))
+            token = main._register_review_reply_daily_auto_post_scope([draft_id])
+            with patch("main._verify_review_reply_post_body", return_value={"state": v3.POST_BODY_UNVERIFIABLE, "reason": "x", "body": None}), \
+                 patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+                 patch("main._submit_review_reply_and_sync", side_effect=outcome) as submit:
+                self._collector_run([draft_id], token)
+                again = self._collector_run([draft_id], token)
+                third = self._collector_run([draft_id])
+            self.assertEqual(submit.call_count, 1, msg=prefix)
+            for rerun in (again, third):
+                self.assertEqual(rerun["auto_posting"]["candidates"], 0, msg=prefix)
+                self.assertEqual(rerun["auto_posting"]["posted"] + rerun["auto_posting"]["failed"], 0, msg=prefix)
+
+    def test_attempt_left_by_interrupted_run_is_not_resubmitted(self) -> None:
+        # Process stopped after the attempt row was committed and before any outcome was recorded.
+        self._config(auto_post=True)
+        self._auto_approved_draft("ir-d", self._review("ir", days_ago=0))
+        token = main._register_review_reply_daily_auto_post_scope(["ir-d"])
+        with SessionLocal() as db:
+            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == "ir-d").one()
+            main._record_review_reply_auto_post_attempt(
+                db, row, stage=v3.AUTO_POST_ATTEMPT_STAGE, source=v3.AUTO_POST_ATTEMPT_SOURCE
+            )
+            db.commit()
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
-             patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="reply_submit_click_uncertain")) as submit:
-            self._collector_run(["s0-d"], token)
-            again = self._collector_run(["s0-d"], token)
-        self.assertEqual(submit.call_count, 1)
-        self.assertEqual(again["auto_posting"]["posted"] + again["auto_posting"]["failed"], 0)
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            result = self._collector_run(["ir-d"], token)
+        submit.assert_not_called()
+        self.assertEqual(result["auto_posting"]["candidates"], 0)
+
+    def test_second_posting_run_is_refused_while_one_is_running(self) -> None:
+        self._config(auto_post=True)
+        for i in range(2):
+            self._auto_approved_draft(f"cc{i}-d", self._review(f"cc{i}", days_ago=0))
+        token = main._register_review_reply_daily_auto_post_scope(["cc0-d", "cc1-d"])
+        concurrent: list[dict] = []
+
+        def submit_while_second_run_arrives(db, *, draft_row, review_row):
+            if not concurrent:
+                with SessionLocal() as other_db:
+                    concurrent.append(main._review_reply_daily_auto_post(
+                        other_db, cdp_url_override=self.CLIENT_CDP, draft_ids_override=["cc0-d", "cc1-d"]
+                    ))
+            return self._submitted(db, draft_row=draft_row, review_row=review_row)
+
+        with patch("main._verify_review_reply_post_body", return_value={"state": v3.POST_BODY_EXACT_MATCH, "reason": "", "body": None}), \
+             patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main.time.sleep"), \
+             patch("main._submit_review_reply_and_sync", side_effect=submit_while_second_run_arrives) as submit:
+            first = self._collector_run(["cc0-d", "cc1-d"], token)
+        self.assertEqual(concurrent[0]["stopped_reason"], "auto_post_already_running")
+        self.assertEqual(concurrent[0]["posted"] + concurrent[0]["failed"], 0)
+        self.assertEqual(first["auto_posting"]["posted"], 2)
+        self.assertEqual(submit.call_count, 2)
+        self.assertFalse(main.REVIEW_REPLY_DAILY_AUTO_POST_RUN_LOCK.locked())
 
 
 class AiReviewParseTest(unittest.TestCase):

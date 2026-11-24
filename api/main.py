@@ -19256,6 +19256,8 @@ def _list_review_reply_daily_draft_targets(
 
 REVIEW_REPLY_DAILY_AUTOMATION_LOCK = threading.Lock()
 REVIEW_REPLY_DAILY_AUTO_POST_SCOPE_LOCK = threading.Lock()
+# One posting run at a time; a second run must not read the same drafts before the first records its attempts.
+REVIEW_REPLY_DAILY_AUTO_POST_RUN_LOCK = threading.Lock()
 REVIEW_REPLY_DAILY_AUTO_POST_SCOPES: dict[str, dict] = {}
 REVIEW_REPLY_DAILY_AUTO_POST_SCOPE_TTL_SECONDS = 6 * 60 * 60
 # Only these run modes require today's successful reviews_collect; manual runs only wait for an active collect.
@@ -20016,14 +20018,44 @@ def _record_review_reply_auto_post_outcome(db: Session, draft_id: str, outcome: 
 def _review_reply_daily_auto_post(
     db: Session, *, cdp_url_override: str | None = None, progress=None, draft_ids_override: list[str] | None = None
 ) -> dict:
+    if not REVIEW_REPLY_DAILY_AUTO_POST_RUN_LOCK.acquire(blocking=False):
+        return {
+            "enabled": True,
+            "candidates": 0,
+            "posted": 0,
+            "post_body_verified": 0,
+            "existing_reply_synced": 0,
+            "blocked": 0,
+            "failed": 0,
+            "stopped_reason": "auto_post_already_running",
+            "blocked_reasons": {},
+            "errors": {},
+        }
+    try:
+        return _review_reply_daily_auto_post_run(
+            db, cdp_url_override=cdp_url_override, progress=progress, draft_ids_override=draft_ids_override
+        )
+    finally:
+        REVIEW_REPLY_DAILY_AUTO_POST_RUN_LOCK.release()
+
+
+def _review_reply_daily_auto_post_run(
+    db: Session, *, cdp_url_override: str | None = None, progress=None, draft_ids_override: list[str] | None = None
+) -> dict:
     if draft_ids_override is None:
         draft_ids = _list_review_reply_auto_post_draft_ids(db)
     else:
         allowed = [str(v or "").strip() for v in draft_ids_override if str(v or "").strip()]
         if allowed:
+            # An attempt row is written before submit; whether Naver received a failed/uncertain
+            # submit is unknown, so an attempted draft is never submitted again automatically.
+            attempted = db.query(ReviewReplyDraftRevision.draft_id).filter(
+                ReviewReplyDraftRevision.stage == review_reply_v3.AUTO_POST_ATTEMPT_STAGE
+            )
             rows = (
                 db.query(ReviewReplyDraft.draft_id)
                 .filter(ReviewReplyDraft.draft_id.in_(allowed))
+                .filter(~ReviewReplyDraft.draft_id.in_(attempted))
                 .filter(ReviewReplyDraft.status == "approved")
                 .filter(ReviewReplyDraft.published_at.is_(None))
                 .filter(ReviewReplyDraft.prompt_version == review_reply_v3.PROMPT_VERSION)
