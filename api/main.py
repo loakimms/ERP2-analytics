@@ -18499,10 +18499,53 @@ def _rank_openapi_block_reason_from_job(job: CollectionJobRun | object) -> str |
 
 
 RANK_OPENAPI_CAPTCHA_CONFIRM_RUN_MODES = {"manual", "retry_incomplete"}
+# 캡차가 아닌 과거 차단(HTTP 제한 등)은 그 뒤 이 개수 이상의 키워드가 상품 목록을 정상 조회한 기록이 있어야
+# 관리자 확인으로 재개할 수 있다.
+RANK_OPENAPI_NORMAL_ACCESS_MIN_KEYWORDS = 3
+_RANK_OPENAPI_KEYWORD_DONE_CARDS_RE = re.compile(r"mobile_organic_keyword_done[^\"]*?cards=(\d+)")
+
+
+def _rank_openapi_as_kst(value: datetime) -> datetime:
+    return value.replace(tzinfo=ZoneInfo("Asia/Seoul")) if value.tzinfo is None else value.astimezone(ZoneInfo("Asia/Seoul"))
+
+
+def _rank_openapi_normal_access_after(db: Session, *, after: datetime, before: datetime) -> dict | None:
+    """after~before 사이 rank_openapi 수집에서 상품 목록을 정상 조회한 키워드 기록을 찾는다."""
+    after_kst = _rank_openapi_as_kst(after)
+    before_kst = _rank_openapi_as_kst(before)
+    events = (
+        db.query(CollectionJobEvent.job_id, CollectionJobEvent.detail_json, CollectionJobEvent.created_at)
+        .filter(
+            CollectionJobEvent.task_id == "rank_openapi",
+            CollectionJobEvent.detail_json.like("%mobile_organic_keyword_done%"),
+        )
+        .order_by(CollectionJobEvent.created_at.desc())
+        .limit(500)
+        .all()
+    )
+    hits: list[tuple[datetime, str]] = []
+    for job_id, detail_json, created_at in events:
+        if created_at is None:
+            continue
+        at = _rank_openapi_as_kst(created_at)
+        if not (after_kst < at <= before_kst):
+            continue
+        match = _RANK_OPENAPI_KEYWORD_DONE_CARDS_RE.search(str(detail_json or ""))
+        if match and int(match.group(1)) > 0:
+            hits.append((at, str(job_id)))
+    if len(hits) < RANK_OPENAPI_NORMAL_ACCESS_MIN_KEYWORDS:
+        return None
+    hits.sort()
+    return {
+        "keywords_read": len(hits),
+        "first_at": hits[0][0].isoformat(),
+        "last_at": hits[-1][0].isoformat(),
+        "job_ids": sorted({job for _, job in hits}),
+    }
 
 
 def _rank_openapi_block_kind(job: CollectionJobRun | object) -> str:
-    """차단 기록 유형. 사람이 풀 수 있는 화면 캡차(captcha)만 운영자 해결 확인 대상이다."""
+    """차단 기록 유형: captcha(사람이 화면에서 해결) / http_restriction / unreadable."""
     error = str(getattr(job, "error", "") or "").strip()
     text0 = " ".join([error, str(getattr(job, "detail_json", "") or "")])
     if re.search(r"http_403|http_418|http_429|shopping_service_restricted|shopping_access_limited", text0, flags=re.I):
@@ -18517,9 +18560,15 @@ def _rank_openapi_cooldown_state(
     *,
     target_date: date | None = None,
     now_kst: datetime | None = None,
-    ignore_captcha_before: datetime | None = None,
-    ignored_job_ids: list[str] | None = None,
+    admin_confirmed_at: datetime | None = None,
+    ignored_blocks: list[dict] | None = None,
 ) -> dict | None:
+    """6시간 보호 대기 판단.
+
+    admin_confirmed_at: 관리자가 장애 해결·정상 화면을 확인한 시각(수동 이어서 수집 전용).
+    그 이전 차단 기록 중 캡차는 제외하고, 그 밖의 차단은 이후 정상 조회 기록이 있을 때만 제외한다.
+    기록은 지우지 않고 계산에서만 뺀다.
+    """
     now = now_kst or datetime.now(ZoneInfo("Asia/Seoul"))
     cutoff = now - timedelta(seconds=SHOPPING_RANK_BLOCK_COOLDOWN_SECONDS)
     rows = (
@@ -18540,12 +18589,18 @@ def _rank_openapi_cooldown_state(
         if not reason:
             continue
         block_kind = _rank_openapi_block_kind(row)
-        if block_kind == "captcha" and ignore_captcha_before is not None and row.finished_at is not None:
-            fin = row.finished_at.replace(tzinfo=ZoneInfo("Asia/Seoul")) if row.finished_at.tzinfo is None else row.finished_at
-            if fin <= ignore_captcha_before:
-                if ignored_job_ids is not None:
-                    ignored_job_ids.append(str(getattr(row, "job_id", "")))
-                continue
+        if admin_confirmed_at is not None and row.finished_at is not None:
+            fin = _rank_openapi_as_kst(row.finished_at)
+            if fin <= _rank_openapi_as_kst(admin_confirmed_at):
+                evidence = None
+                if block_kind != "captcha":
+                    evidence = _rank_openapi_normal_access_after(db, after=fin, before=admin_confirmed_at)
+                if block_kind == "captcha" or evidence:
+                    if ignored_blocks is not None:
+                        ignored_blocks.append(
+                            {"job_id": str(getattr(row, "job_id", "")), "block_kind": block_kind, "finished_at": fin.isoformat(), "normal_access_evidence": evidence}
+                        )
+                    continue
         if reason == "shopping_rank_zero_exposure_after_collection":
             row_target = getattr(row, "target_date", None)
             if isinstance(row_target, date):
@@ -18572,7 +18627,7 @@ def _rank_openapi_cooldown_state(
         remaining = max(0, int((cooldown_until - now).total_seconds()))
         if remaining <= 0:
             continue
-        return {
+        state = {
             "error": "shopping_rank_cooldown_active",
             "reason": reason,
             "cooldown_seconds": SHOPPING_RANK_BLOCK_COOLDOWN_SECONDS,
@@ -18581,10 +18636,33 @@ def _rank_openapi_cooldown_state(
             "last_job_id": getattr(row, "job_id", None),
             "last_status": getattr(row, "status", None),
             "block_kind": block_kind,
-            "resolvable_by_captcha_confirm": block_kind == "captcha",
             "message": f"검색/쇼핑 순위 CDP가 차단/빈 결과를 감지해 최소 6시간 재시도를 차단했습니다. {SHOPPING_RANK_BLOCK_CACHE_GUIDANCE}",
             "cache_guidance": SHOPPING_RANK_BLOCK_CACHE_GUIDANCE,
         }
+        if admin_confirmed_at is None:
+            # 확인 창은 관리자 확인 후 서버가 실제로 재개를 허용할 때만 띄운다(같은 계산을 미리 수행).
+            after_confirm = _rank_openapi_cooldown_state(db, target_date=target_date, now_kst=now, admin_confirmed_at=now)
+            state["resolvable_by_admin_confirm"] = after_confirm is None
+            if after_confirm is not None:
+                state["admin_confirm_blocker"] = {
+                    k: after_confirm.get(k) for k in ("last_job_id", "block_kind", "cooldown_until", "remaining_seconds", "message")
+                }
+                state["remaining_seconds"] = after_confirm.get("remaining_seconds")
+                state["cooldown_until"] = after_confirm.get("cooldown_until")
+                state["message"] = after_confirm.get("message")
+        else:
+            blocked_at = finished_kst.strftime("%H:%M:%S")
+            until = cooldown_until.strftime("%H:%M:%S")
+            if block_kind == "captcha":
+                why = f"관리자 확인 시점 이후 {blocked_at}에 새 캡차가 감지되었습니다"
+            else:
+                kind_label = "HTTP 접근 제한" if block_kind == "http_restriction" else "상품 목록 조회 실패"
+                why = (
+                    f"{blocked_at} {kind_label} 기록 이후 정상 조회 기록"
+                    f"(키워드 {RANK_OPENAPI_NORMAL_ACCESS_MIN_KEYWORDS}개 이상 상품 목록 정상 조회)이 없습니다"
+                )
+            state["message"] = f"관리자 확인으로도 재개할 수 없습니다: {why}. {until} 이후 다시 시도하세요."
+        return state
     return None
 
 
@@ -21612,21 +21690,20 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
                     cooldown
                     and bool(getattr(payload, "captcha_resolved_confirmed", False))
                     and str(run_mode or "").strip().lower() in RANK_OPENAPI_CAPTCHA_CONFIRM_RUN_MODES
-                    and cooldown.get("resolvable_by_captcha_confirm")
                 ):
                     if request is None:
                         raise HTTPException(status_code=409, detail=cooldown)
                     confirmer_roles = require_role_level(request, minimum="ops_admin")
                     confirmed_at = datetime.now(ZoneInfo("Asia/Seoul"))
-                    ignored_job_ids: list[str] = []
+                    ignored_blocks: list[dict] = []
                     cooldown = _rank_openapi_cooldown_state(
-                        db, target_date=rank_target, ignore_captcha_before=confirmed_at, ignored_job_ids=ignored_job_ids
+                        db, target_date=rank_target, admin_confirmed_at=confirmed_at, ignored_blocks=ignored_blocks
                     )
                     if not cooldown:
                         captcha_confirmation = {
                             "confirmed_at": confirmed_at.isoformat(),
                             "confirmer_roles": list(confirmer_roles or []),
-                            "ignored_captcha_job_ids": ignored_job_ids,
+                            "ignored_blocks": ignored_blocks,
                             "target_date": rank_target.isoformat(),
                         }
                 if cooldown:
@@ -21638,7 +21715,7 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
                 job=job,
                 level="INFO",
                 status="CAPTCHA_RESOLVED_CONFIRMED",
-                message="관리자가 캡차를 직접 해결하고 정상 화면을 확인해 이번 수동 이어서 수집만 보호 대기 예외 적용",
+                message="관리자가 장애 해결과 정상 화면을 확인해 이번 수동 이어서 수집만 과거 차단 기록을 보호 대기 계산에서 제외",
                 detail=captcha_confirmation,
             )
         try:

@@ -157,6 +157,19 @@ class RankCaptchaConfirmedResumeTest(unittest.TestCase):
             db.add(_job(job_id, "rank_openapi", status="FAILED", run_mode="manual", d0=today, d1=today, started=finished, rows=0, detail=detail, error=error))
             db.commit()
 
+    def _seed_keyword_reads(self, job_id: str, *, minutes_ago: int, count: int, cards: int = 40) -> None:
+        base = datetime.now(ZoneInfo("Asia/Seoul")).replace(tzinfo=None) - timedelta(minutes=minutes_ago)
+        with SessionLocal() as db:
+            for i in range(count):
+                note = f"mobile_organic_keyword_done {i + 1}/359: rows=1 visible=0 ranked=0 cards={cards} source=next_data"
+                db.add(
+                    CollectionJobEvent(
+                        job_id=job_id, task_id="rank_openapi", level="INFO", status="RUNNING", message="host agent progress",
+                        detail_json=json.dumps({"note": note}), created_at=base + timedelta(seconds=10 * i),
+                    )
+                )
+            db.commit()
+
     def _cooldown(self) -> dict | None:
         with SessionLocal() as db:
             return main._rank_openapi_cooldown_state(db, target_date=main._today_kst())
@@ -183,7 +196,7 @@ class RankCaptchaConfirmedResumeTest(unittest.TestCase):
         state = self._cooldown()
         assert state is not None
         self.assertEqual(state["block_kind"], "captcha")
-        self.assertTrue(state["resolvable_by_captcha_confirm"])
+        self.assertTrue(state["resolvable_by_admin_confirm"])
         self.assertGreater(state["remaining_seconds"], 5 * 3600)
         res, execute = self._run(confirmed=False)
         self.assertEqual(res.status_code, 409, msg=res.text)
@@ -201,7 +214,7 @@ class RankCaptchaConfirmedResumeTest(unittest.TestCase):
             self.assertEqual(db.query(CollectionJobRun).filter(CollectionJobRun.job_id.in_(["cap_old", "cap_new"])).count(), 2)
             ev = db.query(CollectionJobEvent).filter(CollectionJobEvent.job_id == jobs[0].job_id, CollectionJobEvent.status == "CAPTCHA_RESOLVED_CONFIRMED").one()
             detail = json.loads(ev.detail_json)
-        self.assertEqual(sorted(detail["ignored_captcha_job_ids"]), ["cap_new", "cap_old"])
+        self.assertEqual(sorted(b["job_id"] for b in detail["ignored_blocks"]), ["cap_new", "cap_old"])
         self.assertEqual(detail["confirmer_roles"], ["ops_admin"])
 
     def test_schedule_never_uses_captcha_confirmation(self) -> None:
@@ -218,23 +231,76 @@ class RankCaptchaConfirmedResumeTest(unittest.TestCase):
         execute.assert_not_called()
         self.assertEqual(self._new_jobs("cap1"), [])
 
-    def test_http_restriction_is_not_cleared_by_captcha_confirmation(self) -> None:
+    def test_http_restriction_without_later_normal_reads_stays_blocked_and_hides_confirm(self) -> None:
         self._seed_block("cap1", minutes_ago=20, error="mobile_search_restricted_or_captcha")
         self._seed_block("http1", minutes_ago=40, error="mobile_search_restricted_or_captcha http_418")
+        state = self._cooldown()
+        assert state is not None
+        self.assertFalse(state["resolvable_by_admin_confirm"])
+        self.assertEqual(state["admin_confirm_blocker"]["last_job_id"], "http1")
+        self.assertIn("관리자 확인으로도 재개할 수 없습니다", state["message"])
         res, execute = self._run()
         self.assertEqual(res.status_code, 409, msg=res.text)
         self.assertEqual(res.json()["detail"]["block_kind"], "http_restriction")
-        self.assertFalse(res.json()["detail"]["resolvable_by_captcha_confirm"])
+        self.assertIn("HTTP 접근 제한", res.json()["detail"]["message"])
         execute.assert_not_called()
+
+    def test_http_restriction_followed_by_normal_reads_is_resumable_by_admin(self) -> None:
+        self._seed_block("http1", minutes_ago=190, error="mobile_search_restricted_or_captcha http_418")
+        self._seed_block("cap1", minutes_ago=135, error="mobile_search_restricted_or_captcha")
+        self._seed_keyword_reads("ok_job", minutes_ago=130, count=10)
+        state = self._cooldown()
+        assert state is not None
+        self.assertEqual(state["block_kind"], "captcha")
+        self.assertTrue(state["resolvable_by_admin_confirm"])
+        res, execute = self._run()
+        self.assertEqual(res.status_code, 200, msg=res.text)
+        execute.assert_called_once()
+        with SessionLocal() as db:
+            self.assertEqual(db.query(CollectionJobRun).filter(CollectionJobRun.job_id.in_(["http1", "cap1"])).count(), 2)
+            ev = db.query(CollectionJobEvent).filter(CollectionJobEvent.status == "CAPTCHA_RESOLVED_CONFIRMED").one()
+            ignored = {b["job_id"]: b for b in json.loads(ev.detail_json)["ignored_blocks"]}
+        self.assertEqual(set(ignored), {"http1", "cap1"})
+        self.assertEqual(ignored["http1"]["normal_access_evidence"]["keywords_read"], 10)
+        self.assertEqual(ignored["http1"]["normal_access_evidence"]["job_ids"], ["ok_job"])
+
+    def test_too_few_or_empty_reads_are_not_normal_access_evidence(self) -> None:
+        self._seed_block("http1", minutes_ago=60, error="mobile_search_restricted_or_captcha http_418")
+        self._seed_keyword_reads("few", minutes_ago=50, count=2)
+        self._seed_keyword_reads("empty", minutes_ago=40, count=5, cards=0)
+        state = self._cooldown()
+        assert state is not None
+        self.assertFalse(state["resolvable_by_admin_confirm"])
+        res, execute = self._run()
+        self.assertEqual(res.status_code, 409, msg=res.text)
+        execute.assert_not_called()
+
+    def test_reads_before_http_restriction_do_not_count(self) -> None:
+        self._seed_keyword_reads("before", minutes_ago=90, count=10)
+        self._seed_block("http1", minutes_ago=60, error="mobile_search_restricted_or_captcha http_418")
+        state = self._cooldown()
+        assert state is not None
+        self.assertFalse(state["resolvable_by_admin_confirm"])
 
     def test_new_captcha_after_confirmation_blocks_again(self) -> None:
         self._seed_block("cap_old", minutes_ago=60, error="mobile_search_restricted_or_captcha")
         confirmed_at = datetime.now(ZoneInfo("Asia/Seoul")) - timedelta(minutes=10)
         self._seed_block("cap_after", minutes_ago=1, error="mobile_search_restricted_or_captcha")
         with SessionLocal() as db:
-            state = main._rank_openapi_cooldown_state(db, target_date=main._today_kst(), ignore_captcha_before=confirmed_at)
+            state = main._rank_openapi_cooldown_state(db, target_date=main._today_kst(), admin_confirmed_at=confirmed_at)
         assert state is not None
         self.assertEqual(state["last_job_id"], "cap_after")
+        self.assertIn("새 캡차", state["message"])
+
+    def test_new_http_restriction_after_confirmation_blocks_again(self) -> None:
+        self._seed_block("http_old", minutes_ago=120, error="mobile_search_restricted_or_captcha http_418")
+        self._seed_keyword_reads("ok_job", minutes_ago=100, count=10)
+        confirmed_at = datetime.now(ZoneInfo("Asia/Seoul")) - timedelta(minutes=10)
+        self._seed_block("http_new", minutes_ago=1, error="mobile_search_restricted_or_captcha http_429")
+        with SessionLocal() as db:
+            state = main._rank_openapi_cooldown_state(db, target_date=main._today_kst(), admin_confirmed_at=confirmed_at)
+        assert state is not None
+        self.assertEqual(state["last_job_id"], "http_new")
 
 
 @unittest.skipUnless(HOST_AGENT_PATH.exists(), "tools/host-agent.ps1 is not part of the api image")

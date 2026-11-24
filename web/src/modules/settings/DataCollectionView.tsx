@@ -2403,9 +2403,9 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				retryIncomplete &&
 				!opts?.captchaResolvedConfirmed &&
 				cooldownDetail?.error === 'shopping_rank_cooldown_active' &&
-				cooldownDetail?.resolvable_by_captcha_confirm === true &&
+				cooldownDetail?.resolvable_by_admin_confirm === true &&
 				window.confirm(
-					'수집 재개 관리자 확인\n\n캡차 감지로 수집이 중단되어 보호 대기 중입니다. 저장된 데이터는 그대로 유지됩니다.\n\n관리자로서 네이버 캡차를 직접 해결했고, 정상적인 쇼핑 화면이 표시되는 것을 확인했습니까?\n\n확인하면 이번 "이어서 시작"만 진행합니다. 새 캡차가 나오면 즉시 중단되고 다시 보호 대기가 걸립니다.',
+					'수집 재개 관리자 확인\n\n과거 캡차·접근 제한 기록 때문에 보호 대기 중입니다. 저장된 데이터와 장애 기록은 그대로 유지됩니다.\n\n관리자로서 장애 원인(캡차 등)을 해결했고, 지금 네이버 쇼핑 화면이 정상으로 표시되는 것을 확인했습니까?\n\n확인하면 이번 "이어서 시작"만 진행합니다. 새 캡차나 접근 제한이 나오면 즉시 중단되고 다시 보호 대기가 걸립니다.',
 				)
 			) {
 				window.setTimeout(() => void runTask(task, { retryIncomplete: true, captchaResolvedConfirmed: true }), 0);
