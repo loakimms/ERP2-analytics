@@ -55,6 +55,8 @@ services:
       # Host Agent background worker 인증 토큰.
       # env가 없으면 API 프로세스마다 랜덤 생성되어 재배포 후 기존 Worker가 AUTH_EXPIRED로 고정될 수 있다.
       ANALYTICS_COLLECTOR_TOKEN: ${ANALYTICS_COLLECTOR_TOKEN:-analytics-collector-worker-money-management-e380f}
+      # ERP 읽기 전용 API(/erp/v1) 토큰. 값은 lock에 두지 않고 비밀 env-file로만 주입한다. 비어 있으면 ERP API는 503.
+      ANALYTICS_ERP_READ_TOKEN: ${ANALYTICS_ERP_READ_TOKEN:-}
       # 수집 job 로그(print)가 docker logs에 바로 보이도록
       PYTHONUNBUFFERED: "1"
 

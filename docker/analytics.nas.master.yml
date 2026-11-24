@@ -38,6 +38,7 @@ services:
       API_SETTINGS_DB_ONLY: "1"
       ANALYTICS_RUNTIME_ROLE: "nas"
       ANALYTICS_COLLECTOR_TOKEN: ${ANALYTICS_COLLECTOR_TOKEN:-analytics-collector-worker-money-management-e380f}
+      ANALYTICS_ERP_READ_TOKEN: ${ANALYTICS_ERP_READ_TOKEN:-}
       CORS_ORIGINS: "*"
       PW_DEBUG_HOST_PORT: "29222"
       USE_HOST_CHROME: "1"
