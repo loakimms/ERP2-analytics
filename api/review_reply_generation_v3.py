@@ -1119,13 +1119,17 @@ _WANTED_RE = re.compile(r"원하(?:셔서|시는|신|셨)")
 _COMPARISON_REVIEW_RE = re.compile(
     r"일반\s*염색|화학\s*(?:염색|제품|성분)|다른\s*(?:제품|염색약|헤나|오일|샴푸)|염색약보다|타\s*제품|타사"
 )
-_COMPARISON_REPLY_RE = re.compile(r"일반\s*염색|화학|다른\s*(?:제품|염색약|헤나|오일|샴푸)|타사")
+_COMPARISON_REPLY_RE = re.compile(
+    r"일반\s*(?:염색|헤나|제품)|화학|합성\s*(?:염색|염모|성분)|염모제|다른\s*(?:제품|염색약|헤나|오일|샴푸|브랜드|회사)"
+    r"|타사|타\s*(?:제품|브랜드)|시중|시판|염색약보다|제품보다|헤나보다"
+)
 # Restating what the customer went through with another product ("일반 염색약은 아프셨는데") is not a seller comparison.
 _COMPARISON_RESTATED_RE = re.compile(r"셨|시던|겪으")
 _COMPARISON_RESTATE_WINDOW = 30
 _COMPARISON_CLAIM_RE = re.compile(
-    r"안전(?:합|한|하|해)|무해|(?:화학|유해)\s*성분(?:이|은|도)?\s*(?:없|들어\s*있지|넣지)|우수|훨씬|자극(?:이)?\s*(?:적|없)(?:습니다|어요|고|는|은)"
+    r"안전(?:합|한|하|해)|무해|(?:화학|유해)\s*성분(?:이|은|도)?\s*(?:없|들어\s*있지|넣지)|우수|훨씬|자극(?:이)?\s*(?:적|없|덜)"
     r"|부담(?:이)?\s*(?:적|없|덜|주지\s*않)|(?:불편|통증|가려움)(?:이)?\s*(?:없|적|덜)"
+    r"|안심|더\s*(?:오래|좋|순|선명|진하|부드럽|건강|자연|잘|빨리)|오래\s*(?:가|유지|지속)|상하게"
 )
 _COMPARISON_CUSTOMER_CONTEXT_RE = re.compile(
     r"선택|사용|쓰|대신|갈아타|바꾸|경험|느끼|말씀|후기|주셔서|주신|하셨|셨다니|셨네요|계시"
@@ -1216,6 +1220,14 @@ def _makes_comparison_claim(reply: str) -> bool:
             if not restated:
                 return True
     return False
+
+
+def _makes_unprompted_comparison_claim(reply: str) -> bool:
+    """The review mentions no other product, so a comparison claim in the reply cannot be a restatement."""
+    return any(
+        _COMPARISON_REPLY_RE.search(sentence) and _COMPARISON_CLAIM_RE.search(sentence)
+        for sentence in _reply_sentences(reply)
+    )
 
 
 def _gives_usage_advice(reply: str) -> bool:
@@ -1319,7 +1331,10 @@ def check_reply_quality(reply_text: object, review_text: object, rating: object 
         blocking.append("PREGNANCY_MENTION")
     if _COLOR_REDUCE_INTENT_RE.search(review) and _WANTED_RE.search(reply):
         blocking.append("INTENT_REVERSAL_RISK")
-    if _COMPARISON_REVIEW_RE.search(review) and _makes_comparison_claim(reply):
+    review_compares = bool(_COMPARISON_REVIEW_RE.search(review))
+    if (review_compares and _makes_comparison_claim(reply)) or (
+        not review_compares and _makes_unprompted_comparison_claim(reply)
+    ):
         blocking.append("COMPARISON_NEEDS_REVIEW")
     if _CUSTOMER_METHOD_RE.search(review) and _gives_usage_advice(reply):
         blocking.append("USAGE_ADVICE_NEEDS_REVIEW")

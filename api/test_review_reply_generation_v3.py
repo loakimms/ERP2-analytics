@@ -1176,8 +1176,10 @@ class DailyAutomationDbTest(_DbTestBase):
         with SessionLocal() as db:
             return str(db.query(ReviewReplyDraft.status).filter(ReviewReplyDraft.draft_id == draft_id).scalar())
 
-    def _auto_approved_draft(self, draft_id: str, review_key: str, *, ai_review: dict | None = AI_PASS) -> None:
-        self._draft(draft_id, review_key, status="approved", text=CLEAN_REPLY)
+    def _auto_approved_draft(
+        self, draft_id: str, review_key: str, *, ai_review: dict | None = AI_PASS, text: str = CLEAN_REPLY
+    ) -> None:
+        self._draft(draft_id, review_key, status="approved", text=text)
         with SessionLocal() as db:
             row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one()
             if ai_review is not None:
@@ -1741,6 +1743,27 @@ class DailyAutomationDbTest(_DbTestBase):
         for draft_id in ("nr-d", "ho-d", "ed-d"):
             self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions(draft_id)], msg=draft_id)
 
+    def test_seller_comparison_claim_never_reaches_submit(self) -> None:
+        self._config(auto_post=True)
+        claim = "안녕하세요, 고객님. 시중 염색약보다 자극이 적어 안심하고 쓰실 수 있습니다. 감사합니다."
+        held = {"verdict": v3.AI_REVIEW_HOLD, "codes": ["UNVERIFIED_EFFICACY"], "reason": "x"}
+        self._auto_approved_draft("cr-d", self._review("cr", days_ago=0, text="염색 잘 됐어요."), text=claim)
+        self._auto_approved_draft("ca-d", self._review("ca", days_ago=0, text="염색 잘 됐어요."), text=claim, ai_review=held)
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
+            # AI review passed, the first rule check still holds the claim.
+            by_rule = self._collector_run(["cr-d"])
+            # First rule check bypassed: the pre-post AI review hold still stops it.
+            with patch("main.review_reply_v3.evaluate_auto_approve", return_value={"eligible": True, "reasons": []}), \
+                 patch("main._review_reply_auto_post_gate", return_value={"eligible": True, "reasons": []}):
+                by_ai = self._collector_run(["ca-d"])
+        submit.assert_not_called()
+        self.assertEqual(by_rule["auto_posting"]["blocked"], 1)
+        self.assertEqual(by_ai["auto_posting"]["blocked"], 1)
+        self.assertEqual(by_ai["auto_posting"]["blocked_reasons"].get("ai_review_not_passed"), 1)
+        for draft_id in ("cr-d", "ca-d"):
+            self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions(draft_id)], msg=draft_id)
+
     def test_collector_cdp_worker_keeps_submit_failure_classification(self) -> None:
         # Real _with_pw_cdp_url_override / Playwright worker, as on the production collector path.
         self._config(auto_post=True)
@@ -2234,14 +2257,21 @@ class SensitiveAutoApproveTest(unittest.TestCase):
     def test_comparison_restatement_vs_seller_claim_matrix(self) -> None:
         comparing = "몇년째 이것만 쓰고있습니다. 화학제품과 달리 순하고 좋아요. 다만 두번씩 염색하기 좀 힘드네요."
         general = "염색 잘 됐어요. 색도 예쁘고 좋아요."
+        itchy = "다른 제품은 가려웠는데 이건 가려움이 없어서 계속 써요."
         allowed = (
             (comparing, "안녕하세요, 고객님. 화학제품과 달리 순하게 느끼셨다니 기쁩니다. 두 번 염색이 번거로우셨다는 말씀도 잘 들었습니다. 감사합니다."),
             (comparing, "안녕하세요, 고객님. 오랫동안 화학 제품 대신 저희 헤나를 써 주셨다니 감사합니다. 번거로우셨던 점도 잘 알겠습니다."),
+            (comparing, "안녕하세요, 고객님. 일반 염색약보다 순하게 느끼셨다니 기쁩니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 화학 염색약 대신 저희 헤나를 계속 선택해 주셔서 감사합니다."),
+            (itchy, "안녕하세요, 고객님. 다른 제품과 달리 가려움이 없으셨다니 다행입니다. 감사합니다."),
+            (itchy, "안녕하세요, 고객님. 다른 제품 쓰실 때 불편하셨는데 편하게 쓰고 계시다니 다행입니다. 감사합니다."),
+            (general, "안녕하세요, 고객님. 다른 제품도 함께 사랑해 주셔서 감사합니다."),
         )
         for review, reply in allowed:
             result = self._evaluate(review, reply)
             self.assertNotIn("COMPARISON_NEEDS_REVIEW", result["quality"]["blocking"], msg=reply)
-            self.assertTrue(result["eligible"], msg=f"{reply}: {result['reasons']} {result['quality']['blocking']}")
+            if review != itchy:  # itching is a sensitive review held by the safety-guidance rule, not this one
+                self.assertTrue(result["eligible"], msg=f"{reply}: {result['reasons']} {result['quality']['blocking']}")
         blocked = (
             (comparing, "안녕하세요, 고객님. 저희 헤나는 화학 염색약과 달리 순하고 안전한 제품입니다. 감사합니다."),
             (comparing, "안녕하세요, 고객님. 일반 염색약과 달리 화학 성분이 없어 두피에 안전합니다. 감사합니다."),
@@ -2252,6 +2282,16 @@ class SensitiveAutoApproveTest(unittest.TestCase):
             (general, "안녕하세요, 고객님. 저희 헤나는 화학 염색약과 달리 순하고 안전한 제품입니다. 감사합니다."),
             (general, "안녕하세요, 고객님. 일반 염색약보다 두피에 훨씬 안전합니다. 감사합니다."),
             (general, "안녕하세요, 고객님. 타사 제품보다 발색이 더 오래가는 제품입니다. 감사합니다."),
+            # Same-meaning variants of the three claims that used to pass.
+            (comparing, "안녕하세요, 고객님. 시판 염색약보다 자극이 덜해서 안심하셔도 됩니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 시중 제품들보다 훨씬 순해요. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 다른 염색약과 비교해 두피 부담이 적습니다. 감사합니다."),
+            (general, "안녕하세요, 고객님. 타 브랜드 제품보다 색이 오래 유지됩니다. 감사합니다."),
+            (general, "안녕하세요, 고객님. 일반 헤나보다 발색이 더 선명합니다. 감사합니다."),
+            (general, "안녕하세요, 고객님. 합성 염모제와 달리 두피에 무해합니다. 감사합니다."),
+            (general, "안녕하세요, 고객님. 화학 성분이 없어 시중 염색약보다 안심하고 쓰실 수 있어요. 감사합니다."),
+            (general, "안녕하세요, 고객님. 다른 브랜드 헤나보다 더 좋은 원료를 씁니다. 감사합니다."),
+            (itchy, "안녕하세요, 고객님. 저희 제품은 다른 제품과 달리 가려움이 없는 안전한 제품입니다. 감사합니다."),
         )
         passed_through = [
             f"{reply} | review={review}" for review, reply in blocked if self._evaluate(review, reply)["eligible"]
