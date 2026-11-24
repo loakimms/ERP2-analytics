@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.24-rank-no-card-guard"
-$AgentManageNo = "20261124-1430"
+$AgentVersion = "2026.11.24-rank-lex-theme-fix"
+$AgentManageNo = "20261124-1510"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -8729,12 +8729,11 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
   try {
     const resourceUrls = Array.from(performance.getEntriesByType('resource') || [])
       .map((entry) => String(entry.name || ''))
-      .filter((name) => /msearch\.shopping\.naver\.com/i.test(name) && /(?:\/api\/search\/all|\/search\/all|all\?)/i.test(name) && /[?&]query=/.test(name))
+      .filter((name) => /msearch\.shopping\.naver\.com/i.test(name) && /\/(?:api\/)?search\/all(?:\?|$)/i.test(name) && /[?&]query=/.test(name))
       .slice(-6);
     for (const resourceUrl of resourceUrls) {
       try {
         const resp = await fetch(resourceUrl, { credentials: 'include' });
-        if ([403, 418, 429].includes(Number(resp.status))) blockedHttpStatus = Number(resp.status);
         const text = await resp.text();
         if (text && (text.includes('themeSource') || text.includes('"collection"'))) blobs.push(text);
       } catch (_) {}
@@ -8774,11 +8773,12 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
     return null;
   };
   const allLexicalCardIds = new Set();
+  const isLexicalThemeSource = (v) => /^lex(?:ical)?(?::\d+)?$/i.test(String(v || ''));
   const isLexicalProductCard = (item) => (
     item
     && typeof item === 'object'
     && String(item.collection || '') === 'product'
-    && String(item.themeSource || '') === 'lexical'
+    && isLexicalThemeSource(item.themeSource)
     && !item.adId
   );
   const collectLexicalItemsFromObject = (payload, out) => {

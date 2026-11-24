@@ -147,6 +147,19 @@ class HostAgentNoCardGuardSourceTest(unittest.TestCase):
         self.assertIn("접속이\\s*일시적으로\\s*제한", text)
         self.assertIn('$keywordErr -like "*mobile_search_restricted_or_captcha*"', text)
 
+    def test_host_agent_accepts_numbered_lexical_theme_source(self) -> None:
+        import re
+
+        text = HOST_AGENT_PATH.read_text(encoding="utf-8-sig", errors="ignore")
+        m = re.search(r"const isLexicalThemeSource = \(v\) => /(.+?)/i\.test", text)
+        self.assertIsNotNone(m)
+        pattern = re.compile(m.group(1), re.I)
+        for value in ("lexical", "lex:1", "lex:56"):
+            self.assertTrue(pattern.match(value), value)
+        for value in ("", "ad", "lexicalx", "plex:1"):
+            self.assertFalse(pattern.match(value), value)
+        self.assertNotIn("all\\?)/i.test(name)", text)
+
 
 if __name__ == "__main__":
     unittest.main()
