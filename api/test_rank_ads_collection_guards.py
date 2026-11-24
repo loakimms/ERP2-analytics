@@ -1,0 +1,148 @@
+import json
+import os
+import unittest
+from datetime import date, datetime
+from pathlib import Path
+
+os.environ.setdefault("ANALYTICS_TESTING", "1")
+
+import main  # noqa: E402
+from db import CollectionJobRun, SessionLocal, init_db  # noqa: E402
+
+SEARCHWORD = "naver_ad_searchword_daily"
+D = date(2026, 11, 23)
+
+
+def _job(job_id: str, task_id: str, *, status: str, run_mode: str, d0: date, d1: date, started: datetime, rows: int | None, detail: dict | None = None, error: str | None = None) -> CollectionJobRun:
+    return CollectionJobRun(
+        job_id=job_id,
+        task_id=task_id,
+        run_mode=run_mode,
+        source_type="server_api",
+        status=status,
+        target_date=d1,
+        date_from=d0,
+        date_to=d1,
+        rows_written=rows,
+        detail_json=json.dumps(detail or {}),
+        error=error,
+        started_at=started,
+        finished_at=started,
+    )
+
+
+class AdsDailySkipExistingConfirmedEmptyTest(unittest.TestCase):
+    def setUp(self) -> None:
+        init_db()
+        with SessionLocal() as db:
+            db.query(CollectionJobRun).delete()
+            db.commit()
+
+    tearDown = setUp
+
+    def _persisted(self) -> dict:
+        return {
+            "date_from": D.isoformat(),
+            "date_to": D.isoformat(),
+            "checked_tables": ["naver_ad_keyword_daily", SEARCHWORD, "naver_ad_creative_daily"],
+            "rows_total": 17,
+            "rows_by_table": {"naver_ad_keyword_daily": 10, SEARCHWORD: 0, "naver_ad_creative_daily": 7},
+            "empty_tables": [SEARCHWORD],
+            "missing_tables": [SEARCHWORD],
+            "empty_dates_by_table": {SEARCHWORD: [D.isoformat()]},
+            "missing_dates_by_table": {SEARCHWORD: [D.isoformat()]},
+        }
+
+    def _seed_schedule_confirmed(self) -> None:
+        detail = {
+            "date_from": "2026-11-19",
+            "date_to": D.isoformat(),
+            "normal_empty_tables": [SEARCHWORD],
+            "report_completion_by_kind": {"keyword": True, "searchword": True, "creative": True},
+            "db_persistence": {
+                "normal_empty_tables": [SEARCHWORD],
+                "report_completion_by_kind": {"keyword": True, "searchword": True, "creative": True},
+                "completion_verified": True,
+                "verification_reason": "ads_daily_report_completion_verified",
+            },
+        }
+        with SessionLocal() as db:
+            db.add(_job("ads-sched", "ads_daily", status="SUCCESS", run_mode="schedule", d0=date(2026, 11, 19), d1=D, started=datetime(2026, 11, 23, 20, 40), rows=51, detail=detail))
+            db.commit()
+
+    def test_manual_skip_existing_run_uses_prior_confirmed_empty_searchword(self) -> None:
+        self._seed_schedule_confirmed()
+        persisted = self._persisted()
+        with SessionLocal() as db:
+            tables = main._collection_ads_daily_prior_confirmed_empty_tables(db, persisted, set())
+        self.assertEqual(tables, [SEARCHWORD])
+        persisted["normal_empty_tables"] = tables
+        persisted["report_completion_by_kind"] = {"creative": True}
+        status, error = main._collection_apply_persistence_status("ads_daily", "SUCCESS", 7, persisted)
+        self.assertEqual((status, error), ("SUCCESS", None))
+
+    def test_without_prior_confirmation_stays_partial(self) -> None:
+        persisted = self._persisted()
+        with SessionLocal() as db:
+            tables = main._collection_ads_daily_prior_confirmed_empty_tables(db, persisted, set())
+        self.assertEqual(tables, [])
+        status, error = main._collection_apply_persistence_status("ads_daily", "SUCCESS", 7, persisted)
+        self.assertEqual(status, "PARTIAL")
+        self.assertEqual(error, f"empty_target_tables={SEARCHWORD}")
+
+
+class RankOpenapiAnomalyRetryTest(unittest.TestCase):
+    T = date(2026, 11, 24)
+    ANOMALY = "rank_exposure_anomaly exposed=0,baseline=185,baseline_date=2026-11-23,drop=100.00%"
+
+    def setUp(self) -> None:
+        init_db()
+        with SessionLocal() as db:
+            db.query(CollectionJobRun).delete()
+            db.commit()
+
+    tearDown = setUp
+
+    def _add(self, job_id: str, status: str, hour: int, rows: int | None, error: str | None = None) -> None:
+        with SessionLocal() as db:
+            db.add(_job(job_id, "rank_openapi", status=status, run_mode="schedule", d0=self.T, d1=self.T, started=datetime(2026, 11, 24, hour, 0), rows=rows, error=error))
+            db.commit()
+
+    def test_empty_retry_success_does_not_clear_anomaly(self) -> None:
+        self._add("r1", "PARTIAL", 5, 679, self.ANOMALY)
+        self._add("r2", "SUCCESS", 9, None)
+        with SessionLocal() as db:
+            self.assertTrue(main._rank_openapi_latest_run_has_exposure_anomaly(db, self.T))
+            self.assertEqual(main._rank_openapi_failed_dates(db, date_from=self.T, date_to=self.T), [self.T])
+
+    def test_saved_recollection_clears_failed_date(self) -> None:
+        self._add("r1", "PARTIAL", 5, 679, self.ANOMALY)
+        self._add("r2", "SUCCESS", 10, 679)
+        with SessionLocal() as db:
+            self.assertFalse(main._rank_openapi_latest_run_has_exposure_anomaly(db, self.T))
+            self.assertEqual(main._rank_openapi_failed_dates(db, date_from=self.T, date_to=self.T), [])
+
+    def test_failure_after_success_marks_failed(self) -> None:
+        self._add("r1", "SUCCESS", 5, 679)
+        self._add("r2", "FAILED", 10, 0, "failed=1")
+        with SessionLocal() as db:
+            self.assertEqual(main._rank_openapi_failed_dates(db, date_from=self.T, date_to=self.T), [self.T])
+
+    def test_no_product_cards_triggers_block_reason(self) -> None:
+        job = _job("r3", "rank_openapi", status="PARTIAL", run_mode="schedule", d0=self.T, d1=self.T, started=datetime(2026, 11, 24, 5), rows=0, error="failed_keywords=3 stopped=mobile_search_no_product_cards consecutive=3")
+        self.assertEqual(main._rank_openapi_block_reason_from_job(job), "shopping_rank_blocked_or_unreadable")
+
+
+class HostAgentNoCardGuardSourceTest(unittest.TestCase):
+    def test_host_agent_treats_no_product_cards_as_failure(self) -> None:
+        text = (Path(main.__file__).resolve().parent.parent / "tools" / "host-agent.ps1").read_text(encoding="utf-8-sig", errors="ignore")
+        self.assertIn("error: 'mobile_search_no_product_cards'", text)
+        self.assertIn("if (allLexicalCardIds.size === 0)", text)
+        self.assertIn("$noCardStopThreshold = 3", text)
+        self.assertIn("[403, 418, 429].includes(navStatus)", text)
+        self.assertIn("접속이\\s*일시적으로\\s*제한", text)
+        self.assertIn('$keywordErr -like "*mobile_search_restricted_or_captcha*"', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1242,6 +1242,7 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 		return {
 			dates: [],
 			series: manualKeywordsForDailyTable.map((kw) => ({ keyword: kw, series: seriesMap.get(kw) ?? [] })),
+			failed_dates: manualHistory?.failed_dates ?? [],
 		};
 	}, [manualHistory, manualKeywordsForDailyTable]);
 
@@ -1574,8 +1575,8 @@ export const RankTrackingDetailView: React.FC<RankTrackingDetailViewProps> = ({
 		if (rank > 0) return <span>{rank}</span>;
 		if (status === 'collection_failed') {
 			return (
-				<span title="수집 실패 또는 제한 감지로 순위를 신뢰할 수 없습니다." style={{ color: '#fb923c', fontSize: 10, whiteSpace: 'nowrap', fontWeight: 800 }}>
-					수집 실패
+				<span title="수집 실패·접속 제한·노출 급감(수집 이상) 판정으로 순위를 신뢰할 수 없습니다. 재수집 대상입니다." style={{ color: '#fb923c', fontSize: 10, whiteSpace: 'nowrap', fontWeight: 800 }}>
+					수집 이상
 				</span>
 			);
 		}

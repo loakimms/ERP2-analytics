@@ -130,6 +130,8 @@ type CollectionTask = {
 		collected_keyword_count?: number | null;
 		missing_keyword_count?: number | null;
 		exposed_keyword_count?: number | null;
+		rank_exposure_anomaly?: boolean | null;
+		baseline_exposed_count?: number | null;
 	} | null;
 };
 
@@ -945,6 +947,11 @@ function formatPendingCollection(task?: CollectionTask | null): string | null {
 		if (missing > 0 && total > 0) {
 			const progress = formatProgressCount(collected, total);
 			return progress ? `남은 키워드 ${missing.toLocaleString()}개 · ${formatProgressDisplay(progress, '수집현황')}` : `남은 키워드 ${missing.toLocaleString()}개`;
+		}
+		if (pending.rank_exposure_anomaly) {
+			const exposed = Number(pending.exposed_keyword_count || 0);
+			const baseline = Number(pending.baseline_exposed_count || 0);
+			return `수집 이상 · 노출 ${exposed.toLocaleString()}건(평소 ${baseline.toLocaleString()}건) · 이어서 시작으로 노출 0건 키워드를 다시 수집합니다`;
 		}
 	}
 	const count = Number(pending?.missing_date_count || 0);

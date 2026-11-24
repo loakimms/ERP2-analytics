@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.20-coupang-xauth-dom-wait-fix"
-$AgentManageNo = "20261120-1308"
+$AgentVersion = "2026.11.24-rank-no-card-guard"
+$AgentManageNo = "20261124-1430"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -8597,6 +8597,9 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 			$partialSaveBatchSize = 40
 			$failed = 0
 			$idx = 0
+			$consecutiveNoCards = 0
+			$noCardStopThreshold = 3
+			$fatalReason = ""
 			foreach ($entry in $keywords) {
 				if (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken) { throw "user_cancelled" }
 				$idx += 1
@@ -8631,7 +8634,15 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
   const html = document.documentElement ? String(document.documentElement.innerHTML || '') : '';
   const hasCardData = /themeSource|purchaseConditionInfos|collection|adId|nvMid/i.test(html);
   const hasLoadedBody = text.length > 500 && !/페이지를\s*찾을\s*수\s*없|오류가\s*발생/i.test(text.slice(0, 1200));
-  if (/보안\s*확인|자동입력|captcha|캡차|로봇이\s*아닙니다|접속이\s*제한|비정상적인\s*접근/i.test(text.slice(0, 2000))) {
+  let navStatus = 0;
+  try {
+    const nav = (performance.getEntriesByType('navigation') || [])[0];
+    navStatus = Number(nav && nav.responseStatus) || 0;
+  } catch (_) {}
+  if ([403, 418, 429].includes(navStatus)) {
+    return { ok: false, fatal: true, reason: 'mobile_search_restricted_or_captcha', http_status: navStatus, url, title, query, body_sample: ('http_' + navStatus + ' ' + text).slice(0, 600) };
+  }
+  if (/보안\s*확인|자동입력|captcha|캡차|로봇이\s*아닙니다|접속이\s*제한|접속이\s*일시적으로\s*제한|비정상적인\s*접근/i.test(text.slice(0, 2000))) {
     return { ok: false, fatal: true, reason: 'mobile_search_restricted_or_captcha', url, title, query, body_sample: text.slice(0, 600) };
   }
   const ready = isSearchUrl && queryMatches && !stillInputOverlay && (hasResultChrome || hasCardData || hasLoadedBody);
@@ -8709,6 +8720,12 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
     if (t.includes('themeSource') || t.includes('purchaseConditionInfos') || t.includes('"collection"') || t.includes('"adId"')) blobs.push(t);
   });
   blobs.push(document.documentElement ? document.documentElement.innerHTML || '' : '');
+  let blockedHttpStatus = 0;
+  try {
+    const nav = (performance.getEntriesByType('navigation') || [])[0];
+    const navStatus = Number(nav && nav.responseStatus) || 0;
+    if ([403, 418, 429].includes(navStatus)) blockedHttpStatus = navStatus;
+  } catch (_) {}
   try {
     const resourceUrls = Array.from(performance.getEntriesByType('resource') || [])
       .map((entry) => String(entry.name || ''))
@@ -8717,11 +8734,15 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
     for (const resourceUrl of resourceUrls) {
       try {
         const resp = await fetch(resourceUrl, { credentials: 'include' });
+        if ([403, 418, 429].includes(Number(resp.status))) blockedHttpStatus = Number(resp.status);
         const text = await resp.text();
         if (text && (text.includes('themeSource') || text.includes('"collection"'))) blobs.push(text);
       } catch (_) {}
     }
   } catch (_) {}
+  if (blockedHttpStatus) {
+    return { ok: false, fatal: true, error: 'mobile_search_restricted_or_captcha', http_status: blockedHttpStatus, page_url: location.href, title: document.title, body_sample: ('http_' + blockedHttpStatus + ' ' + pageText).slice(0, 800) };
+  }
   const combined = blobs.join('\n');
   const extractBalancedObjectAt = (text, open) => {
     if (text[open] !== '{') return null;
@@ -8752,6 +8773,14 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
     }
     return null;
   };
+  const allLexicalCardIds = new Set();
+  const isLexicalProductCard = (item) => (
+    item
+    && typeof item === 'object'
+    && String(item.collection || '') === 'product'
+    && String(item.themeSource || '') === 'lexical'
+    && !item.adId
+  );
   const collectLexicalItemsFromObject = (payload, out) => {
     const walk = (obj, depth = 0) => {
       if (!obj || depth > 14 || out.length > 500) return;
@@ -8761,14 +8790,8 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
       }
       if (typeof obj !== 'object') return;
       const item = obj.item && typeof obj.item === 'object' ? obj.item : obj;
-      if (
-        item
-        && typeof item === 'object'
-        && String(item.collection || '') === 'product'
-        && String(item.themeSource || '') === 'lexical'
-        && !item.adId
-        && targetItemIds.has(String(item.id || ''))
-      ) {
+      if (isLexicalProductCard(item)) allLexicalCardIds.add(String(item.id || ''));
+      if (isLexicalProductCard(item) && targetItemIds.has(String(item.id || ''))) {
         out.push({ item, raw: JSON.stringify(item) });
       }
       for (const value of Object.values(obj)) walk(value, depth + 1);
@@ -8790,16 +8813,16 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
       if (!raw) continue;
       try {
         const item = JSON.parse(raw);
-        if (
-          String(item.collection || '') === 'product'
-          && String(item.themeSource || '') === 'lexical'
-          && !item.adId
-          && targetItemIds.has(String(item.id || ''))
-        ) {
+        if (isLexicalProductCard(item)) allLexicalCardIds.add(String(item.id || ''));
+        if (isLexicalProductCard(item) && targetItemIds.has(String(item.id || ''))) {
           lexicalItems.push({ item, raw });
         }
       } catch (_) {}
     }
+  }
+  if (allLexicalCardIds.size === 0) {
+    // 상품 카드가 하나도 없으면 "미노출"이 아니라 읽기 실패다(제한 페이지·빈 응답·구조 변경).
+    return { ok: false, fatal: false, error: 'mobile_search_no_product_cards', page_url: location.href, title: document.title, blob_count: blobs.length, body_sample: pageText.slice(0, 400) };
   }
   const rankedByProductId = new Map();
   for (const entry of lexicalItems) {
@@ -8863,6 +8886,7 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
     title: document.title,
     visible_count: rows.filter((r) => r.rank > 0).length,
     ranked_id_count: ranked.length,
+    lexical_card_count: allLexicalCardIds.size,
     match_source: 'naver_msearch_lexical_item_id',
     via: 'shopping_rank_mobile_organic_cdp'
   };
@@ -8872,12 +8896,22 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 					$metrics = @(Invoke-CdpEvaluateOnPage -Page $page -expression $expression -timeoutMs 60000) | Select-Object -Last 1
 					if ((Get-MetricValue $metrics "ok") -ne $true) {
 						$failed += 1
+						$partialFailed += 1
 						$err = [string](Get-MetricValue $metrics "error")
 						if ([string]::IsNullOrWhiteSpace($err)) { $err = "mobile_organic_rank_failed" }
+						$httpStatus = [string](Get-MetricValue $metrics "http_status")
+						if (-not [string]::IsNullOrWhiteSpace($httpStatus) -and $httpStatus -ne "0") { $err = "{0} http_{1}" -f $err, $httpStatus }
+						if ($err -like "mobile_search_no_product_cards*") { $consecutiveNoCards += 1 } else { $consecutiveNoCards = 0 }
 						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_keyword_failed {0}/{1}: {2} {3}" -f $idx, $keywords.Count, $keyword, $err) -BearerToken $BearerToken | Out-Null
-						if ((Get-MetricValue $metrics "fatal") -eq $true) { break }
+						if ((Get-MetricValue $metrics "fatal") -eq $true) { $fatalReason = $err; break }
+						if ($consecutiveNoCards -ge $noCardStopThreshold) {
+							$fatalReason = "mobile_search_no_product_cards consecutive=$consecutiveNoCards"
+							Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_stopped: {0}" -f $fatalReason) -BearerToken $BearerToken | Out-Null
+							break
+						}
 						continue
 					}
+					$consecutiveNoCards = 0
 					foreach ($row in @(Get-MetricValue $metrics "rows")) { $allRows.Add($row) | Out-Null }
 					foreach ($rankedItem in @(Get-MetricValue $metrics "ranked_items")) { $allRankedItems.Add($rankedItem) | Out-Null }
 					foreach ($row in @(Get-MetricValue $metrics "rows")) { $partialRows.Add($row) | Out-Null }
@@ -8912,7 +8946,13 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 				} catch {
 					$failed += 1
 					$partialFailed += 1
-					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_keyword_error {0}/{1}: {2} {3}" -f $idx, $keywords.Count, $keyword, $_.Exception.Message) -BearerToken $BearerToken | Out-Null
+					$keywordErr = [string]$_.Exception.Message
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_keyword_error {0}/{1}: {2} {3}" -f $idx, $keywords.Count, $keyword, $keywordErr) -BearerToken $BearerToken | Out-Null
+					if ($keywordErr -like "*mobile_search_restricted_or_captcha*") {
+						$fatalReason = $keywordErr
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_stopped: {0}" -f $fatalReason) -BearerToken $BearerToken | Out-Null
+						break
+					}
 				}
 				try {
 					$elapsedMs = [int](((Get-Date) - $keywordStartedAt).TotalMilliseconds)
@@ -8943,8 +8983,11 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 				Submit-CollectorPartialResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($partialResult) | Out-Null
 				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "SCRAPING" -Note ("mobile_organic_partial_saved_final: keywords={0} rows={1} ranked={2} failed={3}" -f $partialKeywordCount, $partialRows.Count, $partialRankedItems.Count, $partialFailed) -BearerToken $BearerToken | Out-Null
 			}
-			$collectedResults.Add(@{ url = $url; ok = ($failed -eq 0); metrics = @{ rows = @($allRows.ToArray()); ranked_items = @($allRankedItems.ToArray()); rows_count = $allRows.Count; ranked_items_count = $allRankedItems.Count; failed_keywords = $failed; target_date = [string]($Job.target_date ?? ""); via = "shopping_rank_mobile_organic_cdp" }; error = $(if ($failed -gt 0) { "failed_keywords=$failed" } else { $null }) }) | Out-Null
-			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status $(if ($failed -gt 0) { "FAILED" } else { "DONE" }) -Note ("mobile_organic_rank_collected: rows={0} ranked={1} failed={2}" -f $allRows.Count, $allRankedItems.Count, $failed) -BearerToken $BearerToken | Out-Null
+			$finalError = $null
+			if ($failed -gt 0) { $finalError = "failed_keywords=$failed" }
+			if (-not [string]::IsNullOrWhiteSpace($fatalReason)) { $finalError = "failed_keywords=$failed stopped=$fatalReason" }
+			$collectedResults.Add(@{ url = $url; ok = ($failed -eq 0); metrics = @{ rows = @($allRows.ToArray()); ranked_items = @($allRankedItems.ToArray()); rows_count = $allRows.Count; ranked_items_count = $allRankedItems.Count; failed_keywords = $failed; stopped_reason = $fatalReason; target_date = [string]($Job.target_date ?? ""); via = "shopping_rank_mobile_organic_cdp" }; error = $finalError }) | Out-Null
+			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status $(if ($failed -gt 0) { "FAILED" } else { "DONE" }) -Note ("mobile_organic_rank_collected: rows={0} ranked={1} failed={2} stopped={3}" -f $allRows.Count, $allRankedItems.Count, $failed, $fatalReason) -BearerToken $BearerToken | Out-Null
 		} catch {
 			$msg = $_.Exception.Message
 			$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ error = $msg; via = "shopping_rank_mobile_organic_host_agent" } }) | Out-Null

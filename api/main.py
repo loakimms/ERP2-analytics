@@ -17162,6 +17162,35 @@ def _collection_ads_daily_confirmed_empty_dates(db: Session, d0: date, d1: date,
     return _collection_ads_daily_confirmed_empty_dates_from_jobs(rows, d0, d1, table_name)
 
 
+def _collection_ads_daily_prior_confirmed_empty_tables(db: Session, persisted: dict | None, already: set[str]) -> list[str]:
+    # 이미 저장된 날짜를 건너뛰는 수동 실행은 검색어 보고서를 다시 조회하지 않는다.
+    # 앞선 성공 실행이 "운영 캠페인 없음 · 0건 정상"으로 확인한 날짜만 정상 빈 결과로 인정한다.
+    if not isinstance(persisted, dict):
+        return []
+    d0 = _collection_parse_date(persisted.get("date_from"))
+    d1 = _collection_parse_date(persisted.get("date_to"))
+    if d0 is None or d1 is None:
+        return []
+    empty_dates_by_table = persisted.get("empty_dates_by_table") if isinstance(persisted.get("empty_dates_by_table"), dict) else {}
+    rows_by_table = persisted.get("rows_by_table") if isinstance(persisted.get("rows_by_table"), dict) else {}
+    out: list[str] = []
+    for table in ("naver_ad_searchword_daily",):
+        if table in already:
+            continue
+        missing = {str(x) for x in (empty_dates_by_table.get(table) or []) if str(x or "").strip()}
+        if not missing and int(rows_by_table.get(table) or 0) > 0:
+            continue
+        if not missing:
+            missing = {d.isoformat() for d in _collection_date_axis(d0, d1)}
+        try:
+            confirmed = set(_collection_ads_daily_confirmed_empty_dates(db, d0, d1, table).get("confirmed_empty_dates") or [])
+        except Exception:
+            continue
+        if missing and missing <= confirmed:
+            out.append(table)
+    return out
+
+
 def _collection_togle_next_day_finalization_dates(db: Session, d0: date, d1: date) -> list[date]:
     """
     토글 출고내역서는 대상일 당일에 조회하면 장중 일부 데이터만 저장될 수 있다.
@@ -17333,7 +17362,11 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         try:
             rank_summary = _rank_openapi_completion_summary(db, target)
             out.update(rank_summary)
-            if int(rank_summary.get("missing_keyword_count") or 0) > 0 or int(rank_summary.get("incomplete_product_count") or 0) > 0:
+            if (
+                int(rank_summary.get("missing_keyword_count") or 0) > 0
+                or int(rank_summary.get("incomplete_product_count") or 0) > 0
+                or bool(rank_summary.get("rank_exposure_anomaly"))
+            ):
                 out["has_pending"] = True
         except Exception as exc:
             out["rank_completion_error"] = f"{type(exc).__name__}: {exc}"
@@ -18267,6 +18300,28 @@ def _rank_openapi_latest_unreadable_keywords(db: Session, target: date) -> set[s
     return out
 
 
+def _rank_openapi_latest_run_has_exposure_anomaly(db: Session, target: date) -> bool:
+    try:
+        rows = (
+            db.query(CollectionJobRun.status, CollectionJobRun.error, CollectionJobRun.rows_written)
+            .filter(
+                CollectionJobRun.task_id == "rank_openapi",
+                CollectionJobRun.target_date == target,
+                CollectionJobRun.finished_at.isnot(None),
+            )
+            .order_by(CollectionJobRun.started_at.desc())
+            .limit(20)
+            .all()
+        )
+    except Exception:
+        return False
+    for status, error, rows_written in rows:
+        if rows_written is None and str(status or "").upper() == "SUCCESS":
+            continue
+        return str(error or "").strip().startswith("rank_exposure_anomaly")
+    return False
+
+
 def _rank_openapi_completion_summary(db: Session, target: date) -> dict:
     rank_sources = ("openapi", "shopping_rank_mobile_sas_shopping_cdp", SHOPPING_RANK_MOBILE_CDP_SOURCE)
     product_rows = (
@@ -18429,7 +18484,7 @@ def _rank_openapi_block_reason_from_job(job: CollectionJobRun | object) -> str |
         str(diagnostics.get("primary_category") or ""),
     ])
     if re.search(
-        r"mobile_search_restricted_or_captcha|shopping_rank_no_ranked_items|shopping_service_restricted|shopping_access_limited|http_403|http_418|http_429|captcha|security|보안|제한|비정상",
+        r"mobile_search_restricted_or_captcha|mobile_search_no_product_cards|shopping_rank_no_ranked_items|shopping_service_restricted|shopping_access_limited|http_403|http_418|http_429|captcha|security|보안|제한|비정상",
         text,
         flags=re.I,
     ):
@@ -19017,6 +19072,7 @@ def _collection_run_rank_openapi(target: date, *, collector_device_id: str | Non
         total_plan_keywords = len(keyword_to_product_urls)
         total_plan_pairs = sum(len(set([str(u or "").strip() for u in urls if str(u or "").strip()])) for urls in keyword_to_product_urls.values())
         unreadable_keywords = _rank_openapi_latest_unreadable_keywords(db, target)
+        anomaly_recollect = (not force) and _rank_openapi_latest_run_has_exposure_anomaly(db, target)
         keyword_to_product_urls_pending: dict[str, list[str]] = {}
         for kw, urls in keyword_to_product_urls.items():
             clean_urls = list(dict.fromkeys([str(u or "").strip() for u in urls if str(u or "").strip()]))
@@ -19026,16 +19082,17 @@ def _collection_run_rank_openapi(target: date, *, collector_device_id: str | Non
                 if kw in unreadable_keywords:
                     keyword_to_product_urls_pending[kw] = clean_urls
                     continue
+                existing_query = db.query(TrackedProductRankDaily.product_url).filter(
+                    TrackedProductRankDaily.date == target,
+                    TrackedProductRankDaily.keyword == kw,
+                    TrackedProductRankDaily.source == SHOPPING_RANK_MOBILE_CDP_SOURCE,
+                    TrackedProductRankDaily.product_url.in_(clean_urls),
+                )
+                if anomaly_recollect:
+                    # 노출 급감(수집 이상) 날짜의 rank=0 행은 신뢰할 수 없으므로 다시 수집한다.
+                    existing_query = existing_query.filter(TrackedProductRankDaily.rank > 0)
                 existing_rows = (
-                    db.query(TrackedProductRankDaily.product_url)
-                    .filter(
-                        TrackedProductRankDaily.date == target,
-                        TrackedProductRankDaily.keyword == kw,
-                        TrackedProductRankDaily.source == SHOPPING_RANK_MOBILE_CDP_SOURCE,
-                        TrackedProductRankDaily.product_url.in_(clean_urls),
-                    )
-                    .distinct()
-                    .all()
+                    existing_query.distinct().all()
                 )
                 existing_urls = {str(r[0] or "").strip() for r in existing_rows if str(r[0] or "").strip()}
                 if existing_urls:
@@ -21536,6 +21593,9 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
                         for x in (result.get("normal_empty_tables") or [])
                         if str(x or "").strip()
                     ]
+                    normal_empty_tables.extend(
+                        _collection_ads_daily_prior_confirmed_empty_tables(db, persisted, set(normal_empty_tables))
+                    )
                     if normal_empty_tables:
                         persisted["normal_empty_tables"] = normal_empty_tables
                     if isinstance(result.get("report_completion_by_kind"), dict):
@@ -62269,18 +62329,30 @@ def build_merged_rank_history(
 def _rank_openapi_failed_dates(db: Session, *, date_from: date, date_to: date) -> list[date]:
     try:
         rows = (
-            db.query(CollectionJobRun.target_date)
+            db.query(CollectionJobRun.target_date, CollectionJobRun.status, CollectionJobRun.rows_written)
             .filter(
                 CollectionJobRun.task_id == "rank_openapi",
                 CollectionJobRun.target_date >= date_from,
                 CollectionJobRun.target_date <= date_to,
-                CollectionJobRun.status.in_(["FAILED", "PARTIAL", "CANCELLED"]),
+                CollectionJobRun.status.in_(["SUCCESS", "FAILED", "PARTIAL", "CANCELLED"]),
             )
+            .order_by(CollectionJobRun.started_at.asc())
             .all()
         )
-        return sorted({r[0] for r in rows if isinstance(r[0], date)})
     except Exception:
         return []
+    failed_by_date: dict[date, bool] = {}
+    for target_date, status, rows_written in rows:
+        if not isinstance(target_date, date):
+            continue
+        status0 = str(status or "").upper()
+        if status0 == "SUCCESS":
+            # 저장 행이 있는 성공 재수집만 이전 실패/이상 판정을 해소한다(빈 재시도 성공은 제외).
+            if int(rows_written or 0) > 0:
+                failed_by_date[target_date] = False
+        else:
+            failed_by_date[target_date] = True
+    return sorted(d for d, failed in failed_by_date.items() if failed)
 
 
 def _attach_rank_failure_dates(history: ProductRankHistory, db: Session, *, date_from: date, date_to: date) -> ProductRankHistory:
@@ -67835,6 +67907,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.11.20-coupang-xauth-dom-wait-fix", "20261120-1308"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.24-rank-no-card-guard", "20261124-1430"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }
