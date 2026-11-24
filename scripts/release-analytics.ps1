@@ -109,7 +109,7 @@ function New-LocalCandidateSnapshot {
   foreach ($top in @('api', 'web')) {
     $tar = Join-Path ([IO.Path]::GetTempPath()) ('analytics-archive-' + [guid]::NewGuid().ToString('N') + '.tar')
     try {
-      & git -C $RepoRoot archive --format=tar -o $tar HEAD $top
+      & git -C $RepoRoot -c core.autocrlf=false archive --format=tar -o $tar HEAD $top
       Assert-LastExitOk ("git archive " + $top)
       & tar -xf $tar -C (Join-Path $snap 'source')
       Assert-LastExitOk ("extract archive " + $top)
