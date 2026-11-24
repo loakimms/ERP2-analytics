@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.24-rank-integrated-entry"
-$AgentManageNo = "20261124-1900"
+$AgentVersion = "2026.11.24-rank-lexical-multi-source"
+$AgentManageNo = "20261124-2130"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -1377,10 +1377,25 @@ function Invoke-MobileOrganicIntegratedSearchEntry($Page, [string]$Keyword) {
 		if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "mobile_integrated_search_not_ready" }
 		return @{ ok = $false; fatal = $false; reason = $reason; page_url = [string](Get-MetricValue $tab "page_url") }
 	}
-	Start-Sleep -Milliseconds (Get-Random -Minimum 800 -Maximum 1501)
-	Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $tab "x")) -Y ([double](Get-MetricValue $tab "y"))
-	Start-Sleep -Milliseconds 1500
-	return @{ ok = $true; fatal = $false; page_url = [string](Get-MetricValue $tab "href") }
+	$hostExpression = "(() => ({ host: String(location.hostname || '') }))()"
+	$tabHref = [string](Get-MetricValue $tab "href")
+	for ($clickTry = 0; $clickTry -lt 2; $clickTry++) {
+		Start-Sleep -Milliseconds (Get-Random -Minimum 800 -Maximum 1501)
+		Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $tab "x")) -Y ([double](Get-MetricValue $tab "y"))
+		for ($wait = 0; $wait -lt 8; $wait++) {
+			Start-Sleep -Milliseconds 700
+			$where = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $hostExpression -timeoutMs 5000) | Select-Object -Last 1
+			if ([string](Get-MetricValue $where "host") -eq "msearch.shopping.naver.com") {
+				return @{ ok = $true; fatal = $false; page_url = $tabHref; click_tries = ($clickTry + 1) }
+			}
+		}
+		if ($clickTry -ge 1) { break }
+		# 탭을 눌렀는데 쇼핑 화면으로 넘어가지 않으면 탭 위치를 다시 찾아 한 번만 더 누른다.
+		$tab = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $tabExpression -timeoutMs 5000) | Select-Object -Last 1
+		if ((Get-MetricValue $tab "fatal") -eq $true) { return $tab }
+		if ((Get-MetricValue $tab "ok") -ne $true) { break }
+	}
+	return @{ ok = $true; fatal = $false; page_url = $tabHref }
 }
 
 function Invoke-CdpSetDownloadBehavior([int]$port, [string]$downloadPath) {
@@ -9037,7 +9052,9 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
     return null;
   };
   const allLexicalCardIds = new Set();
-  const isLexicalThemeSource = (v) => /^lex(?:ical)?(?::\d+)?$/i.test(String(v || ''));
+  // themeSource는 "lex:1,vec:1"처럼 여러 출처가 붙을 수 있다. lex 출처가 하나라도 있으면 검색어 일치 상품이다.
+  const lexicalThemeToken = /^lex(?:ical)?(?::\d+)?$/i;
+  const isLexicalThemeSource = (v) => String(v || '').split(',').some((token) => lexicalThemeToken.test(token.trim()));
   const isLexicalProductCard = (item) => (
     item
     && typeof item === 'object'

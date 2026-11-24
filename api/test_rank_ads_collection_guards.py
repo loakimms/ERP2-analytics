@@ -318,13 +318,18 @@ class HostAgentNoCardGuardSourceTest(unittest.TestCase):
         import re
 
         text = HOST_AGENT_PATH.read_text(encoding="utf-8-sig", errors="ignore")
-        m = re.search(r"const isLexicalThemeSource = \(v\) => /(.+?)/i\.test", text)
+        m = re.search(r"const lexicalThemeToken = /(.+?)/i;", text)
         self.assertIsNotNone(m)
+        self.assertIn("String(v || '').split(',').some((token) => lexicalThemeToken.test(token.trim()))", text)
         pattern = re.compile(m.group(1), re.I)
-        for value in ("lexical", "lex:1", "lex:56"):
-            self.assertTrue(pattern.match(value), value)
-        for value in ("", "ad", "lexicalx", "plex:1"):
-            self.assertFalse(pattern.match(value), value)
+
+        def is_lexical(value: str) -> bool:
+            return any(pattern.match(token.strip()) for token in value.split(","))
+
+        for value in ("lexical", "lex:1", "lex:56", "lex:1,vec:1", "vec:3, lex:2"):
+            self.assertTrue(is_lexical(value), value)
+        for value in ("", "ad", "lexicalx", "plex:1", "vec:2", "vec:1,vec:2"):
+            self.assertFalse(is_lexical(value), value)
         self.assertNotIn("all\\?)/i.test(name)", text)
 
     def _organic_block(self) -> str:
