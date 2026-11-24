@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.24-rank-ui-search-entry"
-$AgentManageNo = "20261124-1600"
+$AgentVersion = "2026.11.24-rank-integrated-entry"
+$AgentManageNo = "20261124-1900"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -1244,8 +1244,13 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
     const r = el.getBoundingClientRect();
     return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 40 && r.height > 12 && r.bottom > 0 && r.top < window.innerHeight;
   };
+  const onTop = (el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    return !!top && (top === el || el.contains(top) || top.contains(el));
+  };
   const inputs = Array.from(document.querySelectorAll('input'))
-    .filter((el) => !el.disabled && !el.readOnly && /^(text|search)?$/i.test(String(el.getAttribute('type') || '')) && visible(el));
+    .filter((el) => !el.disabled && !el.readOnly && /^(text|search)?$/i.test(String(el.getAttribute('type') || '')) && visible(el) && onTop(el));
   const hit = inputs.map((el) => {
     const label = compact([el.getAttribute('name'), el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.className].join(' '));
     let score = 0;
@@ -1292,7 +1297,19 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 		return @{ ok = $false; fatal = $false; reason = $reason; page_url = [string](Get-MetricValue $hit "page_url") }
 	}
 	Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $hit "x")) -Y ([double](Get-MetricValue $hit "y"))
-	Start-Sleep -Milliseconds 150
+	Start-Sleep -Milliseconds 600
+	# 네이버 첫 화면 검색창은 누르면 진짜 입력창이 따로 열리고 입력 초점은 옮겨지지 않는다.
+	$focusExpression = "(() => { const el = document.activeElement; if (!el || el.tagName !== 'INPUT' || el.readOnly || el.disabled) return { ok: false }; const r = el.getBoundingClientRect(); if (r.width <= 40 || r.height <= 12) return { ok: false }; const top = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return { ok: !!top && (top === el || el.contains(top) || top.contains(el)) }; })()"
+	$focused = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $focusExpression -timeoutMs 5000) | Select-Object -Last 1
+	if ((Get-MetricValue $focused "ok") -ne $true) {
+		$hit = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $finderExpression -timeoutMs 10000) | Select-Object -Last 1
+		if ((Get-MetricValue $hit "fatal") -eq $true) { return $hit }
+		if ((Get-MetricValue $hit "ok") -ne $true) {
+			return @{ ok = $false; fatal = $false; reason = "mobile_search_input_not_found"; page_url = [string](Get-MetricValue $hit "page_url") }
+		}
+		Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $hit "x")) -Y ([double](Get-MetricValue $hit "y"))
+		Start-Sleep -Milliseconds 300
+	}
 	Set-CdpFocusedInputTextOnPage -Page $Page -Text $Keyword
 	Start-Sleep -Milliseconds (Get-Random -Minimum 300 -Maximum 701)
 	$typed = @(Invoke-CdpEvaluateOnPage -Page $Page -expression ($typedCheckExpression.Replace("__EXPECTED_KEYWORD__", ($Keyword | ConvertTo-Json -Compress))) -timeoutMs 5000) | Select-Object -Last 1
@@ -1301,6 +1318,69 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 	}
 	Submit-CdpFocusedInputOnPage -Page $Page
 	return @{ ok = $true; fatal = $false; page_url = [string](Get-MetricValue $hit "page_url") }
+}
+
+$script:MobileOrganicEntryUrl = "https://m.naver.com/"
+
+# 수집 세션의 첫 키워드: 네이버 모바일 첫 화면 → 통합검색 → 결과 화면의 "쇼핑" 탭 클릭.
+# 쇼핑 탭이 없으면 쇼핑 주소로 직접 이동하지 않고 실패로 돌려준다.
+function Invoke-MobileOrganicIntegratedSearchEntry($Page, [string]$Keyword) {
+	Invoke-CdpNavigateOnPage -Page $Page -url $script:MobileOrganicEntryUrl | Out-Null
+	Start-Sleep -Milliseconds (Get-Random -Minimum 2500 -Maximum 4001)
+	$submit = Invoke-MobileOrganicSearchSubmit -Page $Page -Keyword $Keyword
+	if ((Get-MetricValue $submit "ok") -ne $true) { return $submit }
+	$tabExpression = @'
+(() => {
+  const expected = __EXPECTED_KEYWORD__;
+  const compact = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+  const normalize = (v) => compact(v).toLowerCase();
+  const text = compact(document.body?.innerText || '');
+  let navStatus = 0;
+  try {
+    const nav = (performance.getEntriesByType('navigation') || [])[0];
+    navStatus = Number(nav && nav.responseStatus) || 0;
+  } catch (_) {}
+  if ([403, 418, 429].includes(navStatus)) {
+    return { ok: false, fatal: true, reason: 'mobile_search_restricted_or_captcha', http_status: navStatus, page_url: location.href };
+  }
+  if (/보안\s*확인|자동입력|captcha|캡차|로봇이\s*아닙니다|접속이\s*제한|접속이\s*일시적으로\s*제한|비정상적인\s*접근/i.test(text.slice(0, 2000))) {
+    return { ok: false, fatal: true, reason: 'mobile_search_restricted_or_captcha', page_url: location.href, body_sample: text.slice(0, 400) };
+  }
+  const onResult = /(^|\.)m\.search\.naver\.com$/i.test(location.hostname || '')
+    && normalize(new URLSearchParams(location.search || '').get('query')) === normalize(expected);
+  if (!onResult) return { ok: false, waiting: true, reason: 'mobile_integrated_search_not_ready', page_url: location.href };
+  const link = Array.from(document.querySelectorAll('a[href]')).find((a) => {
+    if (compact(a.innerText) !== '쇼핑') return false;
+    try {
+      const u = new URL(a.href);
+      return u.hostname === 'msearch.shopping.naver.com' && /^\/search\/all\/?$/.test(u.pathname) && normalize(u.searchParams.get('query')) === normalize(expected);
+    } catch (_) { return false; }
+  });
+  if (!link) return { ok: false, fatal: false, reason: 'mobile_entry_shopping_tab_not_found', page_url: location.href };
+  if (String(link.target || '').toLowerCase() === '_blank') return { ok: false, fatal: false, reason: 'mobile_entry_shopping_tab_new_window', page_url: location.href };
+  try { link.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+  const r = link.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return { ok: false, fatal: false, reason: 'mobile_entry_shopping_tab_not_found', page_url: location.href };
+  return { ok: true, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, href: link.href, page_url: location.href };
+})()
+'@
+	$tabExpression = $tabExpression.Replace("__EXPECTED_KEYWORD__", ($Keyword | ConvertTo-Json -Compress))
+	$tab = $null
+	for ($try = 0; $try -lt 10; $try++) {
+		Start-Sleep -Milliseconds 700
+		$tab = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $tabExpression -timeoutMs 5000) | Select-Object -Last 1
+		if ((Get-MetricValue $tab "fatal") -eq $true -or (Get-MetricValue $tab "ok") -eq $true) { break }
+	}
+	if ((Get-MetricValue $tab "ok") -ne $true) {
+		if ((Get-MetricValue $tab "fatal") -eq $true) { return $tab }
+		$reason = [string](Get-MetricValue $tab "reason")
+		if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "mobile_integrated_search_not_ready" }
+		return @{ ok = $false; fatal = $false; reason = $reason; page_url = [string](Get-MetricValue $tab "page_url") }
+	}
+	Start-Sleep -Milliseconds (Get-Random -Minimum 800 -Maximum 1501)
+	Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $tab "x")) -Y ([double](Get-MetricValue $tab "y"))
+	Start-Sleep -Milliseconds 1500
+	return @{ ok = $true; fatal = $false; page_url = [string](Get-MetricValue $tab "href") }
 }
 
 function Invoke-CdpSetDownloadBehavior([int]$port, [string]$downloadPath) {
@@ -8690,19 +8770,13 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 		if ($rankLimit -le 0 -or $rankLimit -gt 40) { $rankLimit = 40 }
 		try {
 			Write-BackgroundStatus @{ running = $true; state = "SCRAPING_MOBILE_ORGANIC_RANK"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; total = $keywords.Count; chromeProfileDir = $script:HostChromeProfileDir; chromeProfileLabel = $script:HostChromeProfileLabel }
-			$chromeAction = Start-HostChrome -port $CdpPort -startUrl $url -profileDir $script:HostChromeProfileDir
+			# 수집 세션은 쇼핑 주소가 아니라 네이버 모바일 첫 화면에서 시작한다(첫 키워드에서 통합검색 → 쇼핑 탭).
+			$chromeAction = Start-HostChrome -port $CdpPort -startUrl $script:MobileOrganicEntryUrl -profileDir $script:HostChromeProfileDir
 			$ready = Wait-CdpReady -port $CdpPort -timeoutMs 7000
 			if (-not $ready) { throw "cdp_port_not_open" }
-			$page = Ensure-CdpPageTarget -port $CdpPort -startUrl $url
-			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "SCRAPING" -Note ("mobile_organic_rank_home_start: profile={0}" -f $script:HostChromeProfileLabel) -BearerToken $BearerToken | Out-Null
-			# 이전 작업의 검색 결과 주소(search/all?query=...)에 머물러 있어도 검색어 없는 검색 화면에서 시작한다.
-			$entryHref = ""
-			try { $entryHref = [string](@(Invoke-CdpEvaluateOnPage -Page $page -expression "location.href" -timeoutMs 5000) | Select-Object -Last 1) } catch { $entryHref = "" }
-			if ($entryHref.TrimEnd("/") -ne $url.TrimEnd("/")) {
-				Invoke-CdpNavigateOnPage -Page $page -url $url | Out-Null
-			}
-			Start-Sleep -Milliseconds (Get-Random -Minimum 2500 -Maximum 4001)
-			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "SCRAPING" -Note ("mobile_organic_search_entry_ready: navigated={0}" -f ($entryHref.TrimEnd("/") -ne $url.TrimEnd("/"))) -BearerToken $BearerToken | Out-Null
+			$page = Ensure-CdpPageTarget -port $CdpPort
+			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "SCRAPING" -Note ("mobile_organic_rank_home_start: profile={0} agent={1}/{2} entry=integrated_search" -f $script:HostChromeProfileLabel, $AgentVersion, $AgentManageNo) -BearerToken $BearerToken | Out-Null
+			$sessionEntryDone = $false
 
 			$allRows = New-Object 'System.Collections.Generic.List[object]'
 			$allRankedItems = New-Object 'System.Collections.Generic.List[object]'
@@ -8729,7 +8803,23 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "SCRAPING" -Note ("mobile_organic_keyword_start {0}/{1}: {2}" -f $idx, $keywords.Count, $keyword) -BearerToken $BearerToken | Out-Null
 				try {
 					$expectedKeywordLiteral = $keyword | ConvertTo-Json -Compress
-					$searchSubmit = Invoke-MobileOrganicSearchSubmit -Page $page -Keyword $keyword
+					if (-not $sessionEntryDone) {
+						$entryResult = Invoke-MobileOrganicIntegratedSearchEntry -Page $page -Keyword $keyword
+						if ((Get-MetricValue $entryResult "ok") -ne $true) {
+							$entryReason = [string](Get-MetricValue $entryResult "reason")
+							if ([string]::IsNullOrWhiteSpace($entryReason)) { $entryReason = "mobile_entry_shopping_tab_not_found" }
+							$entryStatus = [string](Get-MetricValue $entryResult "http_status")
+							if (-not [string]::IsNullOrWhiteSpace($entryStatus) -and $entryStatus -ne "0") { $entryReason = "{0} http_{1}" -f $entryReason, $entryStatus }
+							Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url ([string](Get-MetricValue $entryResult "page_url")) -Status "FAILED" -Note ("mobile_organic_entry_failed {0}/{1}: {2} {3}" -f $idx, $keywords.Count, $keyword, $entryReason) -BearerToken $BearerToken | Out-Null
+							if ((Get-MetricValue $entryResult "fatal") -eq $true) { throw $entryReason }
+							throw ("mobile_entry_failed " + $entryReason)
+						}
+						$sessionEntryDone = $true
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url ([string](Get-MetricValue $entryResult "page_url")) -Status "SCRAPING" -Note ("mobile_organic_entry_shopping_tab {0}/{1}: {2}" -f $idx, $keywords.Count, $keyword) -BearerToken $BearerToken | Out-Null
+						$searchSubmit = @{ ok = $true }
+					} else {
+						$searchSubmit = Invoke-MobileOrganicSearchSubmit -Page $page -Keyword $keyword
+					}
 					if ((Get-MetricValue $searchSubmit "ok") -ne $true) {
 						$submitReason = [string](Get-MetricValue $searchSubmit "reason")
 						if ([string]::IsNullOrWhiteSpace($submitReason)) { $submitReason = "mobile_search_input_not_found" }
@@ -9131,6 +9221,11 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 					$keywordErr = [string]$_.Exception.Message
 					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_keyword_error {0}/{1}: {2} {3}" -f $idx, $keywords.Count, $keyword, $keywordErr) -BearerToken $BearerToken | Out-Null
 					if ($keywordErr -like "*mobile_search_restricted_or_captcha*") {
+						$fatalReason = $keywordErr
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_stopped: {0}" -f $fatalReason) -BearerToken $BearerToken | Out-Null
+						break
+					}
+					if ($keywordErr -like "mobile_entry_failed*") {
 						$fatalReason = $keywordErr
 						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("mobile_organic_stopped: {0}" -f $fatalReason) -BearerToken $BearerToken | Out-Null
 						break

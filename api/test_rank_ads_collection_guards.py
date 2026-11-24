@@ -170,8 +170,54 @@ class HostAgentNoCardGuardSourceTest(unittest.TestCase):
         block = self._organic_block()
         self.assertIn("Invoke-MobileOrganicSearchSubmit -Page $page -Keyword $keyword", block)
         self.assertNotIn('search/all?query=" + [Uri]::EscapeDataString($keyword)', block)
-        self.assertIn("mobile_organic_search_entry_ready", block)
-        self.assertIn("Invoke-CdpNavigateOnPage -Page $page -url $url", block)
+        self.assertNotIn("Invoke-CdpNavigateOnPage -Page $page -url $url", block)
+        self.assertNotIn("Ensure-CdpPageTarget -port $CdpPort -startUrl $url", block)
+
+    def _fn(self, name: str) -> str:
+        text = HOST_AGENT_PATH.read_text(encoding="utf-8-sig", errors="ignore")
+        start = text.index("function " + name)
+        end = text.index("\nfunction ", start + 10)
+        return text[start:end]
+
+    def test_first_keyword_of_each_session_enters_through_integrated_search(self) -> None:
+        block = self._organic_block()
+        self.assertIn("$sessionEntryDone = $false", block)
+        entry = block.index("Invoke-MobileOrganicIntegratedSearchEntry -Page $page -Keyword $keyword")
+        done = block.index("$sessionEntryDone = $true")
+        submit = block.index("Invoke-MobileOrganicSearchSubmit -Page $page -Keyword $keyword")
+        self.assertLess(entry, done)
+        self.assertLess(done, submit)
+        self.assertLess(block.index("$sessionEntryDone = $false"), block.index("foreach ($entry in $keywords)"))
+        self.assertIn("agent={1}/{2} entry=integrated_search", block)
+
+    def test_integrated_entry_clicks_shopping_tab_without_url_fallback(self) -> None:
+        fn = self._fn("Invoke-MobileOrganicIntegratedSearchEntry")
+        self.assertIn("Invoke-CdpNavigateOnPage -Page $Page -url $script:MobileOrganicEntryUrl", fn)
+        self.assertEqual(fn.count("Invoke-CdpNavigateOnPage"), 1)
+        self.assertIn("Invoke-MobileOrganicSearchSubmit -Page $Page -Keyword $Keyword", fn)
+        self.assertIn("compact(a.innerText) !== '쇼핑'", fn)
+        self.assertIn("u.hostname === 'msearch.shopping.naver.com'", fn)
+        self.assertIn("normalize(u.searchParams.get('query')) === normalize(expected)", fn)
+        self.assertIn("reason: 'mobile_entry_shopping_tab_not_found'", fn)
+        self.assertIn("reason: 'mobile_search_restricted_or_captcha'", fn)
+        self.assertIn("[403, 418, 429].includes(navStatus)", fn)
+        self.assertIn("Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $tab \"x\"))", fn)
+        self.assertNotIn("search/all?query=", fn)
+
+    def test_integrated_entry_failure_stops_collection(self) -> None:
+        block = self._organic_block()
+        self.assertIn('throw ("mobile_entry_failed " + $entryReason)', block)
+        self.assertIn('if ((Get-MetricValue $entryResult "fatal") -eq $true) { throw $entryReason }', block)
+        stop = block.index('$keywordErr -like "mobile_entry_failed*"')
+        self.assertLess(block.index('$keywordErr -like "*mobile_search_restricted_or_captcha*"'), stop)
+        self.assertLess(stop, block.index("$consecutiveSearchFailures += 1"))
+
+    def test_search_submit_refinds_real_input_behind_fake_search_box(self) -> None:
+        fn = self._fn("Invoke-MobileOrganicSearchSubmit")
+        self.assertIn("const onTop = (el) =>", fn)
+        self.assertIn("visible(el) && onTop(el)", fn)
+        refocus = fn.index("$focusExpression")
+        self.assertLess(refocus, fn.index("Set-CdpFocusedInputTextOnPage -Page $Page -Text $Keyword"))
 
     def test_search_submit_checks_typed_keyword_and_stops_on_captcha(self) -> None:
         text = HOST_AGENT_PATH.read_text(encoding="utf-8-sig", errors="ignore")
