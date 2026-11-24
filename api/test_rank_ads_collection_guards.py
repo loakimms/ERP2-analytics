@@ -160,6 +160,48 @@ class HostAgentNoCardGuardSourceTest(unittest.TestCase):
             self.assertFalse(pattern.match(value), value)
         self.assertNotIn("all\\?)/i.test(name)", text)
 
+    def _organic_block(self) -> str:
+        text = HOST_AGENT_PATH.read_text(encoding="utf-8-sig", errors="ignore")
+        start = text.index('if ($mode -eq "shopping_rank_mobile_organic_cdp")')
+        end = text.index('if ($mode -eq "shopping_rank_cdp")', start)
+        return text[start:end]
+
+    def test_mobile_organic_searches_through_search_input_not_query_url(self) -> None:
+        block = self._organic_block()
+        self.assertIn("Invoke-MobileOrganicSearchSubmit -Page $page -Keyword $keyword", block)
+        self.assertNotIn('search/all?query=" + [Uri]::EscapeDataString($keyword)', block)
+        self.assertIn("mobile_organic_search_entry_ready", block)
+        self.assertIn("Invoke-CdpNavigateOnPage -Page $page -url $url", block)
+
+    def test_search_submit_checks_typed_keyword_and_stops_on_captcha(self) -> None:
+        text = HOST_AGENT_PATH.read_text(encoding="utf-8-sig", errors="ignore")
+        start = text.index("function Invoke-MobileOrganicSearchSubmit")
+        end = text.index("\nfunction ", start + 10)
+        fn = text[start:end]
+        self.assertIn("reason: 'mobile_search_restricted_or_captcha'", fn)
+        self.assertIn("[403, 418, 429].includes(navStatus)", fn)
+        self.assertIn("mobile_search_input_value_mismatch", fn)
+        self.assertLess(fn.index("mobile_search_input_value_mismatch"), fn.index("Submit-CdpFocusedInputOnPage -Page $Page"))
+        self.assertNotIn("Wait-HostChromeHumanActionOrCancel", fn)
+
+    def test_mobile_organic_rejects_stale_or_different_search_data(self) -> None:
+        block = self._organic_block()
+        self.assertIn("error: 'mobile_search_stale_result_data'", block)
+        self.assertIn("router.components[router.route]", block)
+        self.assertIn("blobs.length = 0;", block)
+        self.assertIn("error: 'mobile_search_param_mismatch'", block)
+        self.assertIn("String(searchParam.sort) !== 'rel'", block)
+        self.assertIn("Number(searchParam.pagingIndex || 1) !== 1", block)
+        self.assertIn("const ready = isSearchUrl && queryMatches && dataFresh", block)
+        self.assertIn("normalize(new URL(name).searchParams.get('query')) === normalize(plan.keyword)", block)
+
+    def test_mobile_organic_stops_after_repeated_search_ui_failures(self) -> None:
+        block = self._organic_block()
+        self.assertIn("$searchFailureStopThreshold = 3", block)
+        self.assertIn("mobile_search_ui_failed consecutive=", block)
+        self.assertIn('$keywordErr -like "*mobile_search_restricted_or_captcha*"', block)
+        self.assertLess(block.index('$keywordErr -like "*mobile_search_restricted_or_captcha*"'), block.index("$consecutiveSearchFailures += 1"))
+
 
 if __name__ == "__main__":
     unittest.main()
