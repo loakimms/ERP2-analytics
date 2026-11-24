@@ -20027,6 +20027,24 @@ _REVIEW_REPLY_AUTO_POST_CDP_UNAVAILABLE_MARKERS = (
 )
 
 
+# Recorded failure codes: an internal lowercase code, optionally followed by uppercase rule codes.
+_REVIEW_REPLY_AUTO_POST_ERROR_CODE_RE = re.compile(r"[a-z][a-z0-9_]{1,80}(?::[A-Z0-9_,]{1,120})?")
+
+
+def _review_reply_auto_post_error_code(detail: object, status_code: object) -> str:
+    """Some submit errors append raw exception or seller-center page text after the code; only the code is kept."""
+    text = str(detail or "").strip()
+    if _REVIEW_REPLY_AUTO_POST_ERROR_CODE_RE.fullmatch(text):
+        return text
+    head = text.split(":", 1)[0].strip()
+    if _REVIEW_REPLY_AUTO_POST_ERROR_CODE_RE.fullmatch(head):
+        return head
+    try:
+        return f"http_{int(status_code or 0)}"
+    except (TypeError, ValueError):
+        return "http_error"
+
+
 def _review_reply_auto_post_failure(exc: Exception) -> dict:
     """Classifies a submit/verify failure, unwrapping the Playwright worker RuntimeError.
 
@@ -20035,7 +20053,7 @@ def _review_reply_auto_post_failure(exc: Exception) -> dict:
     """
     cause = exc.__cause__ if isinstance(exc, RuntimeError) and exc.__cause__ is not None else exc
     if isinstance(cause, HTTPException):
-        code = str(cause.detail or cause.status_code)[:120]
+        code = _review_reply_auto_post_error_code(cause.detail, cause.status_code)
         apply_state = str((cause.headers or {}).get("X-Reply-Apply-State") or "")
         unavailable = any(marker in code for marker in _REVIEW_REPLY_AUTO_POST_CDP_UNAVAILABLE_MARKERS)
         return {"code": code, "apply_state": apply_state, "kind": "chrome_not_connected" if unavailable else "submit_failed"}
@@ -20217,7 +20235,7 @@ def _review_reply_daily_auto_post_run(
             db.rollback()
             failed += 1
             consecutive_failures += 1
-            code = str(exc.detail or exc.status_code)[:120]
+            code = _review_reply_auto_post_error_code(exc.detail, exc.status_code)
             errors[code] += 1
             apply_state = str((exc.headers or {}).get("X-Reply-Apply-State") or "")
             _record_review_reply_auto_post_outcome(db, draft_id, f"failed:{code}", apply_state or None)

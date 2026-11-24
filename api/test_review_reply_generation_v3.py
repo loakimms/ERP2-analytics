@@ -1809,6 +1809,31 @@ class DailyAutomationDbTest(_DbTestBase):
         for leaked in ("Traceback", "Playwright worker task failed", "secret-token", "홍길동"):
             self.assertNotIn(leaked, stored)
 
+    def test_recorded_failure_codes_drop_page_and_exception_text(self) -> None:
+        self._config(auto_post=True)
+        cases = (
+            ("reply_submit_runtime_failed: Playwright worker task failed: locator.fill 홍길동 token=abc123\nTraceback", "reply_submit_runtime_failed"),
+            ("reply_submit_failed: 금칙어 '홍길동 010-1234-5678'이 포함되어 등록할 수 없습니다.", "reply_submit_failed"),
+            ("mandatory_safety_blocked:SAFETY_GUIDANCE_MISSING,CUSTOMER_BLAME", "mandatory_safety_blocked:SAFETY_GUIDANCE_MISSING,CUSTOMER_BLAME"),
+            ("고객 홍길동 님 처리 실패", "http_409"),
+        )
+        n = 0
+        for detail, expected in cases:
+            for direct in (True, False):
+                n += 1
+                draft_id = f"ec{n}-d"
+                self._auto_approved_draft(draft_id, self._review(f"ec{n}", days_ago=0))
+                with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+                     patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail=detail)):
+                    result = self._collector_run([draft_id], direct_cdp_wrapper=direct)
+                self.assertEqual(result["auto_posting"]["errors"], {expected: 1}, msg=(detail, direct))
+                sources = [src for stage, src in self._revisions(draft_id) if stage == v3.AUTO_POST_RESULT_STAGE]
+                self.assertEqual(sources, [f"{v3.AUTO_POST_ATTEMPT_SOURCE}:failed:{expected}"], msg=(detail, direct))
+        with SessionLocal() as db:
+            stored = " ".join(f"{r.source} {r.revision_text or ''}" for r in db.query(ReviewReplyDraftRevision).all())
+        for leaked in ("홍길동", "token=", "010-1234", "Traceback", "금칙어", "Playwright"):
+            self.assertNotIn(leaked, stored)
+
     def test_post_body_check_worker_failure_stops_as_unverified(self) -> None:
         self._config(auto_post=True)
         for i in range(2):
