@@ -476,15 +476,15 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
 
         self.assertEqual(resp.status_code, 200, msg=resp.text)
         body = resp.json()
-        self.assertEqual(body["prompt_version"], "review_reply_v2")
+        self.assertEqual(body["prompt_version"], "review_reply_v3")
         self.assertEqual(body["review_type"], "positive")
         self.assertGreaterEqual(int(body["style_examples_count"]), 1)
         self.assertTrue(str(body["style_profile_source"]).startswith("product"))
         self.assertTrue(captured_payloads)
         messages = captured_payloads[0].get("messages") or []
         joined = "\n".join(str(m.get("content") or "") for m in messages if isinstance(m, dict))
-        self.assertIn("스타일 참고", joined)
-        self.assertIn("상품별", joined)
+        # v3 prompt carries same-product history as [과거 답글 사례]; the profile source is reported in the body.
+        self.assertIn("[과거 답글 사례]", joined)
         self.assertEqual(body["style_level"], 3)
         self.assertEqual(body["style_preset_id"], "balanced")
 
@@ -3808,6 +3808,9 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             "main._check_review_reply_bulk_browser_ready",
             return_value={"ready": False, "reason": "browser_host_cdp_not_enabled"},
         ), patch(
+            "main._review_reply_bulk_stage_cdp_preflight",
+            return_value={"ok": True},
+        ), patch(
             "main._run_review_reply_bulk_stage_job",
             return_value=None,
         ):
@@ -4224,7 +4227,9 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_id_original == "4943200001").one()
             self.assertEqual(row.reply_collect_status, "not_found")
 
-    def test_reply_backfill_enrich_rechecks_approved_rows_without_reply_and_marks_verified_absent(self) -> None:
+    def test_reply_backfill_enrich_leaves_unflagged_approved_rows_to_list_sync(self) -> None:
+        # Detail backfill only opens reviews the SmartStore list flagged as replied; unflagged
+        # approved drafts are re-verified by list/Excel sync instead.
         review_key = self._insert_review(
             review_key="naver_review:backfill-approved-recheck",
             product_url="https://smartstore.naver.com/testmall/products/9901",
@@ -4237,28 +4242,23 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             draft_text="승인 초안",
         )
 
-        with patch("main._collect_smartstore_admin_reply_candidates", return_value=[]):
+        with patch("main._collect_smartstore_admin_reply_candidates", return_value=[]) as collect:
             resp = self.client.post("/reviews/reply-backfill/enrich", json={"limit": 5, "max_pages": 1})
 
         self.assertEqual(resp.status_code, 200, msg=resp.text)
         body = resp.json()
         self.assertTrue(body["ok"])
-        self.assertEqual(body["requested"], 1)
-        self.assertEqual(body["skipped"], 1)
-        self.assertEqual(body["items"][0]["status"], "verified_absent")
+        self.assertEqual(body["requested"], 0)
+        collect.assert_not_called()
 
         with SessionLocal() as db:
             row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == review_key).one()
+            draft = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == "draft-backfill-approved-recheck").one()
             self.assertFalse(bool(row.reply_exists_flag))
-            self.assertEqual(row.reply_collect_status, "verified_absent")
+            self.assertIsNone(row.reply_collect_status)
+            self.assertEqual(draft.status, "approved")
 
-        second_resp = self.client.post("/reviews/reply-backfill/enrich", json={"limit": 5, "max_pages": 1})
-        self.assertEqual(second_resp.status_code, 200, msg=second_resp.text)
-        second_body = second_resp.json()
-        self.assertTrue(second_body["ok"])
-        self.assertEqual(second_body["requested"], 0)
-
-    def test_reply_backfill_enrich_rechecks_approved_rows_and_promotes_found_reply(self) -> None:
+    def test_reply_backfill_enrich_collects_flagged_approved_row_reply(self) -> None:
         review_key = self._insert_review(
             review_key="naver_review:backfill-approved-found",
             product_url="https://smartstore.naver.com/testmall/products/9902",
@@ -4267,6 +4267,8 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
         with SessionLocal() as db:
             row = db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == review_key).one()
             row.review_id_original = "4943900999"
+            row.reply_exists_flag = True
+            row.reply_collect_status = "pending"
             db.commit()
         self._insert_draft(
             draft_id="draft-backfill-approved-found",

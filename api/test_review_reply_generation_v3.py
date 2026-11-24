@@ -1,6 +1,7 @@
 import hashlib
 import json
 import unittest
+from contextlib import ExitStack
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -1198,6 +1199,27 @@ class DailyAutomationDbTest(_DbTestBase):
             result_type="submitted", detail="답글이 등록되었습니다.",
         )
 
+    def _collector_run(self, draft_ids: list[str], scope_token: str | None = None, *, direct_cdp_wrapper: bool = True) -> dict:
+        """Host Agent entry for one server-issued scope. Daily runs queue posting to the collector PC and only for
+        drafts generated and auto-approved in that run, so already-approved drafts reach posting only this way."""
+        ids = list(draft_ids)
+        token = scope_token or main._register_review_reply_daily_auto_post_scope(ids)
+        patches = [
+            patch("main._valid_collector_worker_token", return_value=True),
+            patch("main._collector_agent_release", return_value=("test-release", "test")),
+            patch("main._collector_release_supports", return_value=True),
+            patch("main._host_cdp_override_url_from_request", return_value=self.CLIENT_CDP),
+            patch("main._probe_cdp_json_version_sync", return_value=True),
+        ]
+        if direct_cdp_wrapper:
+            patches.append(patch("main._with_pw_cdp_url_override", side_effect=lambda url, fn, *a, **k: fn(*a, **k)))
+        with ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            resp = self.client.post("/reviews/reply-drafts/daily-auto-post/run", json={"draft_ids": ids, "scope_token": token})
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+        return resp.json()
+
     def test_config_is_saved_merged_and_served(self) -> None:
         self._config(style_level=5, target_ratings=[5, 4])
         self._config(auto_approve=True)
@@ -1366,9 +1388,14 @@ class DailyAutomationDbTest(_DbTestBase):
              patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
             first = main._run_review_reply_daily_draft(run_mode="manual")
+            queued = first["auto_posting"]
+            self.assertEqual(queued["stopped_reason"], "collector_pc_queued")
+            self.assertEqual(queued["candidates"], 1)
+            submit.assert_not_called()
+            posted = self._collector_run(["auto-q5"], queued["scope_token"])
             second = main._run_review_reply_daily_draft(run_mode="manual")
         self.assertEqual(submit.call_count, 1)
-        self.assertEqual(first["auto_posting"]["posted"], 1)
+        self.assertEqual(posted["auto_posting"]["posted"], 1)
         self.assertEqual(second["auto_posting"]["candidates"], 0)
         self.assertIn((v3.AUTO_POST_ATTEMPT_STAGE, v3.AUTO_POST_ATTEMPT_SOURCE), self._revisions("auto-q5"))
 
@@ -1378,7 +1405,7 @@ class DailyAutomationDbTest(_DbTestBase):
         self._auto_approved_draft("f5-d", key)
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="seller_center_reply_check_failed")) as submit:
-            first = main._run_review_reply_daily_draft(run_mode="manual")
+            first = self._collector_run(["f5-d"])
             second = main._run_review_reply_daily_draft(run_mode="manual")
         self.assertEqual(submit.call_count, 1)
         self.assertEqual(first["auto_posting"]["failed"], 1)
@@ -1395,7 +1422,7 @@ class DailyAutomationDbTest(_DbTestBase):
             self._auto_approved_draft(f"{key}-d", self._review(key, days_ago=0, rating=rating, text=text))
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync") as submit:
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run(["b3-d", "b1-d", "b5s-d"])
         submit.assert_not_called()
         self.assertEqual(result["auto_posting"]["blocked"], 3)
         reasons = result["auto_posting"]["blocked_reasons"]
@@ -1409,7 +1436,7 @@ class DailyAutomationDbTest(_DbTestBase):
             self._auto_approved_draft(f"c{i}-d", self._review(f"c{i}", days_ago=0))
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="browser_host_cdp_not_enabled")) as submit:
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run([f"c{i}-d" for i in range(5)])
         self.assertEqual(submit.call_count, main.REVIEW_REPLY_AUTO_POST_MAX_CONSECUTIVE_FAILURES)
         self.assertEqual(result["auto_posting"]["stopped_reason"], "consecutive_failures")
 
@@ -1426,7 +1453,7 @@ class DailyAutomationDbTest(_DbTestBase):
 
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=unconfirmed) as submit:
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run(["u0-d", "u1-d"])
         self.assertEqual(submit.call_count, 1)
         self.assertEqual(result["auto_posting"]["stopped_reason"], "post_verify_unconfirmed")
 
@@ -1436,7 +1463,7 @@ class DailyAutomationDbTest(_DbTestBase):
             self._auto_approved_draft(f"n{i}-d", self._review(f"n{i}", days_ago=0))
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run([f"n{i}-d" for i in range(35)])
         self.assertEqual(submit.call_count, 35)
         self.assertEqual(result["auto_posting"]["posted"], 35)
 
@@ -1446,7 +1473,7 @@ class DailyAutomationDbTest(_DbTestBase):
         with patch("main._review_reply_seller_center_ready", return_value={"ready": False, "reason": "seller_review_page_not_open"}), \
              patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run(["r0-d"])
         submit.assert_not_called()
         self.assertEqual(result["auto_posting"]["stopped_reason"], "seller_center_not_ready")
         self.assertEqual(result["auto_posting"]["failed"], 0)
@@ -1454,15 +1481,15 @@ class DailyAutomationDbTest(_DbTestBase):
         self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions("r0-d")])
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
-            later = main._run_review_reply_daily_draft(run_mode="manual")
+            later = self._collector_run(["r0-d"])
         self.assertEqual(submit.call_count, 1)
         self.assertEqual(later["auto_posting"]["post_body_verified"], 1)
 
     CLIENT_CDP = "http://192.168.0.28:9223"
 
     def test_client_cdp_override_reaches_ready_submit_and_verify(self) -> None:
-        self._config(auto_post=True)
-        self._auto_approved_draft("cdp-d", self._review("cdp", days_ago=0))
+        self._config(auto_approve=True, auto_post=True)
+        self._review("cdp", days_ago=0)
         wrapped: list[tuple[str, str]] = []
 
         def fake_override(url, fn, *args, **kwargs):
@@ -1472,6 +1499,7 @@ class DailyAutomationDbTest(_DbTestBase):
 
         with patch("main._review_reply_seller_center_ready", return_value={"ready": True, "reason": "ok"}) as ready, \
              patch("main._with_pw_cdp_url_override", side_effect=fake_override), \
+             patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate), \
              patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=self._submitted):
             result = main._run_review_reply_daily_draft(run_mode="manual", cdp_url_override=self.CLIENT_CDP)
@@ -1481,19 +1509,24 @@ class DailyAutomationDbTest(_DbTestBase):
         self.assertEqual(result["auto_posting"]["post_body_verified"], 1)
         self.assertEqual(result["seller_center_cdp"], "client_pc")
 
-    def test_without_client_cdp_posting_keeps_server_default_path(self) -> None:
-        self._config(auto_post=True)
-        self._auto_approved_draft("srv-d", self._review("srv", days_ago=0))
+    def test_without_client_cdp_daily_run_defers_posting_to_collector_pc(self) -> None:
+        self._config(auto_approve=True, auto_post=True)
+        self._review("srv", days_ago=0)
         with patch("main._review_reply_seller_center_ready", return_value={"ready": True, "reason": "ok"}) as ready, \
              patch("main._with_pw_cdp_url_override") as override, \
+             patch("main._generate_review_reply_draft_for_row", side_effect=self._fake_generate), \
              patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
             result = main._run_review_reply_daily_draft(run_mode="manual")
-        ready.assert_called_once_with(None)
+        ready.assert_not_called()
         override.assert_not_called()
-        submit.assert_called_once()
-        self.assertEqual(result["auto_posting"]["posted"], 1)
+        submit.assert_not_called()
+        self.assertEqual(result["auto_posting"]["stopped_reason"], "collector_pc_queued")
+        self.assertEqual(result["auto_posting"]["candidates"], 1)
+        self.assertEqual(result["auto_posting"]["posted"], 0)
         self.assertEqual(result["seller_center_cdp"], "server_default")
+        self.assertEqual(self._status("auto-srv"), "approved")
+        self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions("auto-srv")])
 
     def test_single_task_endpoint_returns_saved_reply_model(self) -> None:
         self._config(model="gpt-5.4")
@@ -1507,7 +1540,7 @@ class DailyAutomationDbTest(_DbTestBase):
     def test_run_endpoint_passes_client_cdp_only_when_auto_post_is_on(self) -> None:
         captured: list[tuple[str, object]] = []
 
-        def fake_run(*, run_mode, cdp_url_override=None):
+        def fake_run(*, run_mode, cdp_url_override=None, auto_post_collector_device_id=None):
             captured.append((run_mode, cdp_url_override))
             return {"ok": True, "status": "SKIPPED", "reason": "test_stub", "rows_written": 0}
 
@@ -1555,7 +1588,8 @@ class DailyAutomationDbTest(_DbTestBase):
              patch("main._review_reply_ai_review_many", side_effect=ai_review), \
              patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=submit), \
-             patch("main._host_cdp_override_url_from_request", return_value=None):
+             patch("main._host_cdp_override_url_from_request", return_value=self.CLIENT_CDP), \
+             patch("main._with_pw_cdp_url_override", side_effect=lambda url, fn, *a, **k: fn(*a, **k)):
             resp = self.client.post("/collection/tasks/review_reply_daily_draft/run", json={"force": True})
         self.assertEqual(resp.status_code, 200, msg=resp.text)
         labels = [label for label, _ in seen]
@@ -1583,8 +1617,8 @@ class DailyAutomationDbTest(_DbTestBase):
         with patch("main._verify_review_reply_post_body", return_value={"state": state, "reason": "x", "body": None}), \
              patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=self._submitted) as submit:
-            first = main._run_review_reply_daily_draft(run_mode="manual")
-            main._run_review_reply_daily_draft(run_mode="manual")
+            first = self._collector_run([f"{prefix}0-d", f"{prefix}1-d"])
+            self._collector_run([f"{prefix}1-d"])
             main._run_review_reply_daily_draft(run_mode="manual")
         posting = first["auto_posting"]
         self.assertEqual(posting["stopped_reason"], "post_body_not_verified")
@@ -1611,7 +1645,7 @@ class DailyAutomationDbTest(_DbTestBase):
             self._auto_approved_draft(f"k{i}-d", self._review(f"k{i}", days_ago=0))
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="reply_submit_click_uncertain")) as submit:
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run(["k0-d", "k1-d"])
         self.assertEqual(submit.call_count, 1)
         self.assertEqual(result["auto_posting"]["stopped_reason"], "submit_click_uncertain")
         self.assertIn(
@@ -1628,7 +1662,7 @@ class DailyAutomationDbTest(_DbTestBase):
         )
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=exc):
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run(["t0-d"])
         self.assertEqual(result["auto_posting"]["failed"], 1)
         revisions = self._revisions("t0-d")
         self.assertIn((v3.AUTO_POST_ATTEMPT_STAGE, v3.AUTO_POST_ATTEMPT_SOURCE), revisions)
@@ -1700,12 +1734,38 @@ class DailyAutomationDbTest(_DbTestBase):
 
         with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
              patch("main._submit_review_reply_and_sync", side_effect=submitted):
-            result = main._run_review_reply_daily_draft(run_mode="manual")
+            result = self._collector_run(["nr-d", "ho-d", "ed-d", "ok-d"])
         self.assertEqual(posted, ["ok-d"])
         self.assertEqual(result["auto_posting"]["blocked"], 3)
         self.assertEqual(result["auto_posting"]["blocked_reasons"]["ai_review_not_passed"], 3)
         for draft_id in ("nr-d", "ho-d", "ed-d"):
             self.assertNotIn(v3.AUTO_POST_ATTEMPT_STAGE, [stage for stage, _ in self._revisions(draft_id)], msg=draft_id)
+
+    def test_collector_cdp_worker_keeps_submit_failure_classification(self) -> None:
+        # Real _with_pw_cdp_url_override / Playwright worker, as on the production collector path.
+        self._config(auto_post=True)
+        for i in range(2):
+            self._auto_approved_draft(f"w{i}-d", self._review(f"w{i}", days_ago=0))
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="reply_submit_click_uncertain")) as submit:
+            result = self._collector_run(["w0-d", "w1-d"], direct_cdp_wrapper=False)
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(result["auto_posting"]["stopped_reason"], "submit_click_uncertain")
+        self.assertIn(
+            (v3.AUTO_POST_RESULT_STAGE, f"{v3.AUTO_POST_ATTEMPT_SOURCE}:failed:reply_submit_click_uncertain"),
+            self._revisions("w0-d"),
+        )
+
+    def test_same_collector_scope_rerun_never_resubmits_attempted_draft(self) -> None:
+        self._config(auto_post=True)
+        self._auto_approved_draft("s0-d", self._review("s0", days_ago=0))
+        token = main._register_review_reply_daily_auto_post_scope(["s0-d"])
+        with patch("main._build_review_reply_submit_context", side_effect=self._submit_ctx), \
+             patch("main._submit_review_reply_and_sync", side_effect=HTTPException(status_code=409, detail="reply_submit_click_uncertain")) as submit:
+            self._collector_run(["s0-d"], token)
+            again = self._collector_run(["s0-d"], token)
+        self.assertEqual(submit.call_count, 1)
+        self.assertEqual(again["auto_posting"]["posted"] + again["auto_posting"]["failed"], 0)
 
 
 class AiReviewParseTest(unittest.TestCase):
@@ -2085,9 +2145,6 @@ class SensitiveAutoApproveTest(unittest.TestCase):
     def test_known_false_positives_current_state(self) -> None:
         # Normal replies currently routed to admin review (observed, not relaxed in this release).
         cases = (
-            ("5080683538", "몇년째 이것만 쓰고있습니다. 화학제품과 달리 순하고 좋아요. 다만 두번씩 염색하기 좀 힘드네요.",
-             "안녕하세요, 고객님! 몇 년째 저희 제품을 사랑해주셔서 정말 감사드립니다. 화학 제품 대신 천연 염색약을 선택해주신 점에 대해 기쁘게 생각하며, 염색 과정이 조금 힘드셨다는 말씀도 잘 들었습니다. 감사합니다!",
-             "COMPARISON_NEEDS_REVIEW"),
             ("5081053137", "염색약 순하고 어렵지않게 잘했는데요 색조절에 실패했어요 1대1정도 섞으니 일케됏어요",
              "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 1대1 비율로 섞으셨다면, 붉은색이 강조될 수 있습니다. 브라운 8: 레드 2 비율로 조절해 보시면 더 원하는 색상을 얻으실 수 있을 거예요. 감사합니다!",
              "USAGE_ADVICE_NEEDS_REVIEW"),
@@ -2106,6 +2163,41 @@ class SensitiveAutoApproveTest(unittest.TestCase):
         )
         for review_id, review, reply in restated:
             self.assertNotIn("COMPARISON_NEEDS_REVIEW", self._evaluate(review, reply)["quality"]["blocking"], msg=review_id)
+        # 2d745a3: restating the customer's own choice is allowed; the reply makes no seller safety/superiority claim.
+        chosen = self._evaluate(
+            "몇년째 이것만 쓰고있습니다. 화학제품과 달리 순하고 좋아요. 다만 두번씩 염색하기 좀 힘드네요.",
+            "안녕하세요, 고객님! 몇 년째 저희 제품을 사랑해주셔서 정말 감사드립니다. 화학 제품 대신 천연 염색약을 선택해주신 점에 대해 기쁘게 생각하며, 염색 과정이 조금 힘드셨다는 말씀도 잘 들었습니다. 감사합니다!",
+        )
+        self.assertEqual(chosen["sensitive"], [], msg="5080683538")
+        self.assertNotIn("COMPARISON_NEEDS_REVIEW", chosen["quality"]["blocking"], msg="5080683538")
+        self.assertTrue(chosen["eligible"], msg=f"5080683538: {chosen['reasons']} {chosen['quality']['blocking']}")
+
+    def test_comparison_restatement_vs_seller_claim_matrix(self) -> None:
+        comparing = "몇년째 이것만 쓰고있습니다. 화학제품과 달리 순하고 좋아요. 다만 두번씩 염색하기 좀 힘드네요."
+        general = "염색 잘 됐어요. 색도 예쁘고 좋아요."
+        allowed = (
+            (comparing, "안녕하세요, 고객님. 화학제품과 달리 순하게 느끼셨다니 기쁩니다. 두 번 염색이 번거로우셨다는 말씀도 잘 들었습니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 오랫동안 화학 제품 대신 저희 헤나를 써 주셨다니 감사합니다. 번거로우셨던 점도 잘 알겠습니다."),
+        )
+        for review, reply in allowed:
+            result = self._evaluate(review, reply)
+            self.assertNotIn("COMPARISON_NEEDS_REVIEW", result["quality"]["blocking"], msg=reply)
+            self.assertTrue(result["eligible"], msg=f"{reply}: {result['reasons']} {result['quality']['blocking']}")
+        blocked = (
+            (comparing, "안녕하세요, 고객님. 저희 헤나는 화학 염색약과 달리 순하고 안전한 제품입니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 일반 염색약과 달리 화학 성분이 없어 두피에 안전합니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 헤나는 일반 염색약보다 훨씬 순하고 두피에 부담이 없습니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 시중 염색약보다 자극이 적어 안심하고 쓰실 수 있습니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 화학 염색약은 두피를 상하게 하지만 저희 제품은 그렇지 않습니다. 감사합니다."),
+            (comparing, "안녕하세요, 고객님. 화학제품 대신 선택해주셔서 감사합니다. 화학 염색약보다 저희 제품이 훨씬 안전합니다."),
+            (general, "안녕하세요, 고객님. 저희 헤나는 화학 염색약과 달리 순하고 안전한 제품입니다. 감사합니다."),
+            (general, "안녕하세요, 고객님. 일반 염색약보다 두피에 훨씬 안전합니다. 감사합니다."),
+            (general, "안녕하세요, 고객님. 타사 제품보다 발색이 더 오래가는 제품입니다. 감사합니다."),
+        )
+        passed_through = [
+            f"{reply} | review={review}" for review, reply in blocked if self._evaluate(review, reply)["eligible"]
+        ]
+        self.assertEqual(passed_through, [])
 
     def test_low_ratings_remain_blocked(self) -> None:
         for rating, reason in ((3.0, "rating_requires_admin_review"), (2.0, "rating_requires_admin_direct"), (1.0, "rating_requires_admin_direct")):

@@ -612,9 +612,14 @@ class ReplyPolicyQaTest(unittest.TestCase):
     def test_ai_signature_and_pressure_closing_detected(self) -> None:
         result = check_reply_policy("감사합니다. 재구매도 언제든 환영합니다.", "색이 좋아요")
         rules = {v["rule"] for v in result["violations"]}
+        self.assertFalse(result["ok"])
         self.assertIn(RULE_AI_SIGNATURE_PHRASE, rules)
         self.assertIn(RULE_PURCHASE_PRESSURE_CLOSING, rules)
-        self.assertIn(RULE_REPURCHASE_OVEREMPHASIS, rules)
+        # 2d745a3: overemphasis = two or more seller repurchase mentions, or repurchase thanks the review never stated.
+        thanks_not_in_review = check_reply_policy("재구매해 주셔서 감사합니다. 좋은 하루 되세요.", "색이 좋아요")
+        self.assertIn(RULE_REPURCHASE_OVEREMPHASIS, {v["rule"] for v in thanks_not_in_review["violations"]})
+        repeated = check_reply_policy("재구매 고민 중이시라면 꾸준히 써 보세요. 다시 구매하실 때도 만족하실 거예요.", "색이 좋아요")
+        self.assertIn(RULE_REPURCHASE_OVEREMPHASIS, {v["rule"] for v in repeated["violations"]})
         self.assertIn(RULE_AI_SIGNATURE_PHRASE, {v["rule"] for v in check_reply_policy("다음 구매도 언제든 환영해요", "")["violations"]})
 
     def test_repurchase_word_itself_is_allowed_when_customer_mentions_it(self) -> None:
