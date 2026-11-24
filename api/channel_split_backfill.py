@@ -6,7 +6,8 @@ and an isolated target (ANALYTICS_ENVIRONMENT=ISOLATED_TEST, database *_isolated
 CHANNEL_SPLIT_BACKFILL_APPROVAL_ID names a separately approved operational run. Reports carry counts, dates and
 reasons only (no product names, order ids or response bodies).
 
-  python channel_split_backfill.py coupang --expect-host <host> --package <dir> --expect-package-sha <sha256> [--apply]
+  python channel_split_backfill.py coupang --expect-host <host> --package <dir> --expect-package-sha <sha256>
+      [--reconcile-package <dir> --expect-reconcile-sha <sha256>] [--apply]
   python channel_split_backfill.py smartstore --expect-host <host> --date-from 2025-11-01 --date-to 2026-11-22 [--apply]
 """
 from __future__ import annotations
@@ -24,6 +25,7 @@ from typing import Any, Callable, Iterable
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+import channel_split_coupang_reconcile as recon
 import channel_split_wing_package as pkg
 import sales_channel_split as cs
 
@@ -55,12 +57,18 @@ def _legacy_rows(s: Session, legacy_model: Any, d: date) -> list[dict]:
     return [{c: getattr(r, c) for c in cols} for r in s.query(m).filter(m.date == d, m.source == cs.COUPANG_SOURCE).all()]
 
 
-def plan_coupang(session_factory: Callable[[], Session], legacy_model: Any, entries: list[dict]) -> list[dict]:
+def plan_coupang(session_factory: Callable[[], Session], legacy_model: Any, entries: list[dict], reconcile: dict | None = None) -> list[dict]:
     """Per date: the path the manifest names and whether the stored fingerprint agrees with it."""
     out = []
+    reconcile = reconcile or {}
     with session_factory() as s:
         for e in entries:
             stored = {str(r.get("source_file_sha256") or "") for r in _legacy_rows(s, legacy_model, date.fromisoformat(e["date"]))}
+            if e["date"] in reconcile:
+                rec = reconcile[e["date"]]
+                state = "legacy_missing" if not stored else ("ready" if stored == {rec["nas_stored_sha256"]} else "nas_snapshot_changed")
+                out.append({"date": e["date"], "evidence": rec["tier"], "state": state})
+                continue
             if not stored:
                 state = "legacy_missing"
             elif e["recovery_evidence"] == cs.EVIDENCE_EXACT_SOURCE:
@@ -71,14 +79,19 @@ def plan_coupang(session_factory: Callable[[], Session], legacy_model: Any, entr
     return out
 
 
-def _exact_dates_missing(session_factory: Callable[[], Session], entries: list[dict]) -> int:
-    """The re-download conflict check compares against stored exact-source rows, so all of them must be present."""
+def _exact_dates_missing(session_factory: Callable[[], Session], entries: list[dict], reconcile: dict | None = None) -> int:
+    """The re-download conflict check compares against stored exact-source rows, so all of them must be present.
+    A reconciled date counts only with rows of its own tier."""
     t = cs.channel_daily_table
-    want = {e["date"] for e in entries if e["recovery_evidence"] == cs.EVIDENCE_EXACT_SOURCE}
+    reconcile = reconcile or {}
+    want = {e["date"] for e in entries if e["recovery_evidence"] == cs.EVIDENCE_EXACT_SOURCE and e["date"] not in reconcile}
     with session_factory() as s:
         have = {d.isoformat() for (d,) in s.execute(select(t.c.date).where(and_(
             t.c.source == cs.COUPANG_SOURCE, t.c.source_evidence == cs.EVIDENCE_EXACT_SOURCE)).distinct()).all()}
-    return len(want - have)
+        tiered = {(d.isoformat(), ev) for d, ev in s.execute(select(t.c.date, t.c.source_evidence).where(
+            t.c.source == cs.COUPANG_SOURCE).distinct()).all()}
+    missing_reconciled = sum(1 for d, rec in reconcile.items() if (d, rec["tier"]) not in tiered)
+    return len(want - have) + missing_reconciled
 
 
 def run_coupang_backfill(
@@ -92,21 +105,45 @@ def run_coupang_backfill(
     date_to: date | None = None,
     apply: bool = False,
     log: Callable[[str], None] = print,
+    reconcile_dir: Path | None = None,
+    expect_reconcile_sha: str | None = None,
 ) -> dict:
-    """EXACT_SOURCE_MATCH days first, REEXPORT_METRICS_MATCH days only when every exact day succeeded. A failed check
-    holds that date (nothing written for it); an unexpected error stops the run."""
+    """EXACT_SOURCE_MATCH days first, then the Owner-approved reconciliation dates (only with a verified reconciliation
+    package), REEXPORT_METRICS_MATCH days only when every earlier day succeeded. A failed check holds that date (nothing
+    written for it); an unexpected error stops the run."""
     check = pkg.verify_extracted(package_dir, expect_package_sha=expect_package_sha)
     manifest = check.pop("manifest", None)
     if not check["ok"]:
         return {"ok": False, "status": "HOLD_PACKAGE_INVALID", "package": check}
+    reconcile: dict = {}
+    methods: dict = {}
+    methods_sha = ""
+    rcheck: dict = {}
+    if reconcile_dir is not None:
+        rcheck = recon.verify_extracted(reconcile_dir, expect_package_sha=expect_reconcile_sha or "")
+        rman = rcheck.pop("manifest", None)
+        if not rcheck["ok"]:
+            return {"ok": False, "status": "HOLD_RECONCILE_PACKAGE_INVALID", "reconcile": rcheck}
+        exact_in_package = {e["date"] for e in manifest["entries"] if e["recovery_evidence"] == cs.EVIDENCE_EXACT_SOURCE}
+        reconcile = {e["date"]: e for e in rman["dates"]}
+        if set(reconcile) - exact_in_package:
+            return {"ok": False, "status": "HOLD_RECONCILE_DATE_NOT_EXACT_IN_PACKAGE"}
+        mm = recon.option_methods(reconcile_dir, rman, parse)
+        if mm["parse_failed"]:
+            return {"ok": False, "status": "HOLD_RECONCILE_METHOD_FILE_PARSE_FAILED", "files": mm["parse_failed"]}
+        if mm["conflicts"]:
+            return {"ok": False, "status": "HOLD_RECONCILE_METHOD_CONFLICT", "options_in_conflict": len(mm["conflicts"])}
+        methods = mm["methods"]
+        methods_sha = hashlib.sha256(json.dumps(sorted([k, *v] for k, v in methods.items()), ensure_ascii=False).encode("utf-8")).hexdigest()
     entries = [e for e in manifest["entries"]
                if (date_from is None or e["date"] >= date_from.isoformat()) and (date_to is None or e["date"] <= date_to.isoformat())]
     if not entries:
         return {"ok": False, "status": "HOLD_NO_DATES_SELECTED"}
     lo, hi = date.fromisoformat(min(e["date"] for e in entries)), date.fromisoformat(max(e["date"] for e in entries))
     before = legacy_fingerprint(session_factory, legacy_model, cs.COUPANG_SOURCE, lo, hi)
-    plan = plan_coupang(session_factory, legacy_model, entries)
+    plan = plan_coupang(session_factory, legacy_model, entries, reconcile)
     plan_hold = [p for p in plan if p["state"] != "ready"]
+    evidence_of = {e["date"]: reconcile[e["date"]]["tier"] if e["date"] in reconcile else e["recovery_evidence"] for e in entries}
     report: dict = {
         "mode": "apply" if apply else "dry_run",
         "package_sha256": check["package_sha256"],
@@ -115,6 +152,10 @@ def run_coupang_backfill(
         "plan_hold": plan_hold,
         "legacy_before": before,
     }
+    if reconcile:
+        report["reconcile_package_sha256"] = rcheck["package_sha256"]
+        report["reconcile_selected"] = {d: reconcile[d]["tier"] for d in sorted(reconcile) if d in evidence_of}
+        report["option_methods"] = {"options": len(methods), "sha256": methods_sha}
     if not apply:
         report.update(ok=not plan_hold, status="DRY_RUN_READY" if not plan_hold else "DRY_RUN_HOLD")
         return report
@@ -146,21 +187,36 @@ def run_coupang_backfill(
     def reexport(d: date, rows: list[dict], sha: str) -> dict:
         return cs.backfill_coupang_reexport_rows(session_factory, target_date=d, records=rows, file_sha256=sha, legacy_model=legacy_model)
 
-    phases = ((cs.EVIDENCE_EXACT_SOURCE, exact), (cs.EVIDENCE_REEXPORT_METRICS, reexport))
+    def reconciled(e: dict) -> dict:
+        out = recon.run_reconcile_date(session_factory, entry=reconcile[e["date"]], root=Path(reconcile_dir), methods=methods,
+                                    methods_sha=methods_sha, parse=parse, legacy_model=legacy_model)
+        return {"date": e["date"], "ok": bool(out.get("ok")), "reason": out.get("reason"), "channel_rows": out.get("channel_rows", 0),
+                "evidence": out.get("evidence")}
+
+    phases = (("exact", lambda x: x["recovery_evidence"] == cs.EVIDENCE_EXACT_SOURCE and x["date"] not in reconcile, exact),
+              ("reconcile", lambda x: x["date"] in reconcile, None),
+              ("reexport", lambda x: x["recovery_evidence"] == cs.EVIDENCE_REEXPORT_METRICS, reexport))
     stopped = None
-    for evidence, fn in phases:
+    for phase, pick, fn in phases:
         if stopped:
             break
-        if evidence == cs.EVIDENCE_REEXPORT_METRICS:
+        if phase == "reconcile" and reconcile:
+            if any(not r["ok"] for r in results):
+                stopped = "HOLD_RECONCILE_PHASE_NOT_STARTED_EXACT_PHASE_HELD"
+                break
+            if _exact_dates_missing(session_factory, [x for x in manifest["entries"] if x["date"] not in reconcile]):
+                stopped = "HOLD_RECONCILE_PHASE_NOT_STARTED_EXACT_ROWS_MISSING"
+                break
+        if phase == "reexport":
             if any(not r["ok"] for r in results):
                 stopped = "HOLD_REEXPORT_PHASE_NOT_STARTED_EXACT_PHASE_HELD"
                 break
-            if _exact_dates_missing(session_factory, manifest["entries"]):
+            if _exact_dates_missing(session_factory, manifest["entries"], reconcile):
                 stopped = "HOLD_REEXPORT_PHASE_NOT_STARTED_EXACT_ROWS_MISSING"
                 break
-        for e in sorted((x for x in entries if x["recovery_evidence"] == evidence), key=lambda x: x["date"]):
+        for e in sorted((x for x in entries if pick(x)), key=lambda x: x["date"]):
             try:
-                results.append(one(e, fn))
+                results.append(reconciled(e) if phase == "reconcile" else one(e, fn))
             except Exception as ex:
                 results.append({"date": e["date"], "ok": False, "reason": "error:" + type(ex).__name__})
                 stopped = "HOLD_RUN_STOPPED_ON_ERROR"
@@ -173,7 +229,8 @@ def run_coupang_backfill(
     held = [{"date": r["date"], "reason": r["reason"]} for r in results if not r["ok"]]
     report.update(
         processed=f"{len(results):04d}/{total:04d}",
-        ok_by_evidence={k: sum(1 for r in results if r["ok"] and r.get("evidence") == k) for k in (cs.EVIDENCE_EXACT_SOURCE, cs.EVIDENCE_REEXPORT_METRICS)},
+        ok_by_evidence={k: sum(1 for r in results if r["ok"] and r.get("evidence") == k)
+                        for k in (cs.EVIDENCE_EXACT_SOURCE, cs.EVIDENCE_REEXPORT_METRICS) + ((cs.EVIDENCE_NAS_ZERO_ROW_DIFF, cs.EVIDENCE_NAS_SNAPSHOT_OPTION) if reconcile else ())},
         channel_rows_written=sum(int(r.get("channel_rows") or 0) for r in results if r["ok"]),
         held=held,
         legacy_after=after,
@@ -393,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("coupang")
     c.add_argument("--package", required=True)
     c.add_argument("--expect-package-sha", required=True)
+    c.add_argument("--reconcile-package")
+    c.add_argument("--expect-reconcile-sha")
     sm = sub.add_parser("smartstore")
     sm.add_argument("--pause-sec", type=float, default=0.5)
     for p in (c, sm):
@@ -404,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "smartstore" and not (a.date_from and a.date_to):
         ap.error("--date-from and --date-to are required")
+    if a.cmd == "coupang" and bool(a.reconcile_package) != bool(a.expect_reconcile_sha):
+        ap.error("--reconcile-package and --expect-reconcile-sha go together")
     import db
 
     base, rc = _target_guard(a.expect_host)
@@ -419,7 +480,9 @@ def main(argv: list[str] | None = None) -> int:
         from online_sales_import import parse_coupang_wing_metrics_xlsx
 
         out = run_coupang_backfill(db.SessionLocal, legacy_model=db.NaverCommerceProductSalesDaily, package_dir=Path(a.package),
-                                   expect_package_sha=a.expect_package_sha, parse=parse_coupang_wing_metrics_xlsx, date_from=lo, date_to=hi, apply=a.apply)
+                                   expect_package_sha=a.expect_package_sha, parse=parse_coupang_wing_metrics_xlsx, date_from=lo, date_to=hi, apply=a.apply,
+                                   reconcile_dir=Path(a.reconcile_package) if a.reconcile_package else None,
+                                   expect_reconcile_sha=a.expect_reconcile_sha)
     else:
         fetch = None
         if a.apply:

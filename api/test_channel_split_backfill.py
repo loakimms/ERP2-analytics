@@ -13,6 +13,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import channel_split_backfill as bf
+import channel_split_coupang_reconcile as rc
 import channel_split_wing_package as pkg
 import main
 import sales_channel_split as cs
@@ -302,6 +303,188 @@ class SmartstoreRunnerTest(ChannelSplitBase):
         self.assertEqual(r["channels"]["held"], [{"date": D1.isoformat(), "reason": "legacy_raw_mismatch"}])
         self.assertEqual(_channel_rows("commerce_orders", D1), [])
         self.assertTrue(r["legacy_unchanged"])
+
+
+R1, R2, R3 = date(2026, 10, 8), date(2026, 10, 9), date(2026, 10, 10)
+SIX = {"date_from": "2026-10-05", "date_to": "2026-10-10", "count": 6, "evidence": {"EXACT_SOURCE_MATCH": 4, "REEXPORT_METRICS_MATCH": 2}}
+TIERS = {R1.isoformat(): rc.TIER_REEXPORT, R2.isoformat(): rc.TIER_ZERO_ROW, R3.isoformat(): rc.TIER_SNAPSHOT}
+NAS_ROWS = {
+    R1: [{"opt": 304, "amount": 3000, "orders": 1, "qty": 1, "method": "로켓그로스"}],
+    R2: [{"opt": 301, "amount": 6000, "orders": 1, "qty": 2, "method": "판매자배송", "cancel_qty": 1, "cancel_amount": 3000},
+         {"opt": 305, "amount": 0, "orders": 0, "qty": 0, "method": "판매자배송"}],
+    R3: [{"opt": 302, "amount": 14000, "orders": 1, "qty": 1}, {"opt": 303, "amount": 2000, "orders": 1, "qty": 1}],
+}
+EXTRA_METHOD = [{"opt": 305, "amount": 0, "orders": 0, "qty": 0, "method": "판매자배송"}]
+
+
+@patch.object(pkg, "EXPECTED", SIX)
+@patch.object(rc, "ALLOWED", TIERS)
+class CoupangReconcileTest(_TmpMixin, ChannelSplitBase):
+    EV = {**WingPackageTest.EV, R1: cs.EVIDENCE_EXACT_SOURCE, R2: cs.EVIDENCE_EXACT_SOURCE, R3: cs.EVIDENCE_EXACT_SOURCE}
+
+    def _seed(self, nas: dict | None = None) -> tuple[dict[date, bytes], dict[date, str]]:
+        client = TestClient(main.app)
+        files, stored = {}, {}
+        for d, rows in {**ROWS, **NAS_ROWS, **(nas or {})}.items():
+            original = _wing_xlsx(rows)
+            stored[d] = CoupangRunnerTest._upload(self, client, original, d)
+            files[d] = original if d == D1 else None
+        for d, rows in ROWS.items():
+            if d != D1:
+                files[d] = _wing_xlsx([dict(r, option_name="재다운로드") for r in rows])
+        files[R1] = _wing_xlsx([dict(r, option_name="재다운로드") for r in NAS_ROWS[R1]])
+        files[R2] = _wing_xlsx([dict(NAS_ROWS[R2][0], option_name="재다운로드")])
+        files[R3] = _wing_xlsx([dict(r, option_name="재다운로드 단독") for r in NAS_ROWS[R1]])
+        cs.create_tables_for_tests(engine)
+        return files, stored
+
+    def _reconcile(self, files: dict[date, bytes], stored: dict[date, str], *, method_dates=(D1, D2, D3), extra=EXTRA_METHOD,
+                   tiers: dict | None = None, nas_sha: dict | None = None) -> tuple[Path, dict]:
+        src = self._tmp()
+        paths = {}
+        for d, raw in files.items():
+            paths[d] = src / f"w_{d}.xlsx"
+            paths[d].write_bytes(raw)
+        method_files = [str(paths[d]) for d in method_dates]
+        if extra:
+            (src / "extra.xlsx").write_bytes(_wing_xlsx(extra))
+            method_files.append(str(src / "extra.xlsx"))
+        dates = []
+        for d in (R1, R2, R3):
+            tier = (tiers or TIERS)[d.isoformat()]
+            e = {"date": d.isoformat(), "tier": tier, "nas_stored_sha256": (nas_sha or {}).get(d, stored[d])}
+            if tier != rc.TIER_SNAPSHOT:
+                e["file"] = str(paths[d])
+            dates.append(e)
+        spec = src / "spec.json"
+        spec.write_text(json.dumps({"dates": dates, "method_files": method_files}), encoding="utf-8")
+        out = self._tmp()
+        built = rc.build(spec, out)
+        self.assertTrue(built["ok"], built)
+        dest = self._tmp() / "dest"
+        v = rc.verify_tar(out / f"{rc.PACKAGE_NAME}.tar", expect_tar_sha=built["tar_sha256"], dest=dest, expect_package_sha=built["package_sha256"])
+        self.assertTrue(v["ok"], v)
+        return dest / rc.PACKAGE_NAME, built
+
+    def _run(self, files: dict, recon: tuple[Path, dict] | None, **kw) -> dict:
+        package, built = self._package(files, self.EV)
+        extra = {"reconcile_dir": recon[0], "expect_reconcile_sha": recon[1]["package_sha256"]} if recon else {}
+        return bf.run_coupang_backfill(SessionLocal, legacy_model=NaverCommerceProductSalesDaily, package_dir=package,
+                                       expect_package_sha=built["package_sha256"], parse=parse_coupang_wing_metrics_xlsx, log=lambda _m: None,
+                                       **extra, **kw)
+
+    def _all_dates(self) -> list[date]:
+        return [*ROWS, R1, R2, R3]
+
+    def _stable(self) -> list:
+        return sorted(sorted((k, str(v)) for k, v in r.items() if k != "computed_at") for d in self._all_dates() for r in _channel_rows("coupang_wing", d))
+
+    def _legacy(self) -> list:
+        return [_legacy_rows("coupang_wing", d) for d in self._all_dates()]
+
+    def test_tiers_pass_with_nas_metrics_and_rerun_identical(self) -> None:
+        files, stored = self._seed()
+        legacy0 = self._legacy()
+        recon = self._reconcile(files, stored)
+        package_files = dict(files)
+
+        dry = self._run(package_files, recon)
+        self.assertEqual(dry["status"], "DRY_RUN_READY", dry)
+        self.assertEqual(dry["reconcile_selected"], TIERS)
+        r1 = self._run(package_files, recon, apply=True)
+        self.assertEqual(r1["status"], "PASS", r1)
+        self.assertEqual(r1["ok_by_evidence"], {cs.EVIDENCE_EXACT_SOURCE: 1, cs.EVIDENCE_REEXPORT_METRICS: 3,
+                                                cs.EVIDENCE_NAS_ZERO_ROW_DIFF: 1, cs.EVIDENCE_NAS_SNAPSHOT_OPTION: 1})
+        self.assertTrue(r1["legacy_unchanged"])
+        with SessionLocal() as s:
+            for d in self._all_dates():
+                legacy = s.query(NaverCommerceProductSalesDaily).filter_by(date=d, source="coupang_wing").all()
+                self.assertTrue(legacy)
+                self.assertEqual(cs._option_metrics(_channel_rows("coupang_wing", d)), cs._option_metrics(legacy), d)
+
+        zero = _channel_rows("coupang_wing", R2)
+        self.assertEqual({r["product_id"] for r in zero}, {301, 305})
+        self.assertEqual({(r["source_evidence"], r["source_file_sha256"], r["reference_file_sha256"]) for r in zero},
+                         {(cs.EVIDENCE_NAS_ZERO_ROW_DIFF, stored[R2], _sha(files[R2]))})
+        snap = _channel_rows("coupang_wing", R3)
+        self.assertEqual({(r["product_id"], r["channel_code"], r["classification_status"]) for r in snap},
+                         {(302, "CP_ROCKET_GROWTH", cs.CONFIRMED), (303, "CP_ROCKET_GROWTH", cs.CONFIRMED)})
+        self.assertEqual({(r["source_evidence"], r["source_file_sha256"]) for r in snap}, {(cs.EVIDENCE_NAS_SNAPSHOT_OPTION, stored[R3])})
+        self.assertEqual(sum(float(r["amount"]) for r in snap), 16000.0)
+        self.assertEqual({r["source_evidence"] for r in _channel_rows("coupang_wing", R1)}, {cs.EVIDENCE_REEXPORT_METRICS})
+
+        first = self._stable()
+        r2 = self._run(package_files, recon, apply=True)
+        self.assertEqual(r2["status"], "PASS", r2)
+        self.assertEqual(self._stable(), first)
+        self.assertEqual(self._legacy(), legacy0)
+        self.assertNotIn("product_name", json.dumps(r2, ensure_ascii=False, default=str))
+
+    def test_without_reconcile_package_existing_gate_holds(self) -> None:
+        files, _stored = self._seed()
+        dry = self._run(files, None)
+        self.assertEqual({p["date"] for p in dry["plan_hold"]}, {R1.isoformat(), R2.isoformat(), R3.isoformat()})
+        r = self._run(files, None, apply=True)
+        self.assertEqual(r["status"], "HOLD_REEXPORT_PHASE_NOT_STARTED_EXACT_PHASE_HELD")
+        self.assertEqual({h["reason"] for h in r["held"]}, {"manifest_exact_but_fingerprint_differs"})
+
+    def test_zero_row_with_cancel_values_holds(self) -> None:
+        nas = {R2: [NAS_ROWS[R2][0], {"opt": 305, "amount": 0, "orders": 0, "qty": 0, "method": "판매자배송", "cancel_qty": 1, "cancel_amount": 1000}]}
+        files, stored = self._seed(nas)
+        r = self._run(files, self._reconcile(files, stored), apply=True)
+        self.assertEqual(r["held"], [{"date": R2.isoformat(), "reason": "nonzero_option_set_mismatch"}])
+        self.assertEqual(_channel_rows("coupang_wing", R2), [])
+        self.assertTrue(r["legacy_unchanged"])
+
+    def test_unknown_sales_method_of_zero_row_holds(self) -> None:
+        files, stored = self._seed()
+        r = self._run(files, self._reconcile(files, stored, extra=None), apply=True)
+        self.assertEqual(r["held"], [{"date": R2.isoformat(), "reason": "option_sales_method_unknown"}])
+        self.assertEqual(_channel_rows("coupang_wing", R2), [])
+
+    def test_unknown_sales_method_of_snapshot_option_holds(self) -> None:
+        files, stored = self._seed()
+        r = self._run(files, self._reconcile(files, stored, method_dates=(D1, D3)), apply=True)
+        self.assertEqual(r["held"], [{"date": R3.isoformat(), "reason": "option_sales_method_unknown"}])
+        self.assertEqual(_channel_rows("coupang_wing", R3), [])
+
+    def test_method_conflict_holds_before_writing(self) -> None:
+        files, stored = self._seed()
+        conflict = EXTRA_METHOD + [{"opt": 302, "amount": 0, "orders": 0, "qty": 0, "method": "판매자배송"}]
+        r = self._run(files, self._reconcile(files, stored, extra=conflict), apply=True)
+        self.assertEqual(r["status"], "HOLD_RECONCILE_METHOD_CONFLICT")
+        self.assertEqual(self._stable(), [])
+
+    def test_dates_and_tiers_outside_owner_list_hold(self) -> None:
+        files, stored = self._seed()
+        src = self._tmp()
+        (src / "f.xlsx").write_bytes(files[R1])
+        spec = src / "spec.json"
+        spec.write_text(json.dumps({"dates": [{"date": R1.isoformat(), "tier": rc.TIER_ZERO_ROW, "file": str(src / "f.xlsx"), "nas_stored_sha256": stored[R1]}],
+                                    "method_files": []}), encoding="utf-8")
+        self.assertEqual(rc.build(spec, self._tmp())["status"], "HOLD_RECONCILE_SPEC")
+        with patch.object(rc, "ALLOWED", {**TIERS, D2.isoformat(): rc.TIER_SNAPSHOT}):
+            src2 = self._tmp()
+            (src2 / "m.xlsx").write_bytes(files[D1])
+            spec_path = src2 / "spec.json"
+            spec_path.write_text(json.dumps({"dates": [{"date": D2.isoformat(), "tier": rc.TIER_SNAPSHOT, "nas_stored_sha256": stored[D2]}],
+                                             "method_files": [str(src2 / "m.xlsx")]}), encoding="utf-8")
+            out = self._tmp()
+            built = rc.build(spec_path, out)
+            dest = self._tmp() / "d"
+            rc.verify_tar(out / f"{rc.PACKAGE_NAME}.tar", expect_tar_sha=built["tar_sha256"], dest=dest, expect_package_sha=built["package_sha256"])
+            r = self._run(files, (dest / rc.PACKAGE_NAME, built), apply=True)
+        self.assertEqual(r["status"], "HOLD_RECONCILE_DATE_NOT_EXACT_IN_PACKAGE")
+        self.assertEqual(self._stable(), [])
+
+    def test_changed_nas_snapshot_holds(self) -> None:
+        files, stored = self._seed()
+        recon = self._reconcile(files, stored, nas_sha={R3: "f" * 64})
+        dry = self._run(files, recon)
+        self.assertIn({"date": R3.isoformat(), "evidence": rc.TIER_SNAPSHOT, "state": "nas_snapshot_changed"}, dry["plan_hold"])
+        r = self._run(files, recon, apply=True)
+        self.assertEqual(r["held"], [{"date": R3.isoformat(), "reason": "nas_snapshot_changed"}])
+        self.assertEqual(_channel_rows("coupang_wing", R3), [])
 
 
 if __name__ == "__main__":

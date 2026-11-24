@@ -174,6 +174,8 @@ USAGE_ANALYSIS_ONLY = "ANALYSIS_ONLY"
 
 EVIDENCE_EXACT_SOURCE = "EXACT_SOURCE_MATCH"
 EVIDENCE_REEXPORT_METRICS = "REEXPORT_METRICS_MATCH"
+EVIDENCE_NAS_ZERO_ROW_DIFF = "NAS_METRICS_ZERO_ROW_DIFF"
+EVIDENCE_NAS_SNAPSHOT_OPTION = "NAS_SNAPSHOT_OPTION_CLASSIFIED"
 EVIDENCE_UNCONFIRMED = "UNCONFIRMED"
 _COMPARE_FIELDS = ("order_count", "quantity", "amount", "refund_quantity", "refund_amount")
 
@@ -829,7 +831,7 @@ def query_channel_sku_sales(
             "refund_not_collected": "refund_basis=NOT_COLLECTED 행의 환불값은 null이며 0원이 아니다",
             "naver_amount": "amount_basis=payment_amount 행의 amount는 결제일 기준 결제금액이며 후속 취소·반품이 반영되지 않았다. 확정 순매출이 아니며 쿠팡 amount와 같은 의미로 합산·게시하지 않는다",
             "coupang_amount": "amount_basis=wing_sales_amount 행의 amount는 Wing 매출(원)=총 매출(원)-총 취소 금액(원)으로 이미 취소가 반영된 금액이다. refund_amount를 amount에서 다시 차감하지 않는다",
-            "source_evidence": "EXACT_SOURCE_MATCH=운영 집계에 쓰인 원본 파일과 SHA-256 동일, REEXPORT_METRICS_MATCH=다른 재다운로드 파일이며 옵션별 주문·수량·매출·취소수량·취소금액만 운영 집계와 동일(과거 원본의 판매방식과 같다는 직접 증거 아님, reference_file_sha256=운영 기록 파일 지문)",
+            "source_evidence": "EXACT_SOURCE_MATCH=운영 집계에 쓰인 원본 파일과 SHA-256 동일, REEXPORT_METRICS_MATCH=다른 재다운로드 파일이며 옵션별 주문·수량·매출·취소수량·취소금액만 운영 집계와 동일(과거 원본의 판매방식과 같다는 직접 증거 아님, reference_file_sha256=운영 기록 파일 지문), NAS_METRICS_ZERO_ROW_DIFF=운영 원본 파일 없음. 재다운로드 파일과 매출 발생 옵션의 5개 지표가 같고 0원 옵션 행만 달라 운영 집계 수치를 그대로 쓰고 판매방식만 연결(source_file_sha256=운영 기록 파일 지문, reference_file_sha256=재다운로드 파일 지문), NAS_SNAPSHOT_OPTION_CLASSIFIED=운영 원본 파일 재현 불가. 운영 집계 수치를 그대로 쓰고 옵션별 고정 판매방식(재다운로드 파일 근거)만 연결한 분류이며 원본 일치가 아니다(2026-11-22)",
             "erp_mapping": "channel_code와 ERP 거래처 연결은 ERP 관리자가 직접 확정한다",
             "channel_group": "스마트스토어는 N배송(SS_N_DELIVERY)과 판매자발송(SS_GENERAL=일반·오늘출발) 두 묶음, N판매자배송(SS_SELLER_GUARANTEE)·기타·미확인은 UNCLASSIFIED",
         },
