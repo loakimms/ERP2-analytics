@@ -16318,6 +16318,8 @@ class CollectionRunPayload(BaseModel):
     collector_device_id: str | None = None
     # ad_rank_diagnosis_cdp: 누락(missing) + 조회실패(failed) 셀만 재수집
     retry_incomplete: bool = False
+    # rank_openapi 수동 이어서 수집: 관리자가 화면 캡차를 직접 풀고 정상 화면을 확인함
+    captcha_resolved_confirmed: bool = False
 
 
 def _collection_json_dumps(obj: object) -> str:
@@ -18496,7 +18498,28 @@ def _rank_openapi_block_reason_from_job(job: CollectionJobRun | object) -> str |
     return None
 
 
-def _rank_openapi_cooldown_state(db: Session, *, target_date: date | None = None, now_kst: datetime | None = None) -> dict | None:
+RANK_OPENAPI_CAPTCHA_CONFIRM_RUN_MODES = {"manual", "retry_incomplete"}
+
+
+def _rank_openapi_block_kind(job: CollectionJobRun | object) -> str:
+    """차단 기록 유형. 사람이 풀 수 있는 화면 캡차(captcha)만 운영자 해결 확인 대상이다."""
+    error = str(getattr(job, "error", "") or "").strip()
+    text0 = " ".join([error, str(getattr(job, "detail_json", "") or "")])
+    if re.search(r"http_403|http_418|http_429|shopping_service_restricted|shopping_access_limited", text0, flags=re.I):
+        return "http_restriction"
+    if re.search(r"captcha|캡차|보안\s*확인|자동입력", text0, flags=re.I):
+        return "captcha"
+    return "unreadable"
+
+
+def _rank_openapi_cooldown_state(
+    db: Session,
+    *,
+    target_date: date | None = None,
+    now_kst: datetime | None = None,
+    ignore_captcha_before: datetime | None = None,
+    ignored_job_ids: list[str] | None = None,
+) -> dict | None:
     now = now_kst or datetime.now(ZoneInfo("Asia/Seoul"))
     cutoff = now - timedelta(seconds=SHOPPING_RANK_BLOCK_COOLDOWN_SECONDS)
     rows = (
@@ -18516,6 +18539,13 @@ def _rank_openapi_cooldown_state(db: Session, *, target_date: date | None = None
         reason = _rank_openapi_block_reason_from_job(row)
         if not reason:
             continue
+        block_kind = _rank_openapi_block_kind(row)
+        if block_kind == "captcha" and ignore_captcha_before is not None and row.finished_at is not None:
+            fin = row.finished_at.replace(tzinfo=ZoneInfo("Asia/Seoul")) if row.finished_at.tzinfo is None else row.finished_at
+            if fin <= ignore_captcha_before:
+                if ignored_job_ids is not None:
+                    ignored_job_ids.append(str(getattr(row, "job_id", "")))
+                continue
         if reason == "shopping_rank_zero_exposure_after_collection":
             row_target = getattr(row, "target_date", None)
             if isinstance(row_target, date):
@@ -18550,6 +18580,8 @@ def _rank_openapi_cooldown_state(db: Session, *, target_date: date | None = None
             "cooldown_until": cooldown_until.isoformat(),
             "last_job_id": getattr(row, "job_id", None),
             "last_status": getattr(row, "status", None),
+            "block_kind": block_kind,
+            "resolvable_by_captcha_confirm": block_kind == "captcha",
             "message": f"검색/쇼핑 순위 CDP가 차단/빈 결과를 감지해 최소 6시간 재시도를 차단했습니다. {SHOPPING_RANK_BLOCK_CACHE_GUIDANCE}",
             "cache_guidance": SHOPPING_RANK_BLOCK_CACHE_GUIDANCE,
         }
@@ -21555,6 +21587,7 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
                 },
                 "db_persistence": None,
             }
+        captcha_confirmation: dict | None = None
         if not payload.force:
             active = _collection_find_active_job(db, task_id)
             if active is not None:
@@ -21573,10 +21606,41 @@ def _collection_run_task(task_id: str, payload: CollectionRunPayload, *, run_mod
                     "db_persistence": None,
                 }
             if task_id == "rank_openapi":
-                cooldown = _rank_openapi_cooldown_state(db, target_date=_collection_effective_target_for_task(task_id, payload))
+                rank_target = _collection_effective_target_for_task(task_id, payload)
+                cooldown = _rank_openapi_cooldown_state(db, target_date=rank_target)
+                if (
+                    cooldown
+                    and bool(getattr(payload, "captcha_resolved_confirmed", False))
+                    and str(run_mode or "").strip().lower() in RANK_OPENAPI_CAPTCHA_CONFIRM_RUN_MODES
+                    and cooldown.get("resolvable_by_captcha_confirm")
+                ):
+                    if request is None:
+                        raise HTTPException(status_code=409, detail=cooldown)
+                    confirmer_roles = require_role_level(request, minimum="ops_admin")
+                    confirmed_at = datetime.now(ZoneInfo("Asia/Seoul"))
+                    ignored_job_ids: list[str] = []
+                    cooldown = _rank_openapi_cooldown_state(
+                        db, target_date=rank_target, ignore_captcha_before=confirmed_at, ignored_job_ids=ignored_job_ids
+                    )
+                    if not cooldown:
+                        captcha_confirmation = {
+                            "confirmed_at": confirmed_at.isoformat(),
+                            "confirmer_roles": list(confirmer_roles or []),
+                            "ignored_captcha_job_ids": ignored_job_ids,
+                            "target_date": rank_target.isoformat(),
+                        }
                 if cooldown:
                     raise HTTPException(status_code=409, detail=cooldown)
         job = _collection_create_job(db, task_id=task_id, payload=payload, source_type=str(meta.get("source_type") or ""), run_mode=run_mode)
+        if captcha_confirmation:
+            _collection_event(
+                db,
+                job=job,
+                level="INFO",
+                status="CAPTCHA_RESOLVED_CONFIRMED",
+                message="관리자가 캡차를 직접 해결하고 정상 화면을 확인해 이번 수동 이어서 수집만 보호 대기 예외 적용",
+                detail=captcha_confirmation,
+            )
         try:
             result = _collection_execute_task(task_id, payload, request=request, run_mode=run_mode)
             rows = _collection_result_rows(result)

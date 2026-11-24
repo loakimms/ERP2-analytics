@@ -2259,7 +2259,10 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const hostAgentStartDownload = hostSetupDownloads.find((item) => item.path.includes('Run-Start-Analytics-HostAgent'));
 	const otherHostSetupDownloads = hostSetupDownloads.filter((item) => item !== hostAgentStartDownload);
 
-	const runTask = async (task: CollectionTask, opts?: { retryIncomplete?: boolean; force?: boolean; dateFrom?: string; dateTo?: string }) => {
+	const runTask = async (
+		task: CollectionTask,
+		opts?: { retryIncomplete?: boolean; force?: boolean; dateFrom?: string; dateTo?: string; captchaResolvedConfirmed?: boolean },
+	) => {
 		if (task.task_id === STORE_VISIT_TASK_ID && !isVisitPathAgentSupported) {
 			setTaskProgress((prev) => ({
 				...prev,
@@ -2331,6 +2334,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 					mode: retryIncomplete ? 'retry_incomplete' : 'manual',
 					force: forceRecollect,
 					retry_incomplete: retryIncomplete,
+					...(opts?.captchaResolvedConfirmed ? { captcha_resolved_confirmed: true } : {}),
 					collector_device_id: collectorDeviceId,
 					...(opts?.dateFrom && opts?.dateTo ? { date_from: opts.dateFrom, date_to: opts.dateTo } : {}),
 				},
@@ -2393,6 +2397,20 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			await load();
 		} catch (e) {
 			if (task.task_id === 'purchase_keywords') setPurchaseQueryRangeLocked(false);
+			const cooldownDetail = (e as any)?.response?.data?.detail;
+			if (
+				task.task_id === 'rank_openapi' &&
+				retryIncomplete &&
+				!opts?.captchaResolvedConfirmed &&
+				cooldownDetail?.error === 'shopping_rank_cooldown_active' &&
+				cooldownDetail?.resolvable_by_captcha_confirm === true &&
+				window.confirm(
+					'수집 재개 관리자 확인\n\n캡차 감지로 수집이 중단되어 보호 대기 중입니다. 저장된 데이터는 그대로 유지됩니다.\n\n관리자로서 네이버 캡차를 직접 해결했고, 정상적인 쇼핑 화면이 표시되는 것을 확인했습니까?\n\n확인하면 이번 "이어서 시작"만 진행합니다. 새 캡차가 나오면 즉시 중단되고 다시 보호 대기가 걸립니다.',
+				)
+			) {
+				window.setTimeout(() => void runTask(task, { retryIncomplete: true, captchaResolvedConfirmed: true }), 0);
+				return;
+			}
 			setError(errToMsg(e));
 			setTaskProgress((prev) => ({
 				...prev,
