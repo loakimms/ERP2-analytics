@@ -36379,11 +36379,18 @@ def _gfa_parse_report_csv(data: bytes, *, filename: str = "result.csv", ad_unit:
     header_names = [str(h or "").strip() for h in (reader.fieldnames or [])]
     _gfa_validate_conversion_headers(header_names, filename)
     detected_unit = _gfa_detect_report_unit(header_names)
-    if detected_unit and unit in {"CREATIVE", "CAMPAIGN", "ASSET_GROUP"} and detected_unit != unit:
-        raise HTTPException(
-            status_code=422,
-            detail=f"gfa_report_unit_mismatch: expected={unit} detected={detected_unit} file={filename}",
-        )
+    if unit in {"CREATIVE", "CAMPAIGN", "ASSET_GROUP"}:
+        # 단위를 판정할 수 없는 파일도 기존 정상 행을 덮어쓸 수 있으므로 저장 전에 거부한다.
+        if not detected_unit:
+            raise HTTPException(
+                status_code=422,
+                detail=f"gfa_report_unit_undetermined: expected={unit} file={filename}",
+            )
+        if detected_unit != unit:
+            raise HTTPException(
+                status_code=422,
+                detail=f"gfa_report_unit_mismatch: expected={unit} detected={detected_unit} file={filename}",
+            )
     records: list[dict] = []
     for row in reader:
         target_date = _gfa_csv_date(
@@ -53334,14 +53341,115 @@ def _gfa_strategy_daily_source_readiness(db: Session, target_date: date) -> dict
     )
     latest_collected = db.query(func.max(NaverGfaDaily.collected_at)).filter(NaverGfaDaily.date == target_date).scalar()
     latest_created = db.query(func.max(NaverGfaDaily.created_at)).filter(NaverGfaDaily.date == target_date).scalar()
-    ready = rows > 0 and distinct_creatives > 0 and (latest_collected is not None or latest_created is not None)
+    unit_integrity = _gfa_strategy_daily_unit_integrity(db, target_date)
+    ready = rows > 0 and distinct_creatives > 0 and (latest_collected is not None or latest_created is not None) and bool(unit_integrity.get("ok"))
     return {
         "ready": bool(ready),
-        "readinessRule": "target date rows > 0 AND distinct creative_id > 0 AND collected_at/created_at exists",
+        "readinessRule": "target date rows > 0 AND distinct creative_id > 0 AND collected_at/created_at exists AND required GFA report units complete with matching unit shape AND latest covering performance job is not PARTIAL/FAILED/active",
         "targetDateRows": rows,
         "targetDateDistinctCreatives": distinct_creatives,
         "latestCollectedAt": latest_collected.isoformat() if hasattr(latest_collected, "isoformat") else None,
         "latestCreatedAt": latest_created.isoformat() if hasattr(latest_created, "isoformat") else None,
+        "unitIntegrity": unit_integrity,
+    }
+
+
+_GFA_STRATEGY_UNIT_SYNTHETIC_PREFIX = {"CAMPAIGN": "__campaign__:", "ASSET_GROUP": "__asset_group__:"}
+_GFA_STRATEGY_PERFORMANCE_ACTIVE_STATUSES = {"QUEUED", "STARTED", "CLAIMED", "WAITING_USER", "RETRYING", "UPLOADING", "IN_PROGRESS"}
+
+
+def _gfa_strategy_row_unit_shape(creative_id: object, adgroup_id: object = None) -> str:
+    cid = str(creative_id or "").strip()
+    if cid.startswith("__no_data__"):
+        return "NO_DATA"
+    for unit, prefix in _GFA_STRATEGY_UNIT_SYNTHETIC_PREFIX.items():
+        if cid.startswith(prefix):
+            # 캠페인 보고서를 애셋그룹으로 읽으면 애셋그룹 번호 없이 __asset_group__:<캠페인ID>가 된다.
+            if unit == "ASSET_GROUP" and not str(adgroup_id or "").strip():
+                return "ASSET_GROUP_WITHOUT_ADGROUP_ID"
+            return unit
+    return "CREATIVE" if cid else "EMPTY_CREATIVE_ID"
+
+
+def _gfa_strategy_daily_unit_integrity(db: Session, target_date: date) -> dict:
+    # 전략 발행 대상 날짜 하나에 대해서만 필수 보고서 3종의 완료·단위 형태·최근 수집 결과를 확인한다.
+    # 확정된 무데이터 표식(__no_data__)은 정상 0건으로 인정하고, 표식 없는 빈 단위는 수집 실패로 본다.
+    reasons: list[str] = []
+    try:
+        missing_units = sorted((_collection_gfa_performance_missing_units(db, target_date, target_date) or {}).get(target_date, set()))
+    except Exception as exc:
+        missing_units = []
+        reasons.append(f"gfa_unit_completion_check_failed:{type(exc).__name__}")
+    if missing_units:
+        reasons.append("gfa_required_report_unit_missing=" + ",".join(missing_units))
+
+    shape_mismatch: dict[str, int] = {}
+    rows_by_unit: dict[str, int] = {}
+    asset_rows_with_adgroup = 0
+    asset_rows_without_adgroup = 0
+    for source, creative_id, adgroup_id in (
+        db.query(NaverGfaDaily.source, NaverGfaDaily.creative_id, NaverGfaDaily.adgroup_id)
+        .filter(NaverGfaDaily.date == target_date, NaverGfaDaily.source.in_(list(GFA_CONVERSION_COMPLETE_SOURCES)))
+        .all()
+    ):
+        unit = _gfa_source_to_unit(source)
+        if not unit:
+            continue
+        rows_by_unit[unit] = rows_by_unit.get(unit, 0) + 1
+        shape = _gfa_strategy_row_unit_shape(creative_id, adgroup_id)
+        if shape == "NO_DATA":
+            continue
+        if unit == "ASSET_GROUP" and shape == "ASSET_GROUP_WITHOUT_ADGROUP_ID":
+            asset_rows_without_adgroup += 1
+            continue
+        if unit == "ASSET_GROUP":
+            asset_rows_with_adgroup += 1
+        if shape != unit:
+            shape_mismatch[unit] = shape_mismatch.get(unit, 0) + 1
+    # 기존 애셋그룹 보고서에도 일부 행은 애셋그룹 번호가 비어 있을 수 있어, 전부 비었을 때만 캠페인 보고서 오저장으로 본다.
+    if asset_rows_without_adgroup and not asset_rows_with_adgroup:
+        shape_mismatch["ASSET_GROUP"] = shape_mismatch.get("ASSET_GROUP", 0) + asset_rows_without_adgroup
+    if shape_mismatch:
+        reasons.append("gfa_report_unit_shape_mismatch=" + ",".join(f"{u}:{n}" for u, n in sorted(shape_mismatch.items())))
+
+    latest_job: dict | None = None
+    for job_id, status, finished_at, d_from, d_to, d_target in (
+        db.query(
+            CollectionJobRun.job_id,
+            CollectionJobRun.status,
+            CollectionJobRun.finished_at,
+            CollectionJobRun.date_from,
+            CollectionJobRun.date_to,
+            CollectionJobRun.target_date,
+        )
+        .filter(CollectionJobRun.task_id == "gfa_performance_daily")
+        .order_by(CollectionJobRun.started_at.desc())
+        .limit(30)
+        .all()
+    ):
+        lo = d_from or d_target
+        hi = d_to or d_target
+        if lo is None or hi is None or not (lo <= target_date <= hi):
+            continue
+        status0 = str(status or "").strip().upper()
+        if finished_at is None and status0 in _GFA_STRATEGY_PERFORMANCE_ACTIVE_STATUSES:
+            latest_job = {"jobId": job_id, "status": status0, "active": True}
+            reasons.append("gfa_performance_job_active")
+            break
+        if status0 in {"SUCCESS", "PARTIAL", "FAILED"}:
+            latest_job = {"jobId": job_id, "status": status0, "active": False}
+            if status0 != "SUCCESS":
+                reasons.append(f"gfa_performance_latest_job_{status0.lower()}")
+            break
+
+    return {
+        "ok": not reasons,
+        "reasons": reasons,
+        "requiredUnits": list(GFA_REPORT_REQUIRED_UNITS),
+        "missingUnits": missing_units,
+        "rowsByUnit": rows_by_unit,
+        "unitShapeMismatch": shape_mismatch,
+        "latestPerformanceJob": latest_job,
     }
 
 
@@ -53635,7 +53743,8 @@ def _gfa_run_strategy_daily_batch(db: Session, payload: dict | None = None) -> d
     for target_date in catchup_dates:
         period_start = latest.period_start
         source_fingerprint = _gfa_analysis_fingerprint(db, date_from=period_start, date_to=target_date)
-        existing = _gfa_strategy_existing_daily_snapshot(db, target_date=target_date, source_fingerprint=source_fingerprint)
+        readiness = _gfa_strategy_daily_source_readiness(db, target_date)
+        existing = _gfa_strategy_existing_daily_snapshot(db, target_date=target_date, source_fingerprint=source_fingerprint) if readiness.get("ready") else None
         if existing is not None:
             _gfa_strategy_publish_pointer(db, existing)
             db.commit()
@@ -53643,7 +53752,6 @@ def _gfa_run_strategy_daily_batch(db: Session, payload: dict | None = None) -> d
             latest = existing
             outputs.append({"targetDate": target_date.isoformat(), "status": "ALREADY_PUBLISHED", "snapshot": _gfa_strategy_snapshot_to_response(existing, json.loads(existing.payload_json or "{}"))})
             continue
-        readiness = _gfa_strategy_daily_source_readiness(db, target_date)
         if not readiness.get("ready"):
             return {
                 "ok": False,
@@ -62519,16 +62627,41 @@ def _rank_openapi_failed_dates(db: Session, *, date_from: date, date_to: date) -
     return sorted(d for d, failed in failed_by_date.items() if failed)
 
 
+def _rank_openapi_saved_rows_from_exposure_anomaly(db: Session, target: date) -> bool:
+    # 저장된 순위 행을 마지막으로 쓴 수집이 노출 급감(전체 0) 판정이면 그 날짜의 0위는 미노출로 믿을 수 없다.
+    try:
+        rows = (
+            db.query(CollectionJobRun.error, CollectionJobRun.rows_written)
+            .filter(
+                CollectionJobRun.task_id == "rank_openapi",
+                CollectionJobRun.target_date == target,
+                CollectionJobRun.finished_at.isnot(None),
+            )
+            .order_by(CollectionJobRun.started_at.desc())
+            .limit(20)
+            .all()
+        )
+    except Exception:
+        return False
+    for error, rows_written in rows:
+        if int(rows_written or 0) <= 0:
+            continue
+        return str(error or "").strip().startswith("rank_exposure_anomaly")
+    return False
+
+
 def _attach_rank_failure_dates(history: ProductRankHistory, db: Session, *, date_from: date, date_to: date) -> ProductRankHistory:
     try:
         history.failed_dates = _rank_openapi_failed_dates(db, date_from=date_from, date_to=date_to)
     except Exception:
         history.failed_dates = []
     if history.failed_dates:
-        failed = set(history.failed_dates)
+        # 일부 키워드만 실패한 날은 저장된 0위(수집 완료·미노출)를 수집 이상으로 덮지 않는다.
+        # 행이 없는 키워드의 수집 이상 표시는 failed_dates로 화면에서 처리한다.
+        unreliable_zero_dates = {d for d in history.failed_dates if _rank_openapi_saved_rows_from_exposure_anomaly(db, d)}
         for series in history.series:
             for point in series.series:
-                if point.date in failed and int(point.rank or 0) <= 0:
+                if point.date in unreliable_zero_dates and int(point.rank or 0) <= 0:
                     point.status = "collection_failed"
     return history
 
@@ -68089,6 +68222,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.11.25-gfa-report-unit-guard", "20261125-1000"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.25-gfa-request-list-refresh", "20261125-1400"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }

@@ -132,6 +132,40 @@ class RankOpenapiAnomalyRetryTest(unittest.TestCase):
         with SessionLocal() as db:
             self.assertEqual(main._rank_openapi_failed_dates(db, date_from=self.T, date_to=self.T), [self.T])
 
+    def _history_statuses(self) -> dict[str, str | None]:
+        history = main.ProductRankHistory(
+            dates=[self.T],
+            series=[
+                main.ProductRankSeries(keyword="미노출키워드", series=[main.ProductRankPoint(date=self.T, rank=0)]),
+                main.ProductRankSeries(keyword="노출키워드", series=[main.ProductRankPoint(date=self.T, rank=5)]),
+            ],
+        )
+        with SessionLocal() as db:
+            out = main._attach_rank_failure_dates(history, db, date_from=self.T, date_to=self.T)
+        return {s.keyword: s.series[0].status for s in out.series} | {"__failed__": ",".join(d.isoformat() for d in out.failed_dates or [])}
+
+    def test_partial_day_keeps_saved_zero_rank_as_not_exposed(self) -> None:
+        self._add("r1", "PARTIAL", 18, 674, None)
+        self._add("r2", "PARTIAL", 21, 0, "failed=1")
+        st = self._history_statuses()
+        self.assertEqual(st["__failed__"], self.T.isoformat())
+        self.assertIsNone(st["미노출키워드"])
+        self.assertIsNone(st["노출키워드"])
+
+    def test_exposure_anomaly_rows_mark_zero_rank_unreliable(self) -> None:
+        self._add("r1", "PARTIAL", 5, 679, self.ANOMALY)
+        self._add("r2", "FAILED", 14, 0, "no_db_rows_saved")
+        st = self._history_statuses()
+        self.assertEqual(st["미노출키워드"], "collection_failed")
+        self.assertIsNone(st["노출키워드"])
+
+    def test_saved_recollection_after_anomaly_restores_not_exposed(self) -> None:
+        self._add("r1", "PARTIAL", 5, 679, self.ANOMALY)
+        self._add("r2", "PARTIAL", 18, 674, None)
+        st = self._history_statuses()
+        self.assertEqual(st["__failed__"], self.T.isoformat())
+        self.assertIsNone(st["미노출키워드"])
+
     def test_no_product_cards_triggers_block_reason(self) -> None:
         job = _job("r3", "rank_openapi", status="PARTIAL", run_mode="schedule", d0=self.T, d1=self.T, started=datetime(2026, 11, 24, 5), rows=0, error="failed_keywords=3 stopped=mobile_search_no_product_cards consecutive=3")
         self.assertEqual(main._rank_openapi_block_reason_from_job(job), "shopping_rank_blocked_or_unreadable")

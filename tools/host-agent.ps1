@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.25-gfa-report-unit-guard"
-$AgentManageNo = "20261125-1000"
+$AgentVersion = "2026.11.25-gfa-request-list-refresh"
+$AgentManageNo = "20261125-1400"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -4690,6 +4690,13 @@ function Invoke-GfaPerformanceReportDownload([int]$port, [string]$url, [string]$
   const clickLatestDownloadWithReopen = async (timeout = 720000, baselineLatestRowText = '') => {
     const started = Date.now();
     const baselineLatestRowCompact = compact(baselineLatestRowText);
+    let expectedUnit = 'CREATIVE';
+    try { expectedUnit = String(new URL(targetUrl).searchParams.get('adUnit') || 'CREATIVE').toUpperCase(); } catch (e) {}
+    const unitLabelPatterns = { CREATIVE: /소재/, CAMPAIGN: /캠페인/, ASSET_GROUP: /[애에]셋그룹|광고그룹/ };
+    const rowUnitOf = (rowCompact) => {
+      const hits = Object.keys(unitLabelPatterns).filter((u) => unitLabelPatterns[u].test(rowCompact));
+      return hits.length === 1 ? hits[0] : '';
+    };
     while (Date.now() - started < timeout) {
       if (hasRequestLimitWarning()) {
         const recovery = await recoverFromRequestLimitPopup('download_request_limit_during_wait');
@@ -4721,8 +4728,17 @@ function Invoke-GfaPerformanceReportDownload([int]$port, [string]$url, [string]$
             await sleep(3000);
             continue;
           }
+          const rowUnit = rowUnitOf(compact(latestRow.rawText));
+          if (rowUnit && rowUnit !== expectedUnit) {
+            mark('download_request_latest_row_unit_mismatch', { expected: expectedUnit, row_unit: rowUnit, row: latestRow.rawText.slice(0, 180) });
+            await closeRequestListModal();
+            await sleep(3000);
+            continue;
+          }
           if (/준비중/.test(latestRow.text) && !/다운로드/.test(latestRow.text)) {
             mark('download_request_latest_row_still_preparing', { row: latestRow.rawText.slice(0, 180) });
+            // 요청 목록 창은 열린 채로 상태가 갱신되지 않으므로 닫았다가 다음 반복에서 다시 연다.
+            await closeRequestListModal();
             await sleep(3000);
             continue;
           }
@@ -4746,11 +4762,12 @@ function Invoke-GfaPerformanceReportDownload([int]$port, [string]$url, [string]$
           const hit = rowHits[0];
           if (hit) {
             const result = await clickElement(hit.el);
-            mark('download_request_latest_row_download_clicked', { text: result.text || hit.rawText, tag: result.tag, className: result.className, row: latestRow.rawText.slice(0, 180), top: hit.top, left: hit.left });
+            mark('download_request_latest_row_download_clicked', { text: result.text || hit.rawText, tag: result.tag, className: result.className, row: latestRow.rawText.slice(0, 180), top: hit.top, left: hit.left, expected_unit: expectedUnit, row_unit: rowUnit || 'UNKNOWN' });
             await sleep(1200);
             return true;
           }
           mark('download_request_latest_row_download_not_ready', { row: latestRow.rawText.slice(0, 180) });
+          await closeRequestListModal();
           await sleep(3000);
           continue;
         }
@@ -10865,9 +10882,13 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 					$filePath = Wait-GfaPerformanceReportDownload -After $downloadStartedAt -TimeoutSec 120 -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken
 					if (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken) { throw "user_cancelled" }
 					$fileAdUnit = Get-GfaReportFileAdUnit -FilePath $filePath
-					if ($fileAdUnit -and $fileAdUnit -ne $adUnit) {
+					if (-not $fileAdUnit -or $fileAdUnit -ne $adUnit) {
 						$gfaUnitMismatchCount += 1
-						$unitMismatch = "gfa_report_unit_mismatch: expected={0} detected={1} file={2}" -f $adUnit, $fileAdUnit, (Split-Path -Leaf $filePath)
+						if ($fileAdUnit) {
+							$unitMismatch = "gfa_report_unit_mismatch: expected={0} detected={1} file={2}" -f $adUnit, $fileAdUnit, (Split-Path -Leaf $filePath)
+						} else {
+							$unitMismatch = "gfa_report_unit_undetermined: expected={0} file={1}" -f $adUnit, (Split-Path -Leaf $filePath)
+						}
 						if ($gfaUnitMismatchCount -lt 2 -and $attempt -lt $maxGfaAttempts) {
 							$gfaRequestListInitialized = $false
 							try { Invoke-CdpNavigateOnPage -Page $page -url "about:blank" } catch {}

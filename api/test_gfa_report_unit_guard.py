@@ -72,11 +72,16 @@ class GfaReportUnitGuardTest(unittest.TestCase):
         upsert.assert_called_once()
         self.assertEqual(upsert.call_args.kwargs["source"], main.GFA_CONVERSION_COMPLETE_SOURCE_CAMPAIGN)
 
-    def test_unknown_header_shape_keeps_previous_behavior(self):
+    def test_undetermined_unit_is_rejected_before_any_write(self):
         headers = ["기간", "소재"] + CONVERSION
         self.assertIsNone(main._gfa_detect_report_unit(headers))
-        rows = main._gfa_parse_report_csv(_csv(headers), ad_unit="CAMPAIGN")
-        self.assertEqual(len(rows), 1)
+        for unit in ("CREATIVE", "CAMPAIGN", "ASSET_GROUP"):
+            with self.subTest(unit=unit), patch.object(main, "upsert_gfa_daily_records") as upsert:
+                with self.assertRaises(HTTPException) as ctx:
+                    main._gfa_upload_report_bytes("ReportDownload_x.zip", _zip(headers), source=main._gfa_source_for_ad_unit(unit), ad_unit=unit)
+                self.assertEqual(ctx.exception.status_code, 422)
+                self.assertIn(f"gfa_report_unit_undetermined: expected={unit}", str(ctx.exception.detail))
+                upsert.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -107,6 +107,22 @@ describe('rankUtils.buildRankMatrixData', () => {
 		]);
 	});
 
+	it('부분 실패일의 저장된 0위는 미노출, API가 신뢰 불가로 표시한 0위와 행 없는 키워드만 수집 이상이다', () => {
+		const rows = buildRankMatrixData(
+			{
+				dates: ['2025-12-22'],
+				failed_dates: ['2025-12-22'],
+				series: [
+					{ keyword: '정상미노출', series: [{ date: '2025-12-22', rank: 0 }] },
+					{ keyword: '노출급감', series: [{ date: '2025-12-22', rank: 0, status: 'collection_failed' }] },
+					{ keyword: '행없음', series: [] },
+				],
+			},
+			1,
+		);
+		expect(rows.map((r) => r.cells[0]!.status)).toEqual([null, 'collection_failed', 'collection_failed']);
+	});
+
 	it('history가 없으면 빈 배열을 반환한다', () => {
 		expect(buildRankMatrixData(null, 7)).toEqual([]);
 	});

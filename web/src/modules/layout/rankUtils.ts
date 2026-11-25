@@ -156,11 +156,13 @@ export function buildRankMatrixData(
 		const points = [...(series.series || [])].sort((a, b) => a.date.localeCompare(b.date));
 		const rankByDate = new Map<string, number>();
 		const prevRankByDate = new Map<string, number | null>();
+		const statusByDate = new Map<string, string | null>();
 		for (let i = 0; i < points.length; i++) {
 			const p = points[i]!;
 			const prev = i > 0 ? points[i - 1]! : null;
 			rankByDate.set(p.date, Number(p.rank));
 			prevRankByDate.set(p.date, prev ? Number(prev.rank) : null);
+			statusByDate.set(p.date, p.status ?? null);
 		}
 
 		const cellsAsc: KeywordDailyCell[] = displayDatesAsc.map((date) => {
@@ -169,7 +171,8 @@ export function buildRankMatrixData(
 			const rank = rankByDate.get(date)!;
 			const prevRank = prevRankByDate.get(date) ?? null;
 			const delta = prevRank == null ? null : prevRank - rank; // +: 순위 상승
-			return { date, rank, delta, status: failed && rank <= 0 ? 'collection_failed' : null };
+			// 저장된 0위는 API가 신뢰 불가로 표시한 날짜만 수집 이상이다(부분 실패일의 정상 미노출 보존).
+			return { date, rank, delta, status: rank <= 0 && statusByDate.get(date) === 'collection_failed' ? 'collection_failed' : null };
 		});
 
 		// 최신 날짜 왼쪽(내림차순)
