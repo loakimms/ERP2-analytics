@@ -36351,6 +36351,22 @@ def _gfa_extract_csv_files(filename: str, data: bytes) -> list[tuple[str, bytes]
     return [(filename or "result.csv", data)]
 
 
+_GFA_CREATIVE_ID_HEADERS = {"광고소재id", "소재id", "creativeid", "creative_id"}
+_GFA_ASSET_GROUP_ID_HEADERS = {"애셋그룹id", "에셋그룹id", "광고그룹id", "소재그룹id", "asset_group_id", "adgroup_id", "adsetno", "adgroupid"}
+_GFA_CAMPAIGN_ID_HEADERS = {"캠페인id", "campaign_id", "campaignid"}
+
+
+def _gfa_detect_report_unit(headers: list[str]) -> str | None:
+    keys = {re.sub(r"\s+", "", str(h or "")).lower() for h in headers}
+    if keys & _GFA_CREATIVE_ID_HEADERS:
+        return "CREATIVE"
+    if keys & _GFA_ASSET_GROUP_ID_HEADERS:
+        return "ASSET_GROUP"
+    if keys & _GFA_CAMPAIGN_ID_HEADERS:
+        return "CAMPAIGN"
+    return None
+
+
 def _gfa_parse_report_csv(data: bytes, *, filename: str = "result.csv", ad_unit: str = "CREATIVE") -> list[dict]:
     unit = str(ad_unit or "CREATIVE").strip().upper()
     text0 = _gfa_decode_csv_bytes(data)
@@ -36360,7 +36376,14 @@ def _gfa_parse_report_csv(data: bytes, *, filename: str = "result.csv", ad_unit:
     except Exception:
         dialect = csv.excel
     reader = csv.DictReader(io.StringIO(text0), dialect=dialect)
-    _gfa_validate_conversion_headers([str(h or "").strip() for h in (reader.fieldnames or [])], filename)
+    header_names = [str(h or "").strip() for h in (reader.fieldnames or [])]
+    _gfa_validate_conversion_headers(header_names, filename)
+    detected_unit = _gfa_detect_report_unit(header_names)
+    if detected_unit and unit in {"CREATIVE", "CAMPAIGN", "ASSET_GROUP"} and detected_unit != unit:
+        raise HTTPException(
+            status_code=422,
+            detail=f"gfa_report_unit_mismatch: expected={unit} detected={detected_unit} file={filename}",
+        )
     records: list[dict] = []
     for row in reader:
         target_date = _gfa_csv_date(
@@ -68063,6 +68086,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.11.24-rank-lexical-multi-source", "20261124-2130"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.25-gfa-report-unit-guard", "20261125-1000"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }

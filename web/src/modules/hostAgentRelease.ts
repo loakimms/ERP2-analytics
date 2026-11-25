@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.11.24-rank-lexical-multi-source';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261124-2130';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.11.25-gfa-report-unit-guard';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261125-1000';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -33,6 +33,7 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.11.24-rank-ui-search-entry', manageNo: '20261124-1600' },
 	{ version: '2026.11.24-rank-integrated-entry', manageNo: '20261124-1900' },
 	{ version: '2026.11.24-rank-lexical-multi-source', manageNo: '20261124-2130' },
+	{ version: '2026.11.25-gfa-report-unit-guard', manageNo: '20261125-1000' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =

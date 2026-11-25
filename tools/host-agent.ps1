@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.24-rank-lexical-multi-source"
-$AgentManageNo = "20261124-2130"
+$AgentVersion = "2026.11.25-gfa-report-unit-guard"
+$AgentManageNo = "20261125-1000"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -3905,6 +3905,30 @@ function Submit-AdsCreativeReportUpload([string]$ApiBaseUrl, [string]$BearerToke
 		if ([string]::IsNullOrWhiteSpace($detail)) { try { $detail = [string]$_.Exception.Message } catch {} }
 		throw ("ads_creative_report_upload_failed: " + $detail)
 	}
+}
+
+function Get-GfaReportFileAdUnit([string]$FilePath) {
+	$headerLine = ""
+	try {
+		if ($FilePath -match "\.zip$") {
+			Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+			$zip = [System.IO.Compression.ZipFile]::OpenRead($FilePath)
+			try {
+				$entry = @($zip.Entries | Where-Object { $_.FullName -match "\.csv$" }) | Select-Object -First 1
+				if ($null -ne $entry) {
+					$reader = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+					try { $headerLine = [string]$reader.ReadLine() } finally { $reader.Dispose() }
+				}
+			} finally { $zip.Dispose() }
+		} else {
+			$headerLine = [string](Get-Content -LiteralPath $FilePath -TotalCount 1 -Encoding UTF8)
+		}
+	} catch { return "" }
+	$keys = @($headerLine.TrimStart([char]0xFEFF) -split "," | ForEach-Object { ($_ -replace '"', '' -replace '\s+', '').ToLowerInvariant() })
+	if (@($keys | Where-Object { $_ -in @("광고소재id", "소재id", "creativeid", "creative_id") }).Count -gt 0) { return "CREATIVE" }
+	if (@($keys | Where-Object { $_ -in @("애셋그룹id", "에셋그룹id", "광고그룹id", "소재그룹id", "asset_group_id", "adgroup_id", "adsetno", "adgroupid") }).Count -gt 0) { return "ASSET_GROUP" }
+	if (@($keys | Where-Object { $_ -in @("캠페인id", "campaign_id", "campaignid") }).Count -gt 0) { return "CAMPAIGN" }
+	return ""
 }
 
 function Submit-GfaPerformanceReportUpload([string]$ApiBaseUrl, [string]$BearerToken, [string]$FilePath, [string]$AdUnit = "CREATIVE") {
@@ -10768,6 +10792,7 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 			} catch {}
 			$attempt = 0
 			$maxGfaAttempts = 5
+			$gfaUnitMismatchCount = 0
 			$done = $false
 			while ($attempt -lt $maxGfaAttempts -and -not $done) {
 				if (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken) {
@@ -10839,6 +10864,19 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 					}
 					$filePath = Wait-GfaPerformanceReportDownload -After $downloadStartedAt -TimeoutSec 120 -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken
 					if (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken) { throw "user_cancelled" }
+					$fileAdUnit = Get-GfaReportFileAdUnit -FilePath $filePath
+					if ($fileAdUnit -and $fileAdUnit -ne $adUnit) {
+						$gfaUnitMismatchCount += 1
+						$unitMismatch = "gfa_report_unit_mismatch: expected={0} detected={1} file={2}" -f $adUnit, $fileAdUnit, (Split-Path -Leaf $filePath)
+						if ($gfaUnitMismatchCount -lt 2 -and $attempt -lt $maxGfaAttempts) {
+							$gfaRequestListInitialized = $false
+							try { Invoke-CdpNavigateOnPage -Page $page -url "about:blank" } catch {}
+							Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RETRYING" -Note ($unitMismatch + " (reload_retry)") -BearerToken $BearerToken | Out-Null
+							Start-Sleep -Seconds 3
+							continue
+						}
+						throw $unitMismatch
+					}
 					$uploadResponse = Submit-GfaPerformanceReportUpload -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -FilePath $filePath -AdUnit $adUnit
 					$metricsOut = @{
 						date_from = $dateFrom

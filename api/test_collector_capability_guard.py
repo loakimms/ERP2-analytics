@@ -13,7 +13,7 @@ APPROVED = ("2026.11.12-purchase-query-path-basis", "20261112-1810")
 ONLINE_SALES_PREVIOUS_APPROVED = ("2026.11.19-coupang-xauth-submit-fix", "20261119-1545")
 ONLINE_SALES_DOM_APPROVED = ("2026.11.20-coupang-xauth-dom-login-fix", "20261120-0938")
 ONLINE_SALES_WAIT_APPROVED = ("2026.11.20-coupang-xauth-dom-wait-fix", "20261120-1308")
-ONLINE_SALES_APPROVED = ("2026.11.24-rank-lexical-multi-source", "20261124-2130")
+ONLINE_SALES_APPROVED = ("2026.11.25-gfa-report-unit-guard", "20261125-1000")
 DEVICE = "settings-data-collection:pc-a"
 VISIT_URL = "https://sell.smartstore.naver.com/#/bizadvisor/marketing?analyticsVisitDateFrom=2026-10-01&analyticsVisitDateTo=2026-10-01"
 
