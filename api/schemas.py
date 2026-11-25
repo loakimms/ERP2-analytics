@@ -1505,6 +1505,8 @@ class MenuSyncTableSummary(BaseModel):
     source_row_count: int | None = None
     blocked_reason: str | None = None
     skipped_reason: str | None = None
+    conflict_group_count: int | None = None
+    conflict_groups: list[str] | None = None
 
 
 class MenuSyncMenuSummary(BaseModel):

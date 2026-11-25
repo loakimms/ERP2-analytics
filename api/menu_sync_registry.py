@@ -213,6 +213,8 @@ def _attach_source_row_counts(
                 source_row_count=source_row_count,
                 blocked_reason=table.blocked_reason,
                 skipped_reason=table.skipped_reason,
+                conflict_group_count=table.conflict_group_count,
+                conflict_groups=table.conflict_groups,
             )
         )
     return summarized

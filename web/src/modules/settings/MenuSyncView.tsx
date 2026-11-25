@@ -24,6 +24,8 @@ type MenuSyncTableSummary = {
 	row_count: number;
 	source_row_count?: number | null;
 	skipped_reason?: string | null;
+	conflict_group_count?: number | null;
+	conflict_groups?: string[] | null;
 };
 
 type MenuSyncManifest = {
@@ -130,6 +132,8 @@ function normalizeTableSummary(value: unknown): MenuSyncTableSummary | null {
 		row_count: Number(row.row_count || 0),
 		source_row_count: row.source_row_count == null ? undefined : Number(row.source_row_count || 0),
 		skipped_reason: row.skipped_reason == null ? undefined : String(row.skipped_reason),
+		conflict_group_count: row.conflict_group_count == null ? undefined : Number(row.conflict_group_count || 0),
+		conflict_groups: Array.isArray(row.conflict_groups) ? row.conflict_groups.map((item) => String(item)) : undefined,
 	};
 }
 
@@ -327,15 +331,23 @@ function syncStatusOf(tables: MenuSyncTableSummary[]): 'SUCCESS' | 'SUCCESS_WITH
 }
 
 function formatImportTableSummary(table: MenuSyncTableSummary): string {
+	if (table.skipped_reason === 'SKIPPED_TARGET_SCHEMA_MISSING') {
+		return `${table.table_name} 건너뜀 (${table.skipped_reason}: 받는 쪽 DB에 이 표가 아직 없음)`;
+	}
 	if (table.skipped_reason) {
 		return `${table.table_name} 건너뜀 (${table.skipped_reason}: 보낸 쪽 버전이 이 데이터를 지원하지 않음)`;
 	}
 	const inserted = Number(table.row_count || 0);
 	const source = table.source_row_count;
+	const conflicts = Number(table.conflict_group_count || 0);
+	const conflictText =
+		conflicts > 0
+			? ` / 값이 달라 보류한 묶음 ${conflicts}개 (${(table.conflict_groups || []).slice(0, 3).join(', ')}${conflicts > 3 ? ' 외' : ''})`
+			: '';
 	if (typeof source === 'number') {
-		return `${table.table_name} 추가 ${inserted}건 / 번들 ${source}건`;
+		return `${table.table_name} 추가 ${inserted}건 / 번들 ${source}건${conflictText}`;
 	}
-	return `${table.table_name} ${inserted}건`;
+	return `${table.table_name} ${inserted}건${conflictText}`;
 }
 
 function todayDateInputValue(): string {
