@@ -68230,6 +68230,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.26-rank-click-window-restore", "20261126-1000"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
+    ("2026.11.26-rank-click-target-guard", "20261126-1500"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}

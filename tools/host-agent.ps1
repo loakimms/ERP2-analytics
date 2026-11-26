@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.26-rank-click-window-restore"
-$AgentManageNo = "20261126-1000"
+$AgentVersion = "2026.11.26-rank-click-target-guard"
+$AgentManageNo = "20261126-1500"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -1220,6 +1220,37 @@ function Submit-CdpFocusedInputOnPage($Page) {
 	Invoke-CdpKeyEventOnPage -Page $Page -Params @{ type = "keyUp"; key = "Enter"; code = "Enter"; windowsVirtualKeyCode = 13; nativeVirtualKeyCode = 13 } -Id 9339
 }
 
+# 찾은 요소(window.__erp2SearchClickTarget)가 멈춘 상태로 그 좌표의 맨 위에 있을 때만 누른다.
+# 확인되지 않으면 누르지 않고 $false 를 돌려준다(다른 위치·DOM 방식으로 대신 누르지 않는다).
+function Invoke-MobileOrganicVerifiedClick($Page) {
+	$verifyExpression = @'
+(async () => {
+  const t = window.__erp2SearchClickTarget;
+  if (!t || !t.isConnected) return { ok: false, reason: 'target_missing' };
+  const center = () => { const r = t.getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, w: r.width, h: r.height }; };
+  const a = center();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const b = center();
+  if (b.w <= 0 || b.h <= 0) return { ok: false, reason: 'target_hidden' };
+  if (Math.abs(a.x - b.x) > 1 || Math.abs(a.y - b.y) > 1) return { ok: false, reason: 'target_moving' };
+  if (b.x < 0 || b.y < 0 || b.x > window.innerWidth || b.y > window.innerHeight) return { ok: false, reason: 'target_offscreen' };
+  const el = document.elementFromPoint(b.x, b.y);
+  if (!el || !(el === t || t.contains(el))) return { ok: false, reason: 'target_covered' };
+  return { ok: true, x: b.x, y: b.y };
+})()
+'@
+	for ($try = 0; $try -lt 4; $try++) {
+		$check = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $verifyExpression -timeoutMs 5000) | Select-Object -Last 1
+		if ((Get-MetricValue $check "ok") -eq $true) {
+			Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $check "x")) -Y ([double](Get-MetricValue $check "y"))
+			return $true
+		}
+		if ([string](Get-MetricValue $check "reason") -eq "target_missing") { break }
+		Start-Sleep -Milliseconds 250
+	}
+	return $false
+}
+
 # 모바일 쇼핑 검색창에 키워드를 입력하고 검색한다. 캡차·제한 화면이면 fatal 로 돌려주고, 우회하지 않는다.
 function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 	$finderExpression = @'
@@ -1261,13 +1292,15 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
   }).filter((x) => x.score >= 1000).sort((a, b) => b.score - a.score)[0];
   if (hit) {
     hit.el.focus();
+    window.__erp2SearchClickTarget = hit.el;
     const r = hit.el.getBoundingClientRect();
     return { ok: true, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, page_url: location.href, title: document.title };
   }
   const trigger = Array.from(document.querySelectorAll('[class*="searchInput"], [class*="search_input"], [role="search"], [aria-label*="검색"]'))
-    .filter(visible)
+    .filter((el) => { if (!visible(el)) return false; const r = el.getBoundingClientRect(); return r.top < window.innerHeight * 0.3 && r.height <= 120; })
     .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
   if (trigger) {
+    window.__erp2SearchClickTarget = trigger;
     const r = trigger.getBoundingClientRect();
     return { ok: false, fatal: false, reason: 'mobile_search_input_behind_trigger', trigger_x: (r.left + r.right) / 2, trigger_y: (r.top + r.bottom) / 2, page_url: location.href, title: document.title };
   }
@@ -1286,7 +1319,9 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 	$hit = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $finderExpression -timeoutMs 10000) | Select-Object -Last 1
 	if ((Get-MetricValue $hit "fatal") -eq $true) { return $hit }
 	if ((Get-MetricValue $hit "ok") -ne $true -and [string](Get-MetricValue $hit "reason") -eq "mobile_search_input_behind_trigger") {
-		Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $hit "trigger_x")) -Y ([double](Get-MetricValue $hit "trigger_y"))
+		if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
+			return @{ ok = $false; fatal = $false; reason = "mobile_search_click_target_unverified"; page_url = [string](Get-MetricValue $hit "page_url") }
+		}
 		Start-Sleep -Milliseconds 700
 		$hit = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $finderExpression -timeoutMs 10000) | Select-Object -Last 1
 		if ((Get-MetricValue $hit "fatal") -eq $true) { return $hit }
@@ -1296,7 +1331,9 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 		if ([string]::IsNullOrWhiteSpace($reason) -or $reason -eq "mobile_search_input_behind_trigger") { $reason = "mobile_search_input_not_found" }
 		return @{ ok = $false; fatal = $false; reason = $reason; page_url = [string](Get-MetricValue $hit "page_url") }
 	}
-	Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $hit "x")) -Y ([double](Get-MetricValue $hit "y"))
+	if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
+		return @{ ok = $false; fatal = $false; reason = "mobile_search_click_target_unverified"; page_url = [string](Get-MetricValue $hit "page_url") }
+	}
 	Start-Sleep -Milliseconds 600
 	# 네이버 첫 화면 검색창은 누르면 진짜 입력창이 따로 열리고 입력 초점은 옮겨지지 않는다.
 	$focusExpression = "(() => { const el = document.activeElement; if (!el || el.tagName !== 'INPUT' || el.readOnly || el.disabled) return { ok: false }; const r = el.getBoundingClientRect(); if (r.width <= 40 || r.height <= 12) return { ok: false }; const top = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return { ok: !!top && (top === el || el.contains(top) || top.contains(el)) }; })()"
@@ -1307,7 +1344,9 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 		if ((Get-MetricValue $hit "ok") -ne $true) {
 			return @{ ok = $false; fatal = $false; reason = "mobile_search_input_not_found"; page_url = [string](Get-MetricValue $hit "page_url") }
 		}
-		Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $hit "x")) -Y ([double](Get-MetricValue $hit "y"))
+		if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
+			return @{ ok = $false; fatal = $false; reason = "mobile_search_click_target_unverified"; page_url = [string](Get-MetricValue $hit "page_url") }
+		}
 		Start-Sleep -Milliseconds 300
 	}
 	Set-CdpFocusedInputTextOnPage -Page $Page -Text $Keyword
@@ -1361,6 +1400,7 @@ function Invoke-MobileOrganicIntegratedSearchEntry($Page, [string]$Keyword) {
   try { link.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
   const r = link.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0) return { ok: false, fatal: false, reason: 'mobile_entry_shopping_tab_not_found', page_url: location.href };
+  window.__erp2SearchClickTarget = link;
   return { ok: true, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, href: link.href, page_url: location.href };
 })()
 '@
@@ -1381,7 +1421,9 @@ function Invoke-MobileOrganicIntegratedSearchEntry($Page, [string]$Keyword) {
 	$tabHref = [string](Get-MetricValue $tab "href")
 	for ($clickTry = 0; $clickTry -lt 2; $clickTry++) {
 		Start-Sleep -Milliseconds (Get-Random -Minimum 800 -Maximum 1501)
-		Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $tab "x")) -Y ([double](Get-MetricValue $tab "y"))
+		if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
+			return @{ ok = $false; fatal = $false; reason = "mobile_entry_click_target_unverified"; page_url = [string](Get-MetricValue $tab "page_url") }
+		}
 		for ($wait = 0; $wait -lt 8; $wait++) {
 			Start-Sleep -Milliseconds 700
 			$where = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $hostExpression -timeoutMs 5000) | Select-Object -Last 1
