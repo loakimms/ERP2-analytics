@@ -11,6 +11,10 @@ vi.mock('axios', () => {
 	};
 });
 
+vi.mock('./seoHostCdp', () => ({
+	seoHostCdpRequestOptions: vi.fn().mockResolvedValue({}),
+}));
+
 vi.mock('react-datepicker', () => {
 	return {
 		default: (props: any) => (

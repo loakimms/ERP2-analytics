@@ -1005,6 +1005,25 @@ def _host_cdp_override_url_from_request(req: Request | None, *, explicit_ip: str
     return f"http://{picked_ip}:{port}"
 
 
+def _seo_host_cdp_override_url(req: Request | None, *, explicit_ip: str | None = None) -> str | None:
+    """
+    SEO Top40 수집용 CDP 대상.
+    - 접속 PC의 Host Chrome을 못 찾으면, 열려 있는 기본 Host Chrome(PW_CDP_URL)을 대상으로 지정한다.
+    - 대상이 지정돼야 이전에 컨테이너 Chromium으로 폴백된 컨텍스트를 버리고 Host Chrome에 다시 붙는다.
+    """
+    picked = _host_cdp_override_url_from_request(req, explicit_ip=explicit_ip)
+    if picked or not _use_host_chrome():
+        return picked
+    try:
+        default_url = str(_pw_cdp_url() or "").strip()
+        u = urlparse(default_url)
+        if u.hostname and _probe_cdp_json_version_sync(host=u.hostname, port=int(u.port or 9223), timeout_sec=0.8):
+            return default_url
+    except Exception:
+        pass
+    return None
+
+
 def _looks_like_docker_bridge_ipv4(ip_s: str | None) -> bool:
     try:
         ip = ipaddress.ip_address(str(ip_s or "").strip())
@@ -37869,7 +37888,7 @@ def seo_hashtag_audit(
     if not base:
         raise HTTPException(status_code=400, detail="keyword_required")
 
-    cdp_override = _host_cdp_override_url_from_request(request, explicit_ip=client_ip)
+    cdp_override = _seo_host_cdp_override_url(request, explicit_ip=client_ip)
     if cdp_override:
         items, top_err, top_dbg = _with_pw_cdp_url_override(
             cdp_override,
@@ -38501,7 +38520,7 @@ def seo_title_optimizer(
         raise HTTPException(status_code=400, detail="category_id_must_be_digits")
 
     # 1) 쇼핑 Top 타이틀 40개
-    cdp_override = _host_cdp_override_url_from_request(request, explicit_ip=client_ip)
+    cdp_override = _seo_host_cdp_override_url(request, explicit_ip=client_ip)
     if cdp_override:
         titles, title_err, title_dbg = _with_pw_cdp_url_override(
             cdp_override,

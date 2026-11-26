@@ -336,6 +336,10 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 				headers: cdp.headers,
 			});
 			const rows = Array.isArray(resp.data?.products) ? resp.data.products : [];
+			if (rows.length === 0) {
+				const sourceError = String(resp.data?.source?.error || '').trim();
+				setTopError(sourceError ? `Top40 조회 실패: ${sourceError}` : 'Top40 상품을 가져오지 못했습니다.');
+			}
 			setTopProducts(rows.map((row) => ({
 				rank: Number(row.rank) || 0,
 				title: String(row.title || ''),
