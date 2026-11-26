@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.25-gfa-request-list-refresh"
-$AgentManageNo = "20261125-1400"
+$AgentVersion = "2026.11.26-rank-click-window-restore"
+$AgentManageNo = "20261126-1000"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -7660,6 +7660,22 @@ function Show-HostChrome([int]$port) {
 	return ($cdpOk -or $winOk)
 }
 
+# Chrome does not acknowledge Input.dispatchMouseEvent for a minimized window (cdp_command_timeout).
+# Restores only the page's own window to normal; does not maximize or take focus.
+function Restore-HostChromeWindowForInput($Page) {
+	try {
+		$wsUrl = [string]($Page.webSocketDebuggerUrl ?? "")
+		if ([string]::IsNullOrWhiteSpace($wsUrl)) { return $false }
+		$window = Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Browser.getWindowForTarget" -params @{ targetId = [string]$Page.id } -id 9206 -timeoutMs 5000
+		if ($null -eq $window.windowId -or [string]$window.bounds.windowState -ne "minimized") { return $false }
+		Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Browser.setWindowBounds" -params @{ windowId = $window.windowId; bounds = @{ windowState = "normal" } } -id 9207 -timeoutMs 5000 | Out-Null
+		Start-Sleep -Milliseconds 300
+		return $true
+	} catch {
+		return $false
+	}
+}
+
 function Send-CollectorEvent([string]$ApiBaseUrl, [string]$JobId, [string]$DeviceId, [string]$Url, [string]$Status, [string]$Note, [string]$BearerToken) {
 	if ([string]::IsNullOrWhiteSpace($ApiBaseUrl)) { return $false }
 	try {
@@ -8859,6 +8875,9 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "SCRAPING" -Note ("mobile_organic_keyword_start {0}/{1}: {2}" -f $idx, $keywords.Count, $keyword) -BearerToken $BearerToken | Out-Null
 				try {
 					$expectedKeywordLiteral = $keyword | ConvertTo-Json -Compress
+					if (Restore-HostChromeWindowForInput -Page $page) {
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "SCRAPING" -Note ("mobile_organic_window_restored {0}/{1}" -f $idx, $keywords.Count) -BearerToken $BearerToken | Out-Null
+					}
 					if (-not $sessionEntryDone) {
 						$entryResult = Invoke-MobileOrganicIntegratedSearchEntry -Page $page -Keyword $keyword
 						if ((Get-MetricValue $entryResult "ok") -ne $true) {
