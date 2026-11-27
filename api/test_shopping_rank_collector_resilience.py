@@ -93,6 +93,70 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         self.assertIsNone(main._pw_click_verified_target(page))
         page.mouse.click.assert_called_once_with(10.0, 20.0)
 
+    @staticmethod
+    def _fake_tab(url, blocked):
+        tab = MagicMock()
+        tab.url = url
+        tab.evaluate.return_value = blocked
+        return tab
+
+    def test_seo_page_pick_stops_on_unsolved_naver_captcha_tab(self):
+        other = self._fake_tab("https://www.togle.io/app/orders", True)
+        captcha = self._fake_tab("https://msearch.shopping.naver.com/search/all?query=a", True)
+        ctx = MagicMock()
+        ctx.pages = [other, captcha]
+        debug = {}
+        page, close_after, err = main._pw_pick_seo_page(ctx, debug)
+        self.assertIs(page, captcha)
+        self.assertFalse(close_after)
+        self.assertEqual(err, "naver_captcha_unsolved_in_browser")
+        self.assertIn("captcha", err)
+        captcha.bring_to_front.assert_called_once()
+        other.evaluate.assert_not_called()
+        ctx.new_page.assert_not_called()
+        self.assertTrue(debug["captchaTabKeptOpen"])
+
+    def test_seo_page_pick_reuses_clean_msearch_tab_or_opens_new(self):
+        clean = self._fake_tab("https://msearch.shopping.naver.com/search/all?query=a", False)
+        ctx = MagicMock()
+        ctx.pages = [self._fake_tab("https://m.naver.com/", False), clean]
+        page, close_after, err = main._pw_pick_seo_page(ctx, {})
+        self.assertIs(page, clean)
+        self.assertFalse(close_after)
+        self.assertIsNone(err)
+
+        ctx2 = MagicMock()
+        ctx2.pages = [self._fake_tab("https://www.togle.io/app/orders", True)]
+        page2, close_after2, err2 = main._pw_pick_seo_page(ctx2, {})
+        self.assertIs(page2, ctx2.new_page.return_value)
+        self.assertTrue(close_after2)
+        self.assertIsNone(err2)
+
+    def test_seo_top40_functions_do_not_search_from_a_captcha_blocked_browser(self):
+        for fn in (main._shopping_top_titles_via_playwright, main._shopping_top_products_via_msearch_playwright):
+            captcha = self._fake_tab("https://msearch.shopping.naver.com/search/all?query=a", True)
+            ctx = MagicMock()
+            ctx.pages = [captcha]
+            with patch.object(main, "_playwright_enabled", return_value=True), patch.object(
+                main, "_ensure_pw_context", return_value=ctx
+            ), patch.object(main, "_pw_in_worker_thread", return_value=True), patch.object(
+                main, "_pw_open_msearch_via_naver_home", side_effect=AssertionError("must not search")
+            ), patch.object(main, "_fetch_naver_shop_top_products", side_effect=AssertionError("must not fall back")):
+                rows, err, debug = fn(keyword="헤나", limit=40)
+            self.assertEqual(rows, [])
+            self.assertEqual(err, "naver_captcha_unsolved_in_browser")
+            captcha.close.assert_not_called()
+            captcha.goto.assert_not_called()
+
+    def test_seo_top40_blocked_api_responses_are_reported_as_captcha(self):
+        for name in ("_shopping_top_titles_via_playwright", "_shopping_top_products_via_msearch_playwright"):
+            source = Path(main.__file__).read_text(encoding="utf-8-sig", errors="ignore")
+            start = source.index(f"def {name}")
+            block = source[start : source.index("\ndef ", start + 10)]
+            self.assertIn("_pw_pick_seo_page(ctx, debug)", block)
+            self.assertIn("[403, 418, 429].includes(res.status)", block)
+            self.assertIn('"msearch_blocked_or_captcha"', block)
+
     def test_title_optimizer_filters_non_shopping_and_category_mismatch_keywords(self):
         self.assertEqual(
             main._seo_keyword_filter_reason("트리트먼트", category_path="화장품>미용>헤어스타일링>염색약", main_keyword="염색약"),

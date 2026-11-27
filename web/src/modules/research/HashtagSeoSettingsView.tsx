@@ -329,8 +329,7 @@ export function HashtagSeoSettingsView(props: { apiBaseUrl: string }): JSX.Eleme
 		setTopError(null);
 		setManuError(null);
 		try {
-			const searchUrl = `https://msearch.shopping.naver.com/search/all?${new URLSearchParams({ query: q }).toString()}`;
-			const cdp = await seoHostCdpRequestOptions(searchUrl);
+			const cdp = await seoHostCdpRequestOptions();
 			const resp = await axios.get<HashtagAuditResponse>(`${api}/research/seo/hashtag-audit`, {
 				params: { ...(cdp.params || {}), keyword: q, max_products: 40, scrape_products: 12, fast: true },
 				headers: cdp.headers,

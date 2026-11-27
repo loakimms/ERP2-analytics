@@ -2547,6 +2547,44 @@ def _pw_open_msearch_via_naver_home(page, keyword: str, debug: dict) -> str | No
     return "naver_shopping_tab_not_opened"
 
 
+_SEO_NAVER_SEARCH_HOST_RE = re.compile(r"^(?:m\.|www\.)?naver\.com$|(?:^|\.)search\.naver\.com$|(?:^|\.)shopping\.naver\.com$", re.I)
+_SEO_TAB_BLOCKED_JS = """(captchaRe) => new RegExp(captchaRe, 'i').test(String(document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 2000))"""
+
+def _pw_pick_seo_page(ctx, debug: dict) -> tuple[object | None, bool, str | None]:
+    """
+    (page, close_after, blocked_err). 이 브라우저의 네이버 검색/쇼핑 탭에 풀리지 않은 보안 확인 화면이 있으면
+    그 탭을 앞으로 가져오고 blocked_err 를 돌려준다. 그 상태에서 다시 검색하면 결과가 막힌 채로 돌아오기 때문이다.
+    """
+    reuse = None
+    for p in list(getattr(ctx, "pages", []) or []):
+        try:
+            url = str(getattr(p, "url", "") or "")
+            host = urlparse(url).hostname or ""
+        except Exception:
+            continue
+        if not _SEO_NAVER_SEARCH_HOST_RE.search(host):
+            continue
+        try:
+            blocked = bool(p.evaluate(_SEO_TAB_BLOCKED_JS, _SEO_ENTRY_CAPTCHA_RE))
+        except Exception:
+            blocked = False
+        if blocked:
+            debug["blockedTabUrl"] = url[:300]
+            debug["captchaTabKeptOpen"] = True
+            try:
+                p.bring_to_front()
+            except Exception:
+                pass
+            return (p, False, "naver_captcha_unsolved_in_browser")
+        if reuse is None and "msearch.shopping.naver.com" in url:
+            reuse = p
+    if reuse is not None:
+        debug["reusedMsearchTab"] = True
+        return (reuse, False, None)
+    debug["reusedMsearchTab"] = False
+    return (ctx.new_page(), True, None)
+
+
 def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tuple[list[str], str | None, dict]:
     """
     '쿼리 포함 URL'로 모바일 쇼핑 검색 페이지를 열어 세션을 확보하고,
@@ -2574,21 +2612,10 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
         keep_open_for_user = False
         try:
             # 오가닉 순위 수집기와 같은 경로(네이버 첫 화면 → 검색 → 쇼핑 탭)로 msearch 결과에 들어간다.
-            try:
-                for p in list(getattr(ctx, "pages", []) or []):
-                    try:
-                        if "msearch.shopping.naver.com" in str(getattr(p, "url", "") or ""):
-                            page = p
-                            close_after = False
-                            break
-                    except Exception:
-                        continue
-            except Exception:
-                page = None
-            if page is None:
-                page = ctx.new_page()
-                close_after = True
-            debug["reusedMsearchTab"] = not close_after
+            page, close_after, blocked_err = _pw_pick_seo_page(ctx, debug)
+            if blocked_err:
+                keep_open_for_user = True
+                return ([], blocked_err, debug)
             try:
                 entry_err = _pw_open_msearch_via_naver_home(page, q, debug)
             except Exception as e:
@@ -2681,9 +2708,11 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
                         .map((entry) => String(entry.name || ''))
                         .filter((name) => /msearch\\.shopping\\.naver\\.com/i.test(name) && /(?:\\/api\\/search\\/all|\\/search\\/all|all\\?)/i.test(name))
                         .slice(-8);
+                      const blockedStatuses = [];
                       for (const url of resourceUrls) {
                         try {
                           const res = await fetch(url, { credentials: 'include' });
+                          if ([403, 418, 429].includes(res.status)) blockedStatuses.push(res.status);
                           addBlob(await res.text());
                         } catch (_) {}
                       }
@@ -2776,6 +2805,7 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
                         titles: titles.slice(0, maxCount),
                         lexicalOrganicCount: titles.length,
                         resourceCount: resourceUrls.length,
+                        blockedStatuses,
                         via: 'msearch_lexical_product_top40'
                       };
                     }""",
@@ -2788,6 +2818,11 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
                     titles = [str(t).strip() for t in (result.get("titles") or []) if str(t or "").strip()]
                     if titles:
                         return (titles[: max(0, int(limit))], None, debug)
+                    if result.get("blockedStatuses"):
+                        debug["blockedStatuses"] = list(result.get("blockedStatuses") or [])[:8]
+                        keep_open_for_user = True
+                        debug["captchaTabKeptOpen"] = True
+                        return ([], "msearch_blocked_or_captcha", debug)
                 return ([], "msearch_lexical_titles_not_found", debug)
             except Exception:
                 debug["lexicalExtractFailed"] = True
@@ -2862,21 +2897,10 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
         close_after = True
         keep_open_for_user = False
         try:
-            try:
-                for p in list(getattr(ctx, "pages", []) or []):
-                    try:
-                        if "msearch.shopping.naver.com" in str(getattr(p, "url", "") or ""):
-                            page = p
-                            close_after = False
-                            break
-                    except Exception:
-                        continue
-            except Exception:
-                page = None
-            if page is None:
-                page = ctx.new_page()
-                close_after = True
-            debug["reusedMsearchTab"] = not close_after
+            page, close_after, blocked_err = _pw_pick_seo_page(ctx, debug)
+            if blocked_err:
+                keep_open_for_user = True
+                return ([], blocked_err, debug)
             try:
                 entry_err = _pw_open_msearch_via_naver_home(page, q, debug)
             except Exception as e:
@@ -2963,9 +2987,11 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
                     .map((entry) => String(entry.name || ''))
                     .filter((name) => /msearch\\.shopping\\.naver\\.com/i.test(name) && /(?:\\/api\\/search\\/all|\\/search\\/all|all\\?)/i.test(name))
                     .slice(-8);
+                  const blockedStatuses = [];
                   for (const url of resourceUrls) {
                     try {
                       const res = await fetch(url, { credentials: 'include' });
+                      if ([403, 418, 429].includes(res.status)) blockedStatuses.push(res.status);
                       addBlob(await res.text());
                     } catch (_) {}
                   }
@@ -3077,7 +3103,7 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
                       seen.add(key);
                       products.push(row);
                     });
-                  return { products: products.slice(0, maxCount), resourceCount: resourceUrls.length, via: 'msearch_lexical_product_manutag' };
+                  return { products: products.slice(0, maxCount), resourceCount: resourceUrls.length, blockedStatuses, via: 'msearch_lexical_product_manutag' };
                 }""",
                 {"maxCount": max(1, int(limit))},
             )
@@ -3088,6 +3114,11 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
                 debug["productCount"] = len(products)
                 if products:
                     return (products[: max(0, int(limit))], None, debug)
+                if result.get("blockedStatuses"):
+                    debug["blockedStatuses"] = list(result.get("blockedStatuses") or [])[:8]
+                    keep_open_for_user = True
+                    debug["captchaTabKeptOpen"] = True
+                    return ([], "msearch_blocked_or_captcha", debug)
             return ([], "msearch_lexical_products_not_found", debug)
         finally:
             if close_after and not keep_open_for_user:

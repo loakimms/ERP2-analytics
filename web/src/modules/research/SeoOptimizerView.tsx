@@ -702,8 +702,7 @@ export function SeoOptimizerView(props: { apiBaseUrl: string }): JSX.Element {
 
 		setRunning(true);
 		try {
-			const searchUrl = `https://msearch.shopping.naver.com/search/all?${new URLSearchParams({ query: mk }).toString()}`;
-			const cdp = await seoHostCdpRequestOptions(searchUrl);
+			const cdp = await seoHostCdpRequestOptions();
 			const resp = await axios.post<TitleOptimizerResponse>(`${api}/research/seo/title-optimizer`, null, {
 				params: {
 					...(cdp.params || {}),
@@ -960,6 +959,23 @@ export function SeoOptimizerView(props: { apiBaseUrl: string }): JSX.Element {
 						</div>
 						{result.shopping.error ? (
 							<div style={{ fontSize: 12, color: '#fca5a5', fontWeight: 800 }}>{result.shopping.error}</div>
+						) : null}
+						{result.shopping.error && result.shopping.debug ? (
+							<div className="card-caption" data-testid="seo-shopping-debug">
+								{[
+									['도착 주소', result.shopping.debug.pageUrlAfterSearch],
+									['검색어 확인', result.shopping.debug.queryConfirmed],
+									['결과 데이터', result.shopping.debug.hasCardData],
+									['읽은 상품명', result.shopping.debug.lexicalOrganicCount],
+									['응답 수', result.shopping.debug.msearchResourceCount],
+									['진입 오류', result.shopping.debug.entryError],
+									['캡차 탭', result.shopping.debug.blockedTabUrl],
+									['차단 응답', result.shopping.debug.blockedStatuses],
+								]
+									.filter(([, v]) => v !== undefined && v !== null && v !== '')
+									.map(([k, v]) => `${k}: ${String(v)}`)
+									.join(' · ')}
+							</div>
 						) : null}
 						{topTitlesOpen ? (
 							<div className="seo-titles">
