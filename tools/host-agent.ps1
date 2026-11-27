@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.26-rank-click-target-guard"
-$AgentManageNo = "20261126-1500"
+$AgentVersion = "2026.11.27-rank-tab-front"
+$AgentManageNo = "20261127-1000"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -1222,29 +1222,40 @@ function Submit-CdpFocusedInputOnPage($Page) {
 
 # 찾은 요소(window.__erp2SearchClickTarget)가 멈춘 상태로 그 좌표의 맨 위에 있을 때만 누른다.
 # 확인되지 않으면 누르지 않고 $false 를 돌려준다(다른 위치·DOM 방식으로 대신 누르지 않는다).
+# 마지막 확인 결과(이유·대상·맨 위 요소)는 $script:MobileOrganicLastClickCheck 에 남겨 실패 사유에 붙인다.
 function Invoke-MobileOrganicVerifiedClick($Page) {
 	$verifyExpression = @'
 (async () => {
+  const desc = (e) => e ? (e.tagName + (e.id ? '#' + e.id : '') + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/).slice(0, 2).join('.') : '')) : 'none';
+  const vis = document.visibilityState;
   const t = window.__erp2SearchClickTarget;
-  if (!t || !t.isConnected) return { ok: false, reason: 'target_missing' };
+  if (!t || !t.isConnected) return { ok: false, reason: 'target_missing', vis };
   const center = () => { const r = t.getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, w: r.width, h: r.height }; };
   const a = center();
   await new Promise((resolve) => setTimeout(resolve, 120));
   const b = center();
-  if (b.w <= 0 || b.h <= 0) return { ok: false, reason: 'target_hidden' };
-  if (Math.abs(a.x - b.x) > 1 || Math.abs(a.y - b.y) > 1) return { ok: false, reason: 'target_moving' };
-  if (b.x < 0 || b.y < 0 || b.x > window.innerWidth || b.y > window.innerHeight) return { ok: false, reason: 'target_offscreen' };
+  const base = { ok: false, vis, target: desc(t), at: Math.round(b.x) + ',' + Math.round(b.y), view: window.innerWidth + 'x' + window.innerHeight };
+  if (b.w <= 0 || b.h <= 0) return { ...base, reason: 'target_hidden' };
+  if (Math.abs(a.x - b.x) > 1 || Math.abs(a.y - b.y) > 1) return { ...base, reason: 'target_moving' };
+  if (b.x < 0 || b.y < 0 || b.x > window.innerWidth || b.y > window.innerHeight) return { ...base, reason: 'target_offscreen' };
   const el = document.elementFromPoint(b.x, b.y);
-  if (!el || !(el === t || t.contains(el))) return { ok: false, reason: 'target_covered' };
+  if (!el || !(el === t || t.contains(el))) return { ...base, reason: 'target_covered', top: desc(el) };
   return { ok: true, x: b.x, y: b.y };
 })()
 '@
+	$script:MobileOrganicLastClickCheck = "check=no_result"
 	for ($try = 0; $try -lt 4; $try++) {
 		$check = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $verifyExpression -timeoutMs 5000) | Select-Object -Last 1
 		if ((Get-MetricValue $check "ok") -eq $true) {
 			Invoke-CdpTrustedMouseClickOnPage -Page $Page -X ([double](Get-MetricValue $check "x")) -Y ([double](Get-MetricValue $check "y"))
 			return $true
 		}
+		$parts = @("check=" + [string](Get-MetricValue $check "reason"))
+		foreach ($k in @("top", "target", "at", "view", "vis")) {
+			$v = [string](Get-MetricValue $check $k)
+			if (-not [string]::IsNullOrWhiteSpace($v)) { $parts += ("{0}={1}" -f $k, $v) }
+		}
+		$script:MobileOrganicLastClickCheck = ($parts -join ";") -replace "\s+", ""
 		if ([string](Get-MetricValue $check "reason") -eq "target_missing") { break }
 		Start-Sleep -Milliseconds 250
 	}
@@ -1291,7 +1302,7 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
     return { el, score };
   }).filter((x) => x.score >= 1000).sort((a, b) => b.score - a.score)[0];
   if (hit) {
-    hit.el.focus();
+    // 미리 focus() 하지 않는다: 네이버 첫 화면은 초점만으로 검색 레이어를 열고 이 입력창을 숨겨, 누를 자리에 다른 항목이 온다.
     window.__erp2SearchClickTarget = hit.el;
     const r = hit.el.getBoundingClientRect();
     return { ok: true, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, page_url: location.href, title: document.title };
@@ -1320,7 +1331,7 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 	if ((Get-MetricValue $hit "fatal") -eq $true) { return $hit }
 	if ((Get-MetricValue $hit "ok") -ne $true -and [string](Get-MetricValue $hit "reason") -eq "mobile_search_input_behind_trigger") {
 		if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
-			return @{ ok = $false; fatal = $false; reason = "mobile_search_click_target_unverified"; page_url = [string](Get-MetricValue $hit "page_url") }
+			return @{ ok = $false; fatal = $false; reason = ("mobile_search_click_target_unverified " + $script:MobileOrganicLastClickCheck); page_url = [string](Get-MetricValue $hit "page_url") }
 		}
 		Start-Sleep -Milliseconds 700
 		$hit = @(Invoke-CdpEvaluateOnPage -Page $Page -expression $finderExpression -timeoutMs 10000) | Select-Object -Last 1
@@ -1332,7 +1343,7 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 		return @{ ok = $false; fatal = $false; reason = $reason; page_url = [string](Get-MetricValue $hit "page_url") }
 	}
 	if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
-		return @{ ok = $false; fatal = $false; reason = "mobile_search_click_target_unverified"; page_url = [string](Get-MetricValue $hit "page_url") }
+		return @{ ok = $false; fatal = $false; reason = ("mobile_search_click_target_unverified " + $script:MobileOrganicLastClickCheck); page_url = [string](Get-MetricValue $hit "page_url") }
 	}
 	Start-Sleep -Milliseconds 600
 	# 네이버 첫 화면 검색창은 누르면 진짜 입력창이 따로 열리고 입력 초점은 옮겨지지 않는다.
@@ -1345,7 +1356,7 @@ function Invoke-MobileOrganicSearchSubmit($Page, [string]$Keyword) {
 			return @{ ok = $false; fatal = $false; reason = "mobile_search_input_not_found"; page_url = [string](Get-MetricValue $hit "page_url") }
 		}
 		if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
-			return @{ ok = $false; fatal = $false; reason = "mobile_search_click_target_unverified"; page_url = [string](Get-MetricValue $hit "page_url") }
+			return @{ ok = $false; fatal = $false; reason = ("mobile_search_click_target_unverified " + $script:MobileOrganicLastClickCheck); page_url = [string](Get-MetricValue $hit "page_url") }
 		}
 		Start-Sleep -Milliseconds 300
 	}
@@ -1422,7 +1433,7 @@ function Invoke-MobileOrganicIntegratedSearchEntry($Page, [string]$Keyword) {
 	for ($clickTry = 0; $clickTry -lt 2; $clickTry++) {
 		Start-Sleep -Milliseconds (Get-Random -Minimum 800 -Maximum 1501)
 		if (-not (Invoke-MobileOrganicVerifiedClick -Page $Page)) {
-			return @{ ok = $false; fatal = $false; reason = "mobile_entry_click_target_unverified"; page_url = [string](Get-MetricValue $tab "page_url") }
+			return @{ ok = $false; fatal = $false; reason = ("mobile_entry_click_target_unverified " + $script:MobileOrganicLastClickCheck); page_url = [string](Get-MetricValue $tab "page_url") }
 		}
 		for ($wait = 0; $wait -lt 8; $wait++) {
 			Start-Sleep -Milliseconds 700
@@ -7705,17 +7716,28 @@ function Show-HostChrome([int]$port) {
 # Chrome does not acknowledge Input.dispatchMouseEvent for a minimized window (cdp_command_timeout).
 # Restores only the page's own window to normal; does not maximize or take focus.
 function Restore-HostChromeWindowForInput($Page) {
+	$wsUrl = [string]($Page.webSocketDebuggerUrl ?? "")
+	if ([string]::IsNullOrWhiteSpace($wsUrl)) { return $false }
+	$restored = $false
 	try {
-		$wsUrl = [string]($Page.webSocketDebuggerUrl ?? "")
-		if ([string]::IsNullOrWhiteSpace($wsUrl)) { return $false }
 		$window = Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Browser.getWindowForTarget" -params @{ targetId = [string]$Page.id } -id 9206 -timeoutMs 5000
-		if ($null -eq $window.windowId -or [string]$window.bounds.windowState -ne "minimized") { return $false }
-		Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Browser.setWindowBounds" -params @{ windowId = $window.windowId; bounds = @{ windowState = "normal" } } -id 9207 -timeoutMs 5000 | Out-Null
-		Start-Sleep -Milliseconds 300
-		return $true
-	} catch {
-		return $false
-	}
+		if ($null -ne $window.windowId -and [string]$window.bounds.windowState -eq "minimized") {
+			Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Browser.setWindowBounds" -params @{ windowId = $window.windowId; bounds = @{ windowState = "normal" } } -id 9207 -timeoutMs 5000 | Out-Null
+			Start-Sleep -Milliseconds 300
+			$restored = $true
+		}
+	} catch {}
+	# 수집 탭이 뒤쪽 탭이거나 가려져 보이지 않으면 마우스 입력이 전달되지 않는다(Input.dispatchMouseEvent 시간 초과).
+	# 보이지 않을 때만 앞으로 가져온다(보이는 동안에는 사용자 화면을 건드리지 않는다).
+	try {
+		$state = @(Invoke-CdpEvaluateOnPage -Page $Page -expression "(() => ({ vis: document.visibilityState }))()" -timeoutMs 5000) | Select-Object -Last 1
+		if ([string](Get-MetricValue $state "vis") -eq "hidden") {
+			Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Page.bringToFront" -params @{} -id 9208 -timeoutMs 5000 | Out-Null
+			Start-Sleep -Milliseconds 300
+			$restored = $true
+		}
+	} catch {}
+	return $restored
 }
 
 function Send-CollectorEvent([string]$ApiBaseUrl, [string]$JobId, [string]$DeviceId, [string]$Url, [string]$Status, [string]$Note, [string]$BearerToken) {
