@@ -17196,6 +17196,17 @@ def _collection_date_axis(d0: date, d1: date) -> list[date]:
     return out
 
 
+def _collection_togle_collector_reported_failure(detail: object) -> bool:
+    # 예전 버전은 수집기 실패도 SUCCESS로 남겼다. 그런 기록을 조회 완료로 세지 않는다.
+    if not isinstance(detail, dict):
+        return False
+    collector_job = detail.get("collector_job") if isinstance(detail.get("collector_job"), dict) else {}
+    if str(collector_job.get("status") or "").strip().upper() == "FAILED":
+        return True
+    last_result = collector_job.get("last_result") if isinstance(collector_job.get("last_result"), dict) else {}
+    return last_result.get("ok") is False
+
+
 def _collection_togle_success_empty_dates(db: Session, d0: date, d1: date) -> dict:
     """
     토글 출고내역서는 주문일 기준으로 저장하지만, 정상 조회 후에도 저장 대상이
@@ -17225,6 +17236,8 @@ def _collection_togle_success_empty_dates(db: Session, d0: date, d1: date) -> di
     for row in rows:
         detail = _collection_json_loads(row.detail_json)
         if not isinstance(detail, dict):
+            continue
+        if _collection_togle_collector_reported_failure(detail):
             continue
         collector_job = detail.get("collector_job") if isinstance(detail.get("collector_job"), dict) else {}
         last_result = collector_job.get("last_result") if isinstance(collector_job.get("last_result"), dict) else {}
@@ -17389,6 +17402,8 @@ def _collection_togle_next_day_finalization_dates(db: Session, d0: date, d1: dat
         q_from = row.date_from or row.target_date
         q_to = row.date_to or row.target_date
         if q_from is None or q_to is None or row.finished_at is None:
+            continue
+        if _collection_togle_collector_reported_failure(_collection_json_loads(row.detail_json)):
             continue
         finished_at = row.finished_at
         finished_kst = finished_at.replace(tzinfo=kst) if finished_at.tzinfo is None else finished_at.astimezone(kst)
@@ -18205,6 +18220,10 @@ def _collection_apply_persistence_status(task_id: str, status: str, rows_written
                     if str(k) not in normal_empty_tables
                 }
     if task_id == "sales_togle_product_stats" and status in {"SUCCESS", "PARTIAL"}:
+        if status == "PARTIAL" and rows <= 0:
+            # 수집기가 실패를 보고했고 저장도 0건이면 조회 자체가 안 된 것이다. "저장 대상 없음"으로 바꾸지 않는다.
+            _collection_mark_persistence_verification(persisted, verified=False, reason="togle_collector_failed")
+            return "FAILED", None
         # 토글 출고내역서는 정상 조회 후에도 주문이 없거나 제외 대상만 있는 날짜가 있다.
         # 이 경우 rows=0은 실패가 아니라 "수집 완료 · 저장 대상 없음"이다.
         _collection_mark_persistence_verification(persisted, verified=True, reason="togle_order_date_rows_verified")

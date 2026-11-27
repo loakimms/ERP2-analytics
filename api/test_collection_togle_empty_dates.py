@@ -10,6 +10,7 @@ os.environ.setdefault("ANALYTICS_TESTING", "1")
 from db import CollectionJobRun, NaverCommerceProductSalesDaily, SessionLocal, init_db  # noqa: E402
 from main import (  # noqa: E402
     TOGLE_NO_MISSING_DEFAULT_MODE,
+    _collection_apply_persistence_status,
     _collection_missing_default_payload,
     _collection_pending_summary,
     CollectionRunPayload,
@@ -288,6 +289,60 @@ class TogleConfirmedEmptyDatesTest(unittest.TestCase):
 
         self.assertEqual(payload.date_from, target)
         self.assertEqual(payload.date_to, target)
+
+    def test_collector_failure_recorded_as_success_is_not_confirmed_empty(self) -> None:
+        target = TODAY - timedelta(days=1)
+        self._seed_confirmed_empty_job()
+        self._seed_rows(missing_togle_date=target)
+        finished_at = datetime(TODAY.year, TODAY.month, TODAY.day, 11, 0, 35, tzinfo=ZoneInfo("Asia/Seoul"))
+        detail = {
+            "collector_job": {
+                "status": "FAILED",
+                "date_from": target.isoformat(),
+                "date_to": target.isoformat(),
+                "error": "failed=1",
+                "last_result": {
+                    "ok": False,
+                    "error": "cdp_command_timeout:Input.dispatchMouseEvent",
+                    "metrics": {"error": "cdp_command_timeout:Input.dispatchMouseEvent"},
+                },
+            },
+            "saved": 0,
+            "failed": 1,
+        }
+        with SessionLocal() as db:
+            db.add(
+                CollectionJobRun(
+                    job_id="togle-collector-failed",
+                    task_id="sales_togle_product_stats",
+                    run_mode="schedule",
+                    source_type="host_cdp",
+                    status="SUCCESS",
+                    target_date=target,
+                    date_from=target,
+                    date_to=target,
+                    rows_written=0,
+                    detail_json=json.dumps(detail),
+                    error="cdp_command_timeout:Input.dispatchMouseEvent",
+                    started_at=finished_at,
+                    finished_at=finished_at,
+                )
+            )
+            db.commit()
+
+        with patch("main._today_kst", return_value=TODAY):
+            with SessionLocal() as db:
+                pending = _collection_pending_summary(db, "sales_togle_product_stats")
+                payload = _collection_missing_default_payload(db, "sales_togle_product_stats", CollectionRunPayload(mode="manual"))
+
+        self.assertTrue(pending["has_pending"])
+        self.assertEqual(payload.date_from, target)
+        self.assertEqual(payload.date_to, target)
+
+    def test_collector_failure_with_no_rows_finishes_failed(self) -> None:
+        self.assertEqual(_collection_apply_persistence_status("sales_togle_product_stats", "PARTIAL", 0, {}), ("FAILED", None))
+        self.assertEqual(_collection_apply_persistence_status("sales_togle_product_stats", "SUCCESS", 0, {}), ("SUCCESS", None))
+        self.assertEqual(_collection_apply_persistence_status("sales_togle_product_stats", "PARTIAL", 5, {}), ("SUCCESS", None))
 
     def test_togle_force_keeps_selected_date(self) -> None:
         selected = date(2026, 9, 1)
