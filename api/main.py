@@ -2688,7 +2688,7 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
                 debug["queryConfirmed"] = False
 
             # 내상품 추적과 같은 기준으로 msearch 코드/응답 데이터에서 오가닉 상품만 추출한다.
-            # 조건: collection=product, themeSource=lexical, adId 없음, rank 1~40.
+            # 조건: collection=product, themeSource에 lex 출처 포함("lex:1,vec:1" 형식), adId 없음, rank 1~40.
             # 넓은 DOM 텍스트 fallback은 UI 문구/상세 페이지 키워드를 상품명으로 오인하므로 사용하지 않는다.
             if not bool(debug.get("queryConfirmed")):
                 return ([], "msearch_query_search_not_confirmed", debug)
@@ -2747,7 +2747,7 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
                       const addItem = (item, raw) => {
                         if (!item || typeof item !== 'object') return;
                         if (String(item.collection || '') !== 'product') return;
-                        if (String(item.themeSource || '') !== 'lexical') return;
+                        if (!String(item.themeSource || '').split(',').some((token) => /^lex(?:ical)?(?::\\d+)?$/i.test(token.trim()))) return;
                         if (item.adId) return;
                         const rank = Number(item.rank || item.rankNo || item.ranking || 0);
                         if (!Number.isFinite(rank) || rank <= 0 || rank > maxCount) return;
@@ -3047,7 +3047,7 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
                   const addItem = (item, raw) => {
                     if (!item || typeof item !== 'object') return;
                     if (String(item.collection || '') !== 'product') return;
-                    if (String(item.themeSource || '') !== 'lexical') return;
+                    if (!String(item.themeSource || '').split(',').some((token) => /^lex(?:ical)?(?::\\d+)?$/i.test(token.trim()))) return;
                     if (item.adId) return;
                     const rank = Number(item.rank || item.rankNo || item.ranking || 0);
                     if (!Number.isFinite(rank) || rank <= 0 || rank > maxCount) return;

@@ -43,7 +43,7 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         self.assertIn("captchaTabKeptOpen", block)
         self.assertIn("queryConfirmed", block)
         self.assertIn("String(item.collection || '') !== 'product'", block)
-        self.assertIn("String(item.themeSource || '') !== 'lexical'", block)
+        self.assertIn("String(item.themeSource || '').split(',').some((token) => /^lex(?:ical)?(?::\\\\d+)?$/i.test(token.trim()))", block)
         self.assertIn("if (item.adId) return;", block)
         self.assertIn("const title = clean(item.productTitle || item.productName || '');", block)
         self.assertIn("msearch_lexical_product_top40", block)
@@ -63,7 +63,7 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         self.assertIn("msearch_mobile_search_restricted_or_captcha", block)
         self.assertIn("captchaTabKeptOpen", block)
         self.assertIn("String(item.collection || '') !== 'product'", block)
-        self.assertIn("String(item.themeSource || '') !== 'lexical'", block)
+        self.assertIn("String(item.themeSource || '').split(',').some((token) => /^lex(?:ical)?(?::\\\\d+)?$/i.test(token.trim()))", block)
         self.assertIn("if (item.adId) return;", block)
         self.assertNotIn("page.keyboard.type", block)
         self.assertNotIn("msearch_keyboard_search_not_confirmed", block)
@@ -156,6 +156,25 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
             self.assertIn("_pw_pick_seo_page(ctx, debug)", block)
             self.assertIn("[403, 418, 429].includes(res.status)", block)
             self.assertIn('"msearch_blocked_or_captcha"', block)
+
+    def test_seo_top40_lexical_filter_accepts_multi_source_theme_values(self):
+        import re
+
+        source = Path(main.__file__).read_text(encoding="utf-8-sig", errors="ignore")
+        for name in ("_shopping_top_titles_via_playwright", "_shopping_top_products_via_msearch_playwright"):
+            start = source.index(f"def {name}")
+            block = source[start : source.index("\ndef ", start + 10)]
+            m = re.search(r"\.some\(\(token\) => /(.+?)/i\.test\(token\.trim\(\)\)\)", block)
+            self.assertIsNotNone(m, name)
+            pattern = re.compile(m.group(1).replace("\\\\", "\\"), re.I)
+
+            def is_lexical(value: str) -> bool:
+                return any(pattern.match(token.strip()) for token in value.split(","))
+
+            for value in ("lexical", "lex:1", "lex:56", "lex:1,vec:1", "vec:3, lex:2"):
+                self.assertTrue(is_lexical(value), f"{name}:{value}")
+            for value in ("", "ad", "lexicalx", "plex:1", "vec:2", "vec:1,vec:2"):
+                self.assertFalse(is_lexical(value), f"{name}:{value}")
 
     def test_title_optimizer_filters_non_shopping_and_category_mismatch_keywords(self):
         self.assertEqual(

@@ -86,7 +86,7 @@ class HashtagSeoFastExtractTest(unittest.TestCase):
         self.assertIn("https://msearch.shopping.naver.com/search", product_source)
         self.assertIn("page.keyboard.type", product_source)
         self.assertIn("String(item.collection || '') !== 'product'", product_source)
-        self.assertIn("String(item.themeSource || '') !== 'lexical'", product_source)
+        self.assertIn("String(item.themeSource || '').split(',').some((token) => /^lex(?:ical)?(?::\\\\d+)?$/i.test(token.trim()))", product_source)
         self.assertIn("if (item.adId) return;", product_source)
         self.assertIn("manuTag", product_source)
         self.assertIn("_shopping_top_products_via_msearch_playwright", audit_source)
