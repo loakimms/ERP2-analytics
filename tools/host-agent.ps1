@@ -70,8 +70,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.27-rank-tab-front"
-$AgentManageNo = "20261127-1000"
+$AgentVersion = "2026.11.27-input-tab-front"
+$AgentManageNo = "20261127-1500"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 $MenuSyncSupported = $HostAgentInstallMode -eq "repo"
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
@@ -1116,6 +1116,7 @@ function Invoke-CdpPageCommand([int]$port, [string]$method, [hashtable]$params, 
 }
 
 function Invoke-CdpTrustedTextInput([int]$port, [string]$Text, [int]$DelayMs = 90) {
+	$null = Restore-HostChromeWindowForInput -Page (Get-CdpPage -port $port)
 	Invoke-CdpPageCommand -port $port -method "Input.dispatchKeyEvent" -params @{
 		type = "keyDown"; key = "Control"; code = "ControlLeft"; windowsVirtualKeyCode = 17; nativeVirtualKeyCode = 17; modifiers = 2
 	} -id 9301 -timeoutMs 5000 | Out-Null
@@ -1166,22 +1167,13 @@ function Invoke-CdpTrustedTextInput([int]$port, [string]$Text, [int]$DelayMs = 9
 }
 
 function Invoke-CdpTrustedMouseClick([int]$port, [double]$X, [double]$Y) {
-	Invoke-CdpPageCommand -port $port -method "Input.dispatchMouseEvent" -params @{
-		type = "mouseMoved"; x = $X; y = $Y; button = "none"; buttons = 0
-	} -id 9311 -timeoutMs 5000 | Out-Null
-	Start-Sleep -Milliseconds 80
-	Invoke-CdpPageCommand -port $port -method "Input.dispatchMouseEvent" -params @{
-		type = "mousePressed"; x = $X; y = $Y; button = "left"; buttons = 1; clickCount = 1
-	} -id 9312 -timeoutMs 5000 | Out-Null
-	Start-Sleep -Milliseconds 120
-	Invoke-CdpPageCommand -port $port -method "Input.dispatchMouseEvent" -params @{
-		type = "mouseReleased"; x = $X; y = $Y; button = "left"; buttons = 0; clickCount = 1
-	} -id 9313 -timeoutMs 5000 | Out-Null
+	Invoke-CdpTrustedMouseClickOnPage -Page (Get-CdpPage -port $port) -X $X -Y $Y
 }
 
 function Invoke-CdpTrustedMouseClickOnPage($Page, [double]$X, [double]$Y) {
 	$wsUrl = [string]($Page.webSocketDebuggerUrl ?? "")
 	if ([string]::IsNullOrWhiteSpace($wsUrl)) { throw "cdp_websocket_not_found" }
+	$null = Restore-HostChromeWindowForInput -Page $Page
 	Invoke-CdpJsonCommand -wsUrl $wsUrl -method "Input.dispatchMouseEvent" -params @{
 		type = "mouseMoved"; x = $X; y = $Y; button = "none"; buttons = 0
 	} -id 9321 -timeoutMs 5000 | Out-Null

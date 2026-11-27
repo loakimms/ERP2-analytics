@@ -2408,6 +2408,145 @@ def _extract_products_with_tags_from_shopping_search_html(*, html_text: str) -> 
     # __NEXT_DATA__의 구조가 바뀌어도 기존 walker가 상품 dict를 찾아내도록 재사용한다.
     return _extract_products_with_tags_from_shopping_api_response(data)
 
+NAVER_MOBILE_HOME_URL = "https://m.naver.com/"
+
+_SEO_ENTRY_CAPTCHA_RE = r"보안\s*확인|자동입력|captcha|캡차|로봇이\s*아닙니다|접속이\s*제한|접속이\s*일시적으로\s*제한|비정상적인\s*접근"
+
+# 누를 요소를 window.__erp2SeoClickTarget 에 기억한 뒤, 멈춘 상태로 그 좌표 맨 위에 있을 때만 좌표를 돌려준다.
+_SEO_ENTRY_VERIFY_JS = """async () => {
+  const t = window.__erp2SeoClickTarget;
+  if (!t || !t.isConnected) return { ok: false, reason: 'target_missing' };
+  const center = () => { const r = t.getBoundingClientRect(); return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, w: r.width, h: r.height }; };
+  const a = center();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const b = center();
+  if (b.w <= 0 || b.h <= 0) return { ok: false, reason: 'target_hidden' };
+  if (Math.abs(a.x - b.x) > 1 || Math.abs(a.y - b.y) > 1) return { ok: false, reason: 'target_moving' };
+  if (b.x < 0 || b.y < 0 || b.x > window.innerWidth || b.y > window.innerHeight) return { ok: false, reason: 'target_offscreen' };
+  const el = document.elementFromPoint(b.x, b.y);
+  if (!el || !(el === t || t.contains(el))) return { ok: false, reason: 'target_covered' };
+  return { ok: true, x: b.x, y: b.y };
+}"""
+
+_SEO_ENTRY_FIND_INPUT_JS = """(captchaRe) => {
+  const compact = (v) => String(v || '').replace(/\\s+/g, ' ').trim();
+  if (new RegExp(captchaRe, 'i').test(compact(document.body?.innerText || '').slice(0, 2000))) return { ok: false, fatal: true, reason: 'naver_home_restricted_or_captcha' };
+  const visible = (el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 40 && r.height > 12 && r.bottom > 0 && r.top < window.innerHeight; };
+  const onTop = (el) => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return !!top && (top === el || el.contains(top)); };
+  const inputs = Array.from(document.querySelectorAll('input'))
+    .filter((el) => !el.disabled && /^(text|search)?$/i.test(String(el.getAttribute('type') || '')) && visible(el) && onTop(el))
+    .map((el) => { const label = compact([el.getAttribute('name'), el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.className].join(' ')); let score = 0; if (el.getAttribute('name') === 'query') score += 2000; if (/검색|search|query|sch_input/i.test(label)) score += 1000; if (el.getBoundingClientRect().top < window.innerHeight * 0.3) score += 200; return { el, score }; })
+    .filter((x) => x.score >= 1000).sort((a, b) => b.score - a.score);
+  if (!inputs.length) return { ok: false, fatal: false, reason: 'naver_home_search_input_not_found' };
+  window.__erp2SeoClickTarget = inputs[0].el;
+  return { ok: true, focused: document.activeElement === inputs[0].el && !inputs[0].el.readOnly };
+}"""
+
+_SEO_ENTRY_SHOPPING_TAB_JS = """({ kw, captchaRe }) => {
+  const compact = (v) => String(v || '').replace(/\\s+/g, ' ').trim();
+  const normalize = (v) => compact(v).toLowerCase();
+  if (new RegExp(captchaRe, 'i').test(compact(document.body?.innerText || '').slice(0, 2000))) return { ok: false, fatal: true, reason: 'naver_search_restricted_or_captcha' };
+  const onResult = /(^|\\.)m\\.search\\.naver\\.com$/i.test(location.hostname || '') && normalize(new URLSearchParams(location.search || '').get('query')) === normalize(kw);
+  if (!onResult) return { ok: false, waiting: true, reason: 'naver_integrated_search_not_ready' };
+  const link = Array.from(document.querySelectorAll('a[href]')).find((a) => {
+    if (compact(a.innerText) !== '쇼핑') return false;
+    try { const u = new URL(a.href); return u.hostname === 'msearch.shopping.naver.com' && /^\\/search\\/all\\/?$/.test(u.pathname) && normalize(u.searchParams.get('query')) === normalize(kw); } catch (_) { return false; }
+  });
+  if (!link) return { ok: false, fatal: false, reason: 'naver_shopping_tab_not_found' };
+  if (String(link.target || '').toLowerCase() === '_blank') return { ok: false, fatal: false, reason: 'naver_shopping_tab_new_window' };
+  try { link.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+  window.__erp2SeoClickTarget = link;
+  return { ok: true };
+}"""
+
+
+def _pw_click_verified_target(page) -> str | None:
+    """window.__erp2SeoClickTarget 이 확인될 때만 실제 마우스로 누른다. 확인되지 않으면 누르지 않고 이유를 돌려준다."""
+    reason = "target_missing"
+    for _ in range(4):
+        try:
+            check = page.evaluate(_SEO_ENTRY_VERIFY_JS)
+        except Exception as e:
+            check = {"ok": False, "reason": f"evaluate_failed:{type(e).__name__}"}
+        if isinstance(check, dict) and check.get("ok"):
+            page.mouse.click(float(check.get("x") or 0), float(check.get("y") or 0))
+            return None
+        reason = str((check or {}).get("reason") or "target_unverified") if isinstance(check, dict) else "target_unverified"
+        if reason == "target_missing":
+            break
+        page.wait_for_timeout(250)
+    return reason
+
+
+def _pw_open_msearch_via_naver_home(page, keyword: str, debug: dict) -> str | None:
+    """
+    순위 수집과 같은 경로로 쇼핑 검색 결과에 들어간다: 네이버 모바일 첫 화면 → 검색 → 통합검색의 '쇼핑' 탭.
+    쇼핑 검색 주소로 직접 이동하지 않는다(직접 이동은 보안 확인 화면을 부른다).
+    성공하면 None, 실패하면 이유 문자열. 보안 확인 화면이면 'captcha' 가 포함된 이유를 돌려주고 우회하지 않는다.
+    """
+    debug["source"] = "naver_home_integrated_search"
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    page.goto(NAVER_MOBILE_HOME_URL, wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_timeout(random.randint(2500, 4000))
+
+    found = page.evaluate(_SEO_ENTRY_FIND_INPUT_JS, _SEO_ENTRY_CAPTCHA_RE)
+    if not isinstance(found, dict) or not found.get("ok"):
+        return str((found or {}).get("reason") or "naver_home_search_input_not_found") if isinstance(found, dict) else "naver_home_search_input_not_found"
+    err = _pw_click_verified_target(page)
+    if err:
+        return f"naver_home_search_click_unverified:{err}"
+    page.wait_for_timeout(600)
+    # 첫 화면 검색창은 누르면 진짜 입력창이 따로 열린다. 초점이 입력창에 없으면 열린 입력창을 다시 찾아 누른다.
+    focused = page.evaluate("() => { const el = document.activeElement; return !!el && el.tagName === 'INPUT' && !el.readOnly && !el.disabled; }")
+    if not focused:
+        found = page.evaluate(_SEO_ENTRY_FIND_INPUT_JS, _SEO_ENTRY_CAPTCHA_RE)
+        if not isinstance(found, dict) or not found.get("ok"):
+            return "naver_home_search_input_not_found"
+        err = _pw_click_verified_target(page)
+        if err:
+            return f"naver_home_search_click_unverified:{err}"
+        page.wait_for_timeout(300)
+
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Backspace")
+    page.keyboard.type(keyword, delay=random.randint(60, 120))
+    page.wait_for_timeout(random.randint(300, 700))
+    typed = page.evaluate(
+        "(kw) => { const n = (v) => String(v || '').replace(/\\s+/g, ' ').trim().toLowerCase(); const el = document.activeElement; return !!el && 'value' in el && n(el.value) === n(kw); }",
+        keyword,
+    )
+    if not typed:
+        return "naver_home_search_input_value_mismatch"
+    page.keyboard.press("Enter")
+
+    tab = None
+    for _ in range(15):
+        page.wait_for_timeout(700)
+        try:
+            tab = page.evaluate(_SEO_ENTRY_SHOPPING_TAB_JS, {"kw": keyword, "captchaRe": _SEO_ENTRY_CAPTCHA_RE})
+        except Exception:
+            tab = None
+        if isinstance(tab, dict) and (tab.get("ok") or tab.get("fatal")):
+            break
+    if not isinstance(tab, dict) or not tab.get("ok"):
+        return str((tab or {}).get("reason") or "naver_integrated_search_not_ready") if isinstance(tab, dict) else "naver_integrated_search_not_ready"
+    page.wait_for_timeout(random.randint(800, 1500))
+    err = _pw_click_verified_target(page)
+    if err:
+        return f"naver_shopping_tab_click_unverified:{err}"
+    for _ in range(20):
+        page.wait_for_timeout(500)
+        try:
+            if "msearch.shopping.naver.com" in str(page.url or ""):
+                return None
+        except Exception:
+            pass
+    return "naver_shopping_tab_not_opened"
+
+
 def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tuple[list[str], str | None, dict]:
     """
     '쿼리 포함 URL'로 모바일 쇼핑 검색 페이지를 열어 세션을 확보하고,
@@ -2434,8 +2573,7 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
         close_after = True
         keep_open_for_user = False
         try:
-            # 오가닉 순위 수집기와 같은 모바일 msearch 결과 URL을 직접 연다.
-            # 기존 keyboard 입력 방식은 검색어 반영 실패와 캡차 탭 자동 닫힘 혼동을 만들 수 있었다.
+            # 오가닉 순위 수집기와 같은 경로(네이버 첫 화면 → 검색 → 쇼핑 탭)로 msearch 결과에 들어간다.
             try:
                 for p in list(getattr(ctx, "pages", []) or []):
                     try:
@@ -2450,14 +2588,17 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
             if page is None:
                 page = ctx.new_page()
                 close_after = True
-            search_url = "https://msearch.shopping.naver.com/search/all?" + urllib.parse.urlencode({"query": q})
-            debug["searchUrl"] = search_url
-            debug["source"] = "msearch_direct_query"
             debug["reusedMsearchTab"] = not close_after
             try:
-                page.goto(search_url, wait_until="domcontentloaded", timeout=60000)
-            except Exception:
-                pass
+                entry_err = _pw_open_msearch_via_naver_home(page, q, debug)
+            except Exception as e:
+                entry_err = f"naver_home_entry_failed:{type(e).__name__}"
+            if entry_err:
+                debug["entryError"] = entry_err
+                if "captcha" in entry_err:
+                    keep_open_for_user = True
+                    debug["captchaTabKeptOpen"] = True
+                return ([], entry_err, debug)
             try:
                 page.wait_for_load_state("networkidle", timeout=10000)
             except Exception:
@@ -2680,7 +2821,7 @@ def _shopping_top_titles_via_playwright(*, keyword: str, limit: int = 40) -> tup
 
     # msearch 검색은 오가닉 Top40 상품명만 의미가 있으므로, msearch 단계 오류를 shop.json 결과로 덮어쓰지 않는다.
     # 대체 결과를 채우면 광고/정렬 기준이 다른 상품명이 소재명 분석에 섞일 수 있다.
-    if err and str(err).startswith("msearch_"):
+    if err and str(err).startswith(("msearch_", "naver_")):
         return titles, err, dbg
 
     # Playwright 자체 실패 시 shop.json(OpenAPI) fallback (캡차가 필요한 환경에서도 최소 분석 가능)
@@ -2735,14 +2876,17 @@ def _shopping_top_products_via_msearch_playwright(*, keyword: str, limit: int = 
             if page is None:
                 page = ctx.new_page()
                 close_after = True
-            search_url = "https://msearch.shopping.naver.com/search/all?" + urllib.parse.urlencode({"query": q})
-            debug["searchUrl"] = search_url
-            debug["source"] = "msearch_direct_query"
             debug["reusedMsearchTab"] = not close_after
             try:
-                page.goto(search_url, wait_until="domcontentloaded", timeout=60000)
-            except Exception:
-                pass
+                entry_err = _pw_open_msearch_via_naver_home(page, q, debug)
+            except Exception as e:
+                entry_err = f"naver_home_entry_failed:{type(e).__name__}"
+            if entry_err:
+                debug["entryError"] = entry_err
+                if "captcha" in entry_err:
+                    keep_open_for_user = True
+                    debug["captchaTabKeptOpen"] = True
+                return ([], entry_err, debug)
             try:
                 page.wait_for_load_state("networkidle", timeout=10000)
             except Exception:
@@ -68253,6 +68397,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.11.27-rank-tab-front", "20261127-1000"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.11.27-input-tab-front", "20261127-1500"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }

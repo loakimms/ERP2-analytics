@@ -35,9 +35,9 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         start = source.index("def _shopping_top_titles_via_playwright")
         end = source.index("def _score_to_1_10_from_rank", start)
         block = source[start:end]
-        self.assertIn("https://msearch.shopping.naver.com/search", block)
-        self.assertIn("https://msearch.shopping.naver.com/search/all?", block)
-        self.assertIn("msearch_direct_query", block)
+        self.assertIn("_pw_open_msearch_via_naver_home(page, q, debug)", block)
+        self.assertNotIn("page.goto(search_url", block)
+        self.assertNotIn("msearch_direct_query", block)
         self.assertIn("msearch_query_search_not_confirmed", block)
         self.assertIn("msearch_mobile_search_restricted_or_captcha", block)
         self.assertIn("captchaTabKeptOpen", block)
@@ -47,17 +47,18 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         self.assertIn("if (item.adId) return;", block)
         self.assertIn("const title = clean(item.productTitle || item.productName || '');", block)
         self.assertIn("msearch_lexical_product_top40", block)
-        self.assertIn('str(err).startswith("msearch_")', block)
+        self.assertIn('str(err).startswith(("msearch_", "naver_"))', block)
         self.assertNotIn("https://search.shopping.naver.com/search/all?", block)
         self.assertNotIn("domExtractedTitles", block)
 
-    def test_hashtag_audit_top_products_use_msearch_direct_query(self):
+    def test_hashtag_audit_top_products_enter_msearch_via_naver_home(self):
         source = Path(main.__file__).read_text(encoding="utf-8-sig", errors="ignore")
         start = source.index("def _shopping_top_products_via_msearch_playwright")
         end = source.index("def _score_to_1_10_from_rank", start)
         block = source[start:end]
-        self.assertIn("https://msearch.shopping.naver.com/search/all?", block)
-        self.assertIn("msearch_direct_query", block)
+        self.assertIn("_pw_open_msearch_via_naver_home(page, q, debug)", block)
+        self.assertNotIn("page.goto(search_url", block)
+        self.assertNotIn("msearch_direct_query", block)
         self.assertIn("msearch_query_search_not_confirmed", block)
         self.assertIn("msearch_mobile_search_restricted_or_captcha", block)
         self.assertIn("captchaTabKeptOpen", block)
@@ -67,6 +68,30 @@ class TestShoppingRankCollectorResilience(unittest.TestCase):
         self.assertNotIn("page.keyboard.type", block)
         self.assertNotIn("msearch_keyboard_search_not_confirmed", block)
         self.assertNotIn("https://search.shopping.naver.com/search/all?", block)
+
+    def test_seo_msearch_entry_goes_through_naver_home_and_shopping_tab(self):
+        source = Path(main.__file__).read_text(encoding="utf-8-sig", errors="ignore")
+        start = source.index("def _pw_open_msearch_via_naver_home")
+        end = source.index("def _shopping_top_titles_via_playwright", start)
+        block = source[start:end]
+        self.assertIn("page.goto(NAVER_MOBILE_HOME_URL", block)
+        self.assertNotIn("msearch.shopping.naver.com/search/all?", block)
+        self.assertIn("_SEO_ENTRY_SHOPPING_TAB_JS", block)
+        self.assertIn("_pw_click_verified_target(page)", block)
+        self.assertIn("naver_home_search_input_value_mismatch", block)
+        self.assertEqual(main.NAVER_MOBILE_HOME_URL, "https://m.naver.com/")
+        self.assertIn("elementFromPoint", main._SEO_ENTRY_VERIFY_JS)
+        self.assertNotIn(".focus()", main._SEO_ENTRY_FIND_INPUT_JS)
+        self.assertIn("'_blank'", main._SEO_ENTRY_SHOPPING_TAB_JS)
+
+    def test_seo_verified_click_refuses_unverified_target(self):
+        page = MagicMock()
+        page.evaluate.return_value = {"ok": False, "reason": "target_covered"}
+        self.assertEqual(main._pw_click_verified_target(page), "target_covered")
+        page.mouse.click.assert_not_called()
+        page.evaluate.return_value = {"ok": True, "x": 10, "y": 20}
+        self.assertIsNone(main._pw_click_verified_target(page))
+        page.mouse.click.assert_called_once_with(10.0, 20.0)
 
     def test_title_optimizer_filters_non_shopping_and_category_mismatch_keywords(self):
         self.assertEqual(
