@@ -287,7 +287,9 @@ function getOrCreateCollectorDeviceId(): string {
 	}
 }
 
-function getCollectorWorkerDeviceId(): string {
+function getCollectorWorkerDeviceId(ownerDeviceId?: string): string {
+	const scoped = String(ownerDeviceId || '').trim();
+	if (scoped.startsWith('settings-data-collection:')) return scoped.slice(0, 120);
 	try {
 		const host = String(window.location.hostname || 'unknown').replace(/[^A-Za-z0-9_.:-]+/g, '-').slice(0, 48);
 		return `settings-data-collection:${host}`.slice(0, 80);
@@ -1543,7 +1545,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	const [gfaBusy, setGfaBusy] = useState(false);
 	const [gfaMessage, setGfaMessage] = useState<string | null>(null);
 	const collectorDeviceId = useMemo(() => getOrCreateCollectorDeviceId(), []);
-	const collectorWorkerDeviceId = useMemo(() => getCollectorWorkerDeviceId(), []);
+	const collectorWorkerDeviceId = useMemo(() => getCollectorWorkerDeviceId(collectorDeviceId), [collectorDeviceId]);
 	const accessMode = useMemo(() => detectAccessMode(apiBaseUrl), [apiBaseUrl]);
 	const accessModeLabel = accessMode === 'local' ? '로컬 접속' : accessMode === 'nas' ? 'NAS 접속' : '접속 환경 확인 불가';
 

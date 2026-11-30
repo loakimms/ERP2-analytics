@@ -68079,12 +68079,12 @@ def _collector_orchestration_is_reopenable(row: CollectionJobRun | None) -> bool
     if status == "CANCELLED" and error == "daily_reset":
         # Late Host Agent /results after midnight reset should still be accepted.
         return True
-    if status == "FAILED" and error in {"api_restart", "no_db_rows_saved"}:
+    if status == "FAILED" and error in {"api_restart", "no_db_rows_saved", "login_required"}:
         return True
     detail = _collection_json_loads(getattr(row, "detail_json", None)) or {}
     if isinstance(detail, dict) and detail.get("api_restart_pending"):
         return True
-    if status == "FAILED" and str(detail.get("error") or "").strip().lower() in {"api_restart", "no_db_rows_saved"}:
+    if status == "FAILED" and str(detail.get("error") or "").strip().lower() in {"api_restart", "no_db_rows_saved", "login_required"}:
         return True
     return False
 
@@ -68148,7 +68148,7 @@ def _restore_collector_job_into_memory(db: Session, job_id: str) -> dict | None:
             return PAGE_METRICS_COLLECTOR_JOBS[job_id0]
     if not _collector_orchestration_is_reopenable(row):
         return None
-    if (status == "FAILED" and error in {"api_restart", "no_db_rows_saved"}) or (
+    if (status == "FAILED" and error in {"api_restart", "no_db_rows_saved", "login_required"}) or (
         status == "CANCELLED" and error == "daily_reset"
     ):
         detail["api_restart_pending"] = True if error != "daily_reset" else detail.get("api_restart_pending")
@@ -68591,16 +68591,10 @@ def _collector_device_matches(created_by_device_id: str, requested_device_id: st
         return True
     if created == requested:
         return True
-    # Host Agent workers may restart with the stable base ID while the UI uses
-    # a browser-scoped ID. Keep compatibility limited to this collector family.
+    # Browser-scoped jobs must stay on the exact PC/browser that created them.
+    # A shared host-only worker ID can otherwise let another PC claim the job.
     base = "settings-data-collection"
-    if requested == base and created.startswith(base + ":"):
-        return True
     if created == base and requested.startswith(base + ":"):
-        return True
-    if requested.startswith(base + ":") and created.startswith(requested + ":"):
-        return True
-    if created.startswith(base + ":") and requested.startswith(created + ":"):
         return True
     return False
 

@@ -135,6 +135,20 @@ class CollectorCapabilityGuardTest(unittest.TestCase):
         self.assertEqual(togle["mode"], "sales_togle_product_stats_cdp")
         self.assertEqual(togle["status"], "CLAIMED")
 
+    def test_scoped_collector_job_is_not_claimed_by_shared_worker_id(self) -> None:
+        headers = _release_headers(*ONLINE_SALES_APPROVED)
+        scoped_device = "settings-data-collection:192.168.0.50:browser-a"
+        shared_worker = "settings-data-collection:192.168.0.50"
+        self._create_collector_job("sales_togle_product_stats_cdp", "https://www.togle.io/app/orders/process/sent", scoped_device)
+
+        shared = self._poll(headers, device=shared_worker)
+        self.assertEqual(shared["status"], "EMPTY")
+        self.assertIsNone(shared["job_id"])
+
+        scoped = self._poll(headers, device=scoped_device)
+        self.assertEqual(scoped["mode"], "sales_togle_product_stats_cdp")
+        self.assertEqual(scoped["status"], "CLAIMED")
+
     def test_previous_host_agent_still_supports_online_sales_cdp_jobs(self) -> None:
         headers = _release_headers(*ONLINE_SALES_PREVIOUS_APPROVED)
         self._create_collector_job("sales_coupang_wing_metrics_cdp", "https://wing.coupang.com/tenants/business-insight/sales-analysis", DEVICE)
