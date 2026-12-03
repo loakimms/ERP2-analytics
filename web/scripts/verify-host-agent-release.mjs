@@ -6,6 +6,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(webRoot, '..');
 
+// The web image build copies only web/. With any repository marker next to web/, missing or
+// differing sources outside web/ must fail; only a web-only context skips those comparisons.
+const repoMarkers = ['.git', 'api', 'tools', 'scripts'].filter((name) => fs.existsSync(path.join(repoRoot, name)));
+const fullRepo = repoMarkers.length > 0;
+if (!fullRepo) {
+	console.warn(
+		'[verify-host-agent-release] web-only build context (no .git/api/tools/scripts next to web): skipped comparisons against tools/host-agent.ps1 and scripts/menu-sync-*.ps1; installer checks still run.',
+	);
+}
+
 function read(relPath) {
 	const candidates = [
 		path.join(repoRoot, relPath),
@@ -71,6 +81,7 @@ try {
 		],
 	);
 } catch (e) {
+	if (fullRepo) throw e;
 	console.warn(`[verify-host-agent-release] tools/host-agent.ps1 unavailable; checked UI and bundled NAS installer only. ${e.message}`);
 }
 
@@ -89,13 +100,15 @@ function extractRegion(source, label, name) {
 	return match[1].replace(/\r\n/g, '\n');
 }
 
-const agentSourceForGuard = read('tools/host-agent.ps1');
-checks.push(
-	[
+const installerGuard = extractRegion(installerText, 'installer', 'HOST_AGENT_LIFECYCLE_GUARD');
+if (fullRepo) {
+	checks.push([
 		'lifecycle guard block',
-		extractRegion(installerText, 'installer', 'HOST_AGENT_LIFECYCLE_GUARD'),
-		extractRegion(agentSourceForGuard, 'agent', 'HOST_AGENT_LIFECYCLE_GUARD'),
-	],
+		installerGuard,
+		extractRegion(read('tools/host-agent.ps1'), 'agent', 'HOST_AGENT_LIFECYCLE_GUARD'),
+	]);
+}
+checks.push(
 	[
 		'embedded menu_sync_disabled_by_policy',
 		embeddedAgentText.includes('menu_sync_disabled_by_policy') ? 'present' : 'missing',
@@ -128,10 +141,17 @@ const bundleBase64 = bundleRegion.match(/@'\n([A-Za-z0-9+/=\n]+)\n'@/);
 if (!bundleBase64) throw new Error('[verify-host-agent-release] menu sync script bundle is missing');
 const bundle = JSON.parse(Buffer.from(bundleBase64[1].replace(/\s+/g, ''), 'base64').toString('utf8'));
 for (const name of menuSyncScriptNames) {
-	const repoBytes = fs.readFileSync(path.join(repoRoot, 'scripts', name));
 	const bundled = Buffer.from(String(bundle?.files?.[name] || ''), 'base64');
+	if (fullRepo) {
+		const repoBytes = fs.readFileSync(path.join(repoRoot, 'scripts', name));
+		checks.push([`menu sync script bytes ${name}`, bundled.equals(repoBytes) ? 'match' : 'mismatch', 'match']);
+	}
 	checks.push(
-		[`menu sync script bytes ${name}`, bundled.equals(repoBytes) ? 'match' : 'mismatch', 'match'],
+		[
+			`menu sync script present ${name}`,
+			bundled.length > 0 ? 'present' : 'missing',
+			'present',
+		],
 		[
 			`menu sync script stub ${name}`,
 			bundled.toString('utf8').includes('not_supported_in_standalone_host_agent') ? 'present' : 'absent',
