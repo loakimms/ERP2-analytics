@@ -68452,6 +68452,12 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.11.27-input-tab-front", "20261127-1500"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
+    ("2026.12.02-single-agent-d1", "20261202-2330"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.12.03-single-agent-d1-nb", "20261203-1330"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}

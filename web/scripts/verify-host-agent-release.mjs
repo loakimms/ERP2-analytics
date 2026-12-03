@@ -74,6 +74,81 @@ try {
 	console.warn(`[verify-host-agent-release] tools/host-agent.ps1 unavailable; checked UI and bundled NAS installer only. ${e.message}`);
 }
 
+const menuSyncScriptNames = [
+	'menu-sync-local-export.ps1',
+	'menu-sync-nas-push.ps1',
+	'menu-sync-nas-import.ps1',
+	'menu-sync-db-reconcile.ps1',
+	'menu-sync-tracking-gap-analyze.ps1',
+	'menu-sync-tracking-gap-push.ps1',
+];
+
+function extractRegion(source, label, name) {
+	const match = source.match(new RegExp(`# >>> ${name}\\r?\\n([\\s\\S]*?)\\r?\\n# <<< ${name}`));
+	if (!match) throw new Error(`[verify-host-agent-release] Missing ${label} region ${name}`);
+	return match[1].replace(/\r\n/g, '\n');
+}
+
+const agentSourceForGuard = read('tools/host-agent.ps1');
+checks.push(
+	[
+		'lifecycle guard block',
+		extractRegion(installerText, 'installer', 'HOST_AGENT_LIFECYCLE_GUARD'),
+		extractRegion(agentSourceForGuard, 'agent', 'HOST_AGENT_LIFECYCLE_GUARD'),
+	],
+	[
+		'embedded menu_sync_disabled_by_policy',
+		embeddedAgentText.includes('menu_sync_disabled_by_policy') ? 'present' : 'missing',
+		'present',
+	],
+	[
+		'embedded downgrade_not_allowed',
+		embeddedAgentText.includes('downgrade_not_allowed') ? 'present' : 'missing',
+		'present',
+	],
+	[
+		'installer policy default OFF',
+		installerText.includes('{"schemaVersion":1,"menuSyncEnabled":false}') ? 'present' : 'missing',
+		'present',
+	],
+	[
+		'installer policy ON literal',
+		/menuSyncEnabled"\s*:\s*true/.test(installerText) ? 'present' : 'absent',
+		'absent',
+	],
+	[
+		'installer menu sync stub variable',
+		installerText.includes('$unsupportedMenuSyncScript') ? 'present' : 'absent',
+		'absent',
+	],
+);
+
+const bundleRegion = extractRegion(installerText, 'installer', 'MENU_SYNC_SCRIPTS_BUNDLE');
+const bundleBase64 = bundleRegion.match(/@'\n([A-Za-z0-9+/=\n]+)\n'@/);
+if (!bundleBase64) throw new Error('[verify-host-agent-release] menu sync script bundle is missing');
+const bundle = JSON.parse(Buffer.from(bundleBase64[1].replace(/\s+/g, ''), 'base64').toString('utf8'));
+for (const name of menuSyncScriptNames) {
+	const repoBytes = fs.readFileSync(path.join(repoRoot, 'scripts', name));
+	const bundled = Buffer.from(String(bundle?.files?.[name] || ''), 'base64');
+	checks.push(
+		[`menu sync script bytes ${name}`, bundled.equals(repoBytes) ? 'match' : 'mismatch', 'match'],
+		[
+			`menu sync script stub ${name}`,
+			bundled.toString('utf8').includes('not_supported_in_standalone_host_agent') ? 'present' : 'absent',
+			'absent',
+		],
+	);
+}
+
+const updateStart = installerText.indexOf('$updateScript = @"');
+const updateEnd = updateStart >= 0 ? installerText.indexOf('"@', updateStart + 20) : -1;
+const updateScript = updateStart >= 0 && updateEnd > updateStart ? installerText.slice(updateStart, updateEnd) : '';
+checks.push(
+	['updater does not pass AllowDowngrade', updateScript.includes('AllowDowngrade') ? 'present' : 'absent', 'absent'],
+	['updater defers exit 75', updateScript.includes('installer_exit_75') ? 'present' : 'missing', 'present'],
+	['updater skips downgrade', updateScript.includes('skip: downgrade') ? 'present' : 'missing', 'present'],
+);
+
 const failures = checks.filter(([, actual, expected]) => actual !== expected);
 if (failures.length > 0) {
 	for (const [label, actual, expected] of failures) {

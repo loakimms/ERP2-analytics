@@ -7,7 +7,6 @@ import { assertNasAccessAllowed } from '../analyticsApiConfig';
 
 const HOST_AGENT_ORIGIN = CONFIGURED_HOST_AGENT_ORIGIN;
 const HOST_AGENT_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start';
-const HOST_AGENT_REPO_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start?mode=repo';
 const COLLECTION_DATA_CHANGED_EVENT = 'erp2-analytics:collection-data-changed';
 const COLLECTION_DATA_CHANGED_STORAGE_KEY = 'erp2-analytics.collectionDataChangedAt';
 
@@ -105,6 +104,10 @@ type HostAgentVersionInfo = {
 	collectorManageNo?: string | null;
 	installMode?: string | null;
 	menuSyncSupported?: boolean | null;
+	menuSyncPolicy?: string | null;
+	menuSyncPolicyDetail?: string | null;
+	menuSyncScripts?: string | null;
+	menuSyncRunning?: boolean | null;
 	capabilities?: {
 		menuSync?: boolean | null;
 		collector?: boolean | null;
@@ -247,11 +250,54 @@ function isRequiredHostAgentVersion(info: HostAgentVersionInfo | null): boolean 
 	return version === REQUIRED_HOST_AGENT_VERSION && manageNo === normalizeManageNo(REQUIRED_HOST_AGENT_MANAGE_NO);
 }
 
+function hasMenuSyncPolicyField(info: HostAgentVersionInfo | null): boolean {
+	if (!info || info.menuSyncPolicy == null) return false;
+	return String(info.menuSyncPolicy).trim() !== '';
+}
+
 function supportsMenuSync(info: HostAgentVersionInfo | null): boolean {
 	if (!info) return false;
+	if (hasMenuSyncPolicyField(info)) return info.menuSyncSupported === true;
 	if (info.menuSyncSupported === true) return true;
 	if (info.capabilities?.menuSync === true) return true;
 	return String(info.installMode || '').trim() === 'repo';
+}
+
+function createMenuSyncRequestId(): string {
+	try {
+		const uuid = globalThis.crypto?.randomUUID?.();
+		if (uuid) return `ui-${uuid}`;
+	} catch {
+		// 구형 실행 환경에는 임의 ID 생성기가 없을 수 있다.
+	}
+	return `ui-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function menuSyncUnavailableMessage(info: HostAgentVersionInfo): string {
+	if (hasMenuSyncPolicyField(info) && String(info.menuSyncPolicy) !== 'enabled') {
+		return '정책 OFF: 이 PC는 동기화가 허용되지 않았습니다';
+	}
+	const scripts = String(info.menuSyncScripts || '').trim();
+	if (scripts && scripts !== 'ok') return '스크립트 이상: Agent 재설치 필요';
+	return '메뉴 동기화를 시작할 수 없습니다. Host Agent의 정책과 스크립트 상태를 확인해 주세요.';
+}
+
+function menuSyncErrorMessage(status: number, data: HostMenuSyncResponse): string {
+	const code = String(data?.error || '').trim();
+	const known: Record<string, string> = {
+		origin_required: '요청 출처(Origin)가 허용되지 않아 동기화를 시작하지 않았습니다. 이 화면에서 다시 실행해 주세요.',
+		menu_sync_disabled_by_policy: '정책 OFF: 이 PC는 동기화가 허용되지 않았습니다',
+		menu_sync_scripts_invalid: '스크립트 이상: Agent 재설치 필요',
+		menu_sync_in_progress: '메뉴 동기화가 이미 진행 중입니다. 끝날 때까지 다시 실행하지 마세요.',
+		host_agent_lifecycle_busy: 'Host Agent가 설치 또는 업데이트 중이라 동기화를 시작하지 않았습니다.',
+		collector_job_in_progress: '수집 작업이 진행 중이라 동기화를 시작하지 않았습니다.',
+		collector_state_unknown: '수집 작업 상태를 확인할 수 없어 동기화를 시작하지 않았습니다.',
+		collector_intake_pause_unacknowledged: '수집 작업이 일시정지를 확인하지 않아 동기화를 시작하지 않았습니다.',
+		requestId_invalid: '요청 번호 형식이 올바르지 않아 동기화를 시작하지 않았습니다.',
+	};
+	if (known[code]) return known[code];
+	if (status === 403 || status === 409) return `동기화 요청이 거부되었습니다 (${status}${code ? `: ${code}` : ''}).`;
+	return String(data?.error || data?.message || `HTTP ${status}`).trim() || 'host_agent_request_failed';
 }
 
 function isCompatibleMenuSyncHostAgent(info: HostAgentVersionInfo | null): boolean {
@@ -319,11 +365,6 @@ async function waitForHostAgent(
 		await sleep(intervalMs);
 	}
 	return null;
-}
-
-async function restartHostAgentViaProtocol(): Promise<HostAgentVersionInfo | null> {
-	window.location.href = HOST_AGENT_REPO_START_PROTOCOL_URL;
-	return waitForHostAgent((info) => supportsMenuSync(info), 25_000);
 }
 
 function syncStatusOf(tables: MenuSyncTableSummary[]): 'SUCCESS' | 'SUCCESS_WITH_SKIPPED_DATASET' {
@@ -659,7 +700,6 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 
 	const ensureMenuSyncHostAgent = async (): Promise<void> => {
 		let info: HostAgentVersionInfo | null = null;
-		let switchDetail = '';
 		try {
 			info = await readHostAgentVersion();
 		} catch {
@@ -672,47 +712,45 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 			throw new Error('Host Agent를 시작할 수 없습니다. 먼저 설정 > 데이터 수집에서 Host Agent 상태확인/재시작을 실행한 뒤 다시 시도해 주세요.');
 		}
 
+		if (info.menuSyncRunning) {
+			if (isCompatibleMenuSyncHostAgent(info)) return;
+			throw new Error('메뉴 동기화가 진행 중입니다. 진행 중인 동기화가 끝난 뒤 다시 시도해 주세요.');
+		}
+
 		if (isCompatibleMenuSyncHostAgent(info)) return;
 
 		if (!isRequiredHostAgentVersion(info)) {
 			setMessage(`Host Agent 업데이트가 필요합니다. ${REQUIRED_HOST_AGENT_MANAGE_NO} 적용 후 메뉴 동기화를 재시도합니다.`);
 			try {
 				info = await runHostAgentSelfUpdate();
+				if (info.menuSyncRunning) {
+					throw new Error('메뉴 동기화가 진행 중입니다. 진행 중인 동기화가 끝난 뒤 다시 시도해 주세요.');
+				}
 				if (isCompatibleMenuSyncHostAgent(info)) return;
 			} catch (updateError: any) {
 				throw new Error(`Host Agent 업데이트 실패: ${String(updateError?.message || updateError || 'self_update_failed')}`);
 			}
 		}
 
-		switchDetail = `standalone_agent:${String(info.installMode || 'unknown')}`;
-
-		setMessage('수집용 Host Agent는 정상이나 메뉴 동기화 기능은 repo 기반 Agent가 필요합니다. repo Agent로 전환합니다. 외부 앱 열기 확인창이 뜨면 허용해 주세요.');
-		info = await restartHostAgentViaProtocol();
-		if (isCompatibleMenuSyncHostAgent(info)) return;
-
-		try {
-			const stillRunning = await waitForHostAgent(() => true, 3_000, 500);
-			if (!stillRunning) {
-				window.location.href = HOST_AGENT_START_PROTOCOL_URL;
-			}
-		} catch {
-			// Best-effort restore path only; the actionable error below is more useful to the user.
-		}
-
-		throw new Error(
-			`수집용 Host Agent는 정상이나 메뉴 동기화용 repo Agent 전환에 실패했습니다. 외부 앱 열기 확인창을 허용한 뒤 다시 시도하거나, 아래 PowerShell 대체 명령으로 실행해 주세요.${switchDetail ? ` 상세: ${switchDetail}` : ''}`,
-		);
+		throw new Error(menuSyncUnavailableMessage(info));
 	};
 
 	const postHostAgent = async (path: string, payload: Record<string, unknown>): Promise<HostMenuSyncResponse> => {
 		if (path.startsWith('/menu-sync/')) assertNasAccessAllowed();
+		const requestPayload = {
+			...payload,
+			requestId:
+				typeof payload.requestId === 'string' && payload.requestId.trim()
+					? payload.requestId.trim()
+					: createMenuSyncRequestId(),
+		};
 		const send = async (): Promise<{ res: Response; data: HostMenuSyncResponse }> => {
 			const res = await fetch(`${HOST_AGENT_ORIGIN}${path}`, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
 				},
-				body: JSON.stringify(payload),
+				body: JSON.stringify(requestPayload),
 			});
 			const data = normalizeHostMenuSyncResponse(await res.json().catch(() => ({})));
 			return { res, data };
@@ -722,22 +760,9 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 			await ensureMenuSyncHostAgent();
 		}
 
-		let { res, data } = await send();
-		const hostAgentErrorText = `${String(data?.error || '')} ${String(data?.detail || '')} ${String(data?.message || '')}`;
-		const needsRepoRestart =
-			res.status === 404 ||
-			hostAgentErrorText.includes('not_found') ||
-			hostAgentErrorText.includes('not_supported_in_standalone_host_agent');
-		if (needsRepoRestart && path.startsWith('/menu-sync/')) {
-			setMessage('메뉴동기화 기능이 없는 Host Agent가 감지되어 repo 기반 Agent로 재시작합니다. 외부 앱 열기 확인창이 뜨면 허용해 주세요.');
-			const restarted = await restartHostAgentViaProtocol();
-			if (isCompatibleMenuSyncHostAgent(restarted)) {
-				({ res, data } = await send());
-			}
-		}
+		const { res, data } = await send();
 		if (!res.ok || data?.ok === false) {
-			const detail = String(data?.error || data?.message || `HTTP ${res.status}`).trim();
-			throw new Error(detail || 'host_agent_request_failed');
+			throw new Error(menuSyncErrorMessage(res.status, data));
 		}
 		return data;
 	};

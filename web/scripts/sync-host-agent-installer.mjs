@@ -43,5 +43,53 @@ if (updatedBlocks !== 2) {
 	throw new Error(`expected 2 embedded agent blocks, updated ${updatedBlocks}`);
 }
 
+const menuSyncScriptNames = [
+	'menu-sync-local-export.ps1',
+	'menu-sync-nas-push.ps1',
+	'menu-sync-nas-import.ps1',
+	'menu-sync-db-reconcile.ps1',
+	'menu-sync-tracking-gap-analyze.ps1',
+	'menu-sync-tracking-gap-push.ps1',
+];
+
+function extractRegion(source, name) {
+	const match = source.match(new RegExp(`# >>> ${name}\\r?\\n([\\s\\S]*?)\\r?\\n# <<< ${name}`));
+	if (!match) throw new Error(`missing region ${name}`);
+	return match[1];
+}
+
+function replaceRegion(source, name, body) {
+	const pattern = new RegExp(`# >>> ${name}\\r?\\n[\\s\\S]*?\\r?\\n# <<< ${name}`, 'g');
+	const found = source.match(pattern);
+	if (!found || found.length !== 1) {
+		throw new Error(`expected 1 ${name} region, found ${found ? found.length : 0}`);
+	}
+	const normalized = body.replace(/\r?\n/g, '\r\n').replace(/\r\n$/, '');
+	const block = `# >>> ${name}\r\n${normalized}\r\n# <<< ${name}`;
+	return source.replace(pattern, () => block);
+}
+
+const guardBody = extractRegion(agentText, 'HOST_AGENT_LIFECYCLE_GUARD');
+if (!guardBody.includes('function Enter-HostAgentLifecycleLock') || !guardBody.includes('function Compare-HostAgentManageNo')) {
+	throw new Error('host-agent lifecycle guard block is incomplete');
+}
+installerText = replaceRegion(installerText, 'HOST_AGENT_LIFECYCLE_GUARD', guardBody);
+
+const bundleFiles = {};
+for (const name of menuSyncScriptNames) {
+	const bytes = fs.readFileSync(path.join(repoRoot, 'scripts', name));
+	if (bytes.includes(Buffer.from('not_supported_in_standalone_host_agent'))) {
+		throw new Error(`repo menu sync script is a stub: ${name}`);
+	}
+	bundleFiles[name] = bytes.toString('base64');
+}
+const bundleJson = JSON.stringify({ schemaVersion: 1, files: bundleFiles });
+const bundleBase64 = Buffer.from(bundleJson, 'utf8').toString('base64').match(/.{1,120}/g).join('\r\n');
+installerText = replaceRegion(
+	installerText,
+	'MENU_SYNC_SCRIPTS_BUNDLE',
+	`$menuSyncScriptsBundleBase64 = @'\r\n${bundleBase64}\r\n'@`,
+);
+
 fs.writeFileSync(installerPath, installerText, 'utf8');
 console.log(`[sync-host-agent-installer] ${version} ${manageNo} -> ${installerPath}`);

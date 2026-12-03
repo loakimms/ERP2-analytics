@@ -39,7 +39,24 @@ function oldStandaloneVersionResponse() {
 	};
 }
 
-function latestStandaloneVersionResponse() {
+function standaloneSyncReadyResponse() {
+	return {
+		ok: true,
+		json: vi.fn().mockResolvedValue({
+			ok: true,
+			agentVersion: REQUIRED_HOST_AGENT_VERSION,
+			agentManageNo: REQUIRED_HOST_AGENT_MANAGE_NO,
+			installMode: 'standalone',
+			menuSyncSupported: true,
+			menuSyncPolicy: 'enabled',
+			menuSyncScripts: 'ok',
+			menuSyncRunning: false,
+			capabilities: { menuSync: true },
+		}),
+	};
+}
+
+function standalonePolicyOffResponse() {
 	return {
 		ok: true,
 		json: vi.fn().mockResolvedValue({
@@ -48,20 +65,26 @@ function latestStandaloneVersionResponse() {
 			agentManageNo: REQUIRED_HOST_AGENT_MANAGE_NO,
 			installMode: 'standalone',
 			menuSyncSupported: false,
+			menuSyncPolicy: 'disabled',
+			menuSyncScripts: 'ok',
+			menuSyncRunning: false,
 			capabilities: { menuSync: false },
 		}),
 	};
 }
 
-function newerRepoVersionResponse() {
+function newerStandaloneVersionResponse() {
 	return {
 		ok: true,
 		json: vi.fn().mockResolvedValue({
 			ok: true,
-			agentVersion: '2026.11.13-local-repo-plus',
-			agentManageNo: '20261113-9999',
-			installMode: 'repo',
+			agentVersion: '2026.12.04-single-agent-d1',
+			agentManageNo: '20261204-0100',
+			installMode: 'standalone',
 			menuSyncSupported: true,
+			menuSyncPolicy: 'enabled',
+			menuSyncScripts: 'ok',
+			menuSyncRunning: false,
 			capabilities: { menuSync: true },
 		}),
 	};
@@ -285,7 +308,7 @@ describe('MenuSyncView host ops', () => {
 		expect(urls.some((u: string) => u.includes('/menu-sync/import'))).toBe(false);
 	});
 
-	it('최신 standalone Agent면 self-update 없이 repo Agent 전환 후 메뉴 동기화를 실행한다', async () => {
+	it('정책이 허용된 최신 standalone Agent는 self-update와 repo 전환 없이 메뉴 동기화를 실행한다', async () => {
 		(mockedAxios.get as any).mockResolvedValue({
 			data: {
 				ok: true,
@@ -293,8 +316,7 @@ describe('MenuSyncView host ops', () => {
 			},
 		});
 		getFetchMock()
-			.mockResolvedValueOnce(latestStandaloneVersionResponse())
-			.mockResolvedValueOnce(hostAgentVersionResponse())
+			.mockResolvedValueOnce(standaloneSyncReadyResponse())
 			.mockResolvedValueOnce({
 				ok: true,
 				json: vi.fn().mockResolvedValue({ ok: true, action: 'menu-sync-import', bundlePath: 'artifacts/menu-sync/manual_bundle.zip' }),
@@ -310,24 +332,21 @@ describe('MenuSyncView host ops', () => {
 		await waitFor(() => {
 			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
 		}, { timeout: 4000 });
+		const [, init] = findFetchCall('/menu-sync/import');
+		expect(JSON.parse(String(init.body)).requestId).toMatch(/^ui-[A-Za-z0-9._-]{8,80}$/);
 		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/self-update'))).toBe(false);
 		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/shutdown'))).toBe(false);
+		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('mode=repo'))).toBe(false);
 	});
 
-	it('최신 standalone Agent는 기존 Agent를 먼저 종료하지 않고 repo 프로토콜 전환을 시도한다', async () => {
+	it('정책 OFF인 standalone Agent는 동기화를 시작하지 않고 안내만 보여 준다', async () => {
 		(mockedAxios.get as any).mockResolvedValue({
 			data: {
 				ok: true,
 				menus: [{ id: 'review_qna', label: '리뷰 Q&A', description: 'Q&A 전체 테이블', status: 'active' }],
 			},
 		});
-		getFetchMock()
-			.mockResolvedValueOnce(latestStandaloneVersionResponse())
-			.mockResolvedValueOnce(newerRepoVersionResponse())
-			.mockResolvedValueOnce({
-				ok: true,
-				json: vi.fn().mockResolvedValue({ ok: true, action: 'menu-sync-import', bundlePath: 'artifacts/menu-sync/manual_bundle.zip' }),
-			});
+		getFetchMock().mockResolvedValue(standalonePolicyOffResponse());
 
 		await renderMenuSyncView();
 
@@ -336,14 +355,13 @@ describe('MenuSyncView host ops', () => {
 		});
 		await clickWithAct(screen.getByRole('button', { name: '호스트에서 NAS import 실행' }));
 
-		await waitFor(() => {
-			expect(findFetchCall('/menu-sync/import')).toBeTruthy();
-		}, { timeout: 4000 });
+		expect((await screen.findAllByText(/이 PC는 동기화가 허용되지 않았습니다/)).length).toBeGreaterThan(0);
+		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/menu-sync/import'))).toBe(false);
 		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/self-update'))).toBe(false);
 		expect(getFetchMock().mock.calls.some((item: any[]) => String(item[0]).includes('/shutdown'))).toBe(false);
 	});
 
-	it('repo Agent가 요구 관리번호보다 최신이면 메뉴 동기화 호환 버전으로 인정한다', async () => {
+	it('요구 관리번호보다 최신이고 정책이 허용된 Agent는 메뉴 동기화 호환 버전으로 인정한다', async () => {
 		(mockedAxios.get as any).mockResolvedValue({
 			data: {
 				ok: true,
@@ -351,7 +369,7 @@ describe('MenuSyncView host ops', () => {
 			},
 		});
 		getFetchMock()
-			.mockResolvedValueOnce(newerRepoVersionResponse())
+			.mockResolvedValueOnce(newerStandaloneVersionResponse())
 			.mockResolvedValueOnce({
 				ok: true,
 				json: vi.fn().mockResolvedValue({ ok: true, action: 'menu-sync-import', bundlePath: 'artifacts/menu-sync/manual_bundle.zip' }),

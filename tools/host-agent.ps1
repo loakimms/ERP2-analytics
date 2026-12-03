@@ -70,10 +70,130 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.11.27-input-tab-front"
-$AgentManageNo = "20261127-1500"
+$AgentVersion = "2026.12.03-single-agent-d1-nb"
+$AgentManageNo = "20261203-1330"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
-$MenuSyncSupported = $HostAgentInstallMode -eq "repo"
+
+# The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
+# It must stay compatible with Windows PowerShell 5.1 and Set-StrictMode -Version Latest.
+# >>> HOST_AGENT_LIFECYCLE_GUARD
+$HostAgentLifecycleGuardScript = @'
+function Get-HostAgentStateRoot {
+	return (Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent")
+}
+
+function Get-HostAgentJsonValue($Object, [string]$Name) {
+	if ($null -eq $Object) { return $null }
+	if ($Object -is [System.Collections.IDictionary]) {
+		if ($Object.Contains($Name)) { return $Object[$Name] }
+		return $null
+	}
+	$prop = $Object.PSObject.Properties[$Name]
+	if ($null -eq $prop) { return $null }
+	return $prop.Value
+}
+
+function Get-HostAgentProcessStartUnixMs([int]$ProcessId) {
+	try {
+		$proc = Get-Process -Id $ProcessId -ErrorAction Stop
+		return [long]([DateTimeOffset]$proc.StartTime).ToUnixTimeMilliseconds()
+	} catch {
+		return [long]0
+	}
+}
+
+function Test-HostAgentProcessIdentity($ProcessId, $StartUnixMs) {
+	$procId = 0
+	try { $procId = [int]$ProcessId } catch { return $false }
+	if ($procId -le 0) { return $false }
+	$proc = $null
+	try { $proc = Get-Process -Id $procId -ErrorAction Stop } catch { return $false }
+	$expected = [long]0
+	try { $expected = [long]$StartUnixMs } catch { $expected = [long]0 }
+	if ($expected -le 0) { return $true }
+	try {
+		$actual = [long]([DateTimeOffset]$proc.StartTime).ToUnixTimeMilliseconds()
+		return ([Math]::Abs($actual - $expected) -lt 2000)
+	} catch {
+		# Start time unreadable: treat the process as alive so protection fails closed.
+		return $true
+	}
+}
+
+function Get-MenuSyncActivity {
+	$markerPath = Join-Path (Get-HostAgentStateRoot) "menu-sync-running.json"
+	if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) { return @{ busy = $false; reason = "idle"; staleSuspected = $false } }
+	$marker = $null
+	try { $marker = (Get-Content -LiteralPath $markerPath -Raw -Encoding UTF8) | ConvertFrom-Json } catch { $marker = $null }
+	if ($null -eq $marker) { return @{ busy = $true; reason = "menu_sync_marker_unreadable"; staleSuspected = $false } }
+	$startedAt = [long]0
+	try { $startedAt = [long](Get-HostAgentJsonValue $marker "startedAtUnixMs") } catch { $startedAt = [long]0 }
+	$ageMs = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $startedAt)
+	$staleSuspected = ($startedAt -gt 0 -and $ageMs -gt 7200000)
+	$action = [string](Get-HostAgentJsonValue $marker "action")
+	if (Test-HostAgentProcessIdentity (Get-HostAgentJsonValue $marker "childPid") (Get-HostAgentJsonValue $marker "childStartUnixMs")) {
+		return @{ busy = $true; reason = "menu_sync_child_running"; action = $action; staleSuspected = $staleSuspected }
+	}
+	if (Test-HostAgentProcessIdentity (Get-HostAgentJsonValue $marker "agentPid") (Get-HostAgentJsonValue $marker "agentStartUnixMs")) {
+		return @{ busy = $true; reason = "menu_sync_agent_running"; action = $action; staleSuspected = $staleSuspected }
+	}
+	return @{ busy = $false; reason = "stale_marker"; action = $action; staleSuspected = $staleSuspected }
+}
+
+function Enter-HostAgentLifecycleLock([int]$WaitSeconds = 0) {
+	$root = Get-HostAgentStateRoot
+	if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Force -Path $root | Out-Null }
+	$lockPath = Join-Path $root "host-agent-lifecycle.lock"
+	$deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(0, $WaitSeconds))
+	$reason = "host_agent_lifecycle_lock_held"
+	while ($true) {
+		$stream = $null
+		try {
+			$stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+		} catch {
+			$stream = $null
+			$reason = "host_agent_lifecycle_lock_held"
+		}
+		if ($null -ne $stream) {
+			$activity = Get-MenuSyncActivity
+			if (-not $activity.busy) { return @{ ok = $true; stream = $stream; reason = "acquired" } }
+			$reason = [string]$activity.reason
+			try { $stream.Dispose() } catch {}
+		}
+		if ([DateTime]::UtcNow -ge $deadline) { return @{ ok = $false; stream = $null; reason = $reason } }
+		Start-Sleep -Milliseconds 500
+	}
+}
+
+function Exit-HostAgentLifecycleLock($Handle) {
+	if ($null -eq $Handle) { return }
+	$stream = Get-HostAgentJsonValue $Handle "stream"
+	if ($null -ne $stream) { try { $stream.Dispose() } catch {} }
+}
+
+function Compare-HostAgentManageNo([string]$Left, [string]$Right) {
+	if ([string]$Left -notmatch '^\d{8}-\d{4}$' -or [string]$Right -notmatch '^\d{8}-\d{4}$') { return $null }
+	$c = [string]::CompareOrdinal([string]$Left, [string]$Right)
+	if ($c -lt 0) { return -1 }
+	if ($c -gt 0) { return 1 }
+	return 0
+}
+'@
+# <<< HOST_AGENT_LIFECYCLE_GUARD
+. ([ScriptBlock]::Create($HostAgentLifecycleGuardScript))
+
+$MenuSyncScriptNames = @(
+	"menu-sync-local-export.ps1",
+	"menu-sync-nas-push.ps1",
+	"menu-sync-nas-import.ps1",
+	"menu-sync-db-reconcile.ps1",
+	"menu-sync-tracking-gap-analyze.ps1",
+	"menu-sync-tracking-gap-push.ps1"
+)
+$MenuSyncScriptsManifestPath = Join-Path $repoRoot "menu-sync-scripts.manifest.json"
+$script:MenuSyncRunContext = $null
+$script:MenuSyncLastResponse = $null
+$script:MenuSyncLastSummary = $null
 $startScript = Join-Path $repoRoot "tools\\start-host-chrome.ps1"
 $stopScript = Join-Path $repoRoot "tools\\stop-host-chrome.ps1"
 $menuSyncExportScript = Join-Path $repoRoot "scripts\\menu-sync-local-export.ps1"
@@ -182,6 +302,8 @@ function Invoke-SafeSelfUpdate([hashtable]$Body) {
 	$hostName = ([string]$uri.Host).ToLowerInvariant()
 	if (-not (Test-AllowedInstallerHost $hostName)) { throw "installerUrl_host_not_allowed" }
 	if (([string]$uri.AbsolutePath) -notmatch '/nas/Install-Analytics-HostAgent\.ps1$') { throw "installerUrl_path_not_allowed" }
+	$activity = Get-MenuSyncActivity
+	if ($activity.busy) { throw ("menu_sync_in_progress: " + [string]$activity.reason) }
 
 	$updateDir = Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent\updates"
 	if (-not (Test-Path -LiteralPath $updateDir)) { New-Item -ItemType Directory -Force -Path $updateDir | Out-Null }
@@ -192,6 +314,14 @@ function Invoke-SafeSelfUpdate([hashtable]$Body) {
 	$bundledManageNo = [regex]::Match($text, '(?m)^\$bundledAgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
 	if ($bundledVersion -ne $expectedVersion -or $bundledManageNo -ne $expectedManageNo) {
 		throw ("installer_release_mismatch: bundled=" + $bundledVersion + "/" + $bundledManageNo + " expected=" + $expectedVersion + "/" + $expectedManageNo)
+	}
+	$releaseOrder = Compare-HostAgentManageNo $bundledManageNo $AgentManageNo
+	if ($null -eq $releaseOrder) { throw ("installer_release_unverifiable: installer=" + $bundledManageNo + " current=" + $AgentManageNo) }
+	if ($releaseOrder -lt 0) { throw ("downgrade_not_allowed: installer=" + $bundledManageNo + " current=" + $AgentManageNo) }
+	if ($releaseOrder -eq 0) {
+		if ($bundledVersion -ne $AgentVersion) { throw ("installer_release_conflict: installer=" + $bundledVersion + "/" + $bundledManageNo + " current=" + $AgentVersion + "/" + $AgentManageNo) }
+		try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
+		return @{ ok = $true; action = "self-update"; skipped = "already_current"; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
 	}
 	$embedded = [regex]::Match($text, '\$agentScriptBase64\s*=\s*@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@')
 	if (-not $embedded.Success) {
@@ -232,12 +362,19 @@ $logPath
 function Write-UpdateLog([string]`$message) {
   try { ("[{0}] {1}" -f (Get-Date).ToString("s"), `$message) | Add-Content -LiteralPath `$logPath -Encoding UTF8 } catch {}
 }
+__HOST_AGENT_LIFECYCLE_GUARD__
+`$lifecycle = `$null
 try {
   Start-Sleep -Seconds 1
   Write-UpdateLog "installer start"
   & `$pwsh -NoProfile -ExecutionPolicy Bypass -File `$installer -Port `$port -CdpPort `$cdpPort -UpdateUrl `$updateUrl -NoPause *> `$logPath
   if (`$LASTEXITCODE -ne 0) { throw ("installer_exit_" + `$LASTEXITCODE) }
   Write-UpdateLog "installer done"
+  `$lifecycle = Enter-HostAgentLifecycleLock 60
+  if (-not `$lifecycle.ok) {
+    Write-UpdateLog ("restart deferred: " + `$lifecycle.reason)
+    exit 0
+  }
   try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/collector/background/stop" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("background stop ignored: " + `$_.Exception.Message) }
   try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/shutdown" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("shutdown ignored: " + `$_.Exception.Message) }
   Start-Sleep -Seconds 2
@@ -258,8 +395,11 @@ try {
 } catch {
   Write-UpdateLog ("self-update failed: " + `$_.Exception.Message)
   exit 1
+} finally {
+  Exit-HostAgentLifecycleLock `$lifecycle
 }
 "@
+	$helperScript = $helperScript.Replace("__HOST_AGENT_LIFECYCLE_GUARD__", $HostAgentLifecycleGuardScript)
 	Set-Content -LiteralPath $helper -Value $helperScript -Encoding UTF8
 	Start-Process -FilePath $pwsh -ArgumentList @(
 		"-NoProfile",
@@ -327,13 +467,579 @@ function Invoke-PwshScriptCapture([string]$ScriptPath, [string[]]$ArgumentList) 
 		"-ExecutionPolicy", "Bypass",
 		"-File", $ScriptPath
 	) + @($ArgumentList)
-	$output = (& pwsh @psArgs 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
-	$exitCode = $LASTEXITCODE
+	$runDir = Join-Path (Get-HostAgentStateRoot) "menu-sync-runs"
+	if (-not (Test-Path -LiteralPath $runDir)) { New-Item -ItemType Directory -Force -Path $runDir | Out-Null }
+	$stem = "run-" + [guid]::NewGuid().ToString("N")
+	$outPath = Join-Path $runDir ($stem + ".out.txt")
+	$errPath = Join-Path $runDir ($stem + ".err.txt")
+	try {
+		$proc = Start-Process -FilePath (Resolve-PowerShellExe) -ArgumentList (ConvertTo-ProcessArgumentLine $psArgs) -RedirectStandardOutput $outPath -RedirectStandardError $errPath -NoNewWindow -PassThru
+		$null = $proc.Handle
+		Register-MenuSyncChildProcess -ProcessId $proc.Id
+		if ($null -ne $script:MenuSyncRunContext) {
+			while (-not $proc.HasExited) { Invoke-MenuSyncBusyPump 200 }
+		}
+		$proc.WaitForExit()
+		$exitCode = $proc.ExitCode
+		if ($null -ne $script:MenuSyncRunContext) { $script:MenuSyncRunContext["childExitCode"] = $exitCode }
+		$parts = @()
+		foreach ($p in @($outPath, $errPath)) {
+			if (Test-Path -LiteralPath $p) {
+				$text = [string](Get-Content -LiteralPath $p -Raw -Encoding UTF8)
+				if (-not [string]::IsNullOrWhiteSpace($text)) { $parts += $text.TrimEnd() }
+			}
+		}
+		$output = $parts -join [Environment]::NewLine
+	} finally {
+		foreach ($p in @($outPath, $errPath)) { try { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } catch {} }
+	}
 	return @{
 		exitCode = $exitCode
 		output = (Limit-Text $output)
 		parsedJson = (Try-ParseJsonFromText $output)
 	}
+}
+
+function Get-MenuSyncPolicyPath {
+	return (Join-Path (Get-HostAgentStateRoot) "menu-sync-policy.json")
+}
+
+function Test-MenuSyncPolicyAclRestricted($Acl, [bool]$CallerCanOpenForWrite) {
+	try {
+		$acl = $Acl
+		if ($null -eq $acl) { return @{ ok = $false; reason = "acl_check_failed" } }
+		$ownerSid = [string]$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+		if ($ownerSid -notin @("S-1-5-32-544", "S-1-5-18")) { return @{ ok = $false; reason = "owner_not_admin" } }
+		$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+		$principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
+		if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) { return @{ ok = $false; reason = "agent_elevated" } }
+		$callerSids = New-Object 'System.Collections.Generic.HashSet[string]'
+		[void]$callerSids.Add([string]$identity.User.Value)
+		foreach ($group in @($identity.Groups)) {
+			$sid = [string]$group.Value
+			# Non-elevated tokens carry Administrators as deny-only; its ACE does not grant this process anything.
+			if ($sid -and $sid -ne "S-1-5-32-544") { [void]$callerSids.Add($sid) }
+		}
+		foreach ($sid in @("S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-4")) { [void]$callerSids.Add($sid) }
+		# WriteData, AppendData, WriteEA, WriteAttributes, Delete, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE
+		$writeMask = [int64](0x2 -bor 0x4 -bor 0x10 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000)
+		foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+			if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+			if (-not $callerSids.Contains([string]$rule.IdentityReference.Value)) { continue }
+			if (([int64]$rule.FileSystemRights -band $writeMask) -ne 0) { return @{ ok = $false; reason = "caller_has_write_access" } }
+		}
+		if ($CallerCanOpenForWrite) { return @{ ok = $false; reason = "caller_can_open_for_write" } }
+		return @{ ok = $true; reason = "restricted" }
+	} catch {
+		return @{ ok = $false; reason = "acl_check_failed" }
+	}
+}
+
+function Initialize-MenuSyncPolicyFileNative {
+	if (([System.Management.Automation.PSTypeName]'HostAgentPolicyFileNative').Type) { return $true }
+	$code = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class HostAgentPolicyFileNative {
+	[StructLayout(LayoutKind.Sequential)]
+	private struct ByHandleFileInformation {
+		public uint FileAttributes;
+		public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+		public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+		public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+		public uint VolumeSerialNumber;
+		public uint FileSizeHigh;
+		public uint FileSizeLow;
+		public uint NumberOfLinks;
+		public uint FileIndexHigh;
+		public uint FileIndexLow;
+	}
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation info);
+
+	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+	private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+
+	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+	private static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint length);
+
+	public static long GetLinkCount(SafeFileHandle handle) {
+		ByHandleFileInformation info;
+		if (!GetFileInformationByHandle(handle, out info)) { return -1; }
+		return info.NumberOfLinks;
+	}
+
+	public static string GetFinalPath(SafeFileHandle handle) {
+		StringBuilder sb = new StringBuilder(2048);
+		uint n = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+		if (n == 0 || n >= sb.Capacity) { return null; }
+		return sb.ToString();
+	}
+
+	public static string GetLongPath(string path) {
+		StringBuilder sb = new StringBuilder(2048);
+		uint n = GetLongPathNameW(path, sb, (uint)sb.Capacity);
+		if (n == 0 || n >= sb.Capacity) { return null; }
+		return sb.ToString();
+	}
+}
+'@
+	try { Add-Type -TypeDefinition $code -ErrorAction Stop } catch { return $false }
+	return [bool](([System.Management.Automation.PSTypeName]'HostAgentPolicyFileNative').Type)
+}
+
+function ConvertTo-MenuSyncComparablePath([string]$Path) {
+	$p = [string]$Path
+	if ($p.StartsWith("\\?\UNC\", [System.StringComparison]::OrdinalIgnoreCase)) { return "\\" + $p.Substring(8) }
+	if ($p.StartsWith("\\?\", [System.StringComparison]::Ordinal)) { return $p.Substring(4) }
+	return $p
+}
+
+function Get-MenuSyncPolicyState {
+	$path = Get-MenuSyncPolicyPath
+	if (-not (Test-Path -LiteralPath $path)) { return @{ state = "missing"; enabled = $false; detail = "" } }
+	# Symbolic links, junctions and hard links are separate mechanisms; each one is rejected by its own check.
+	try {
+		$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+		if ($item.PSIsContainer) { return @{ state = "invalid"; enabled = $false; detail = "not_a_file" } }
+		if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return @{ state = "link_rejected"; enabled = $false; detail = "reparse_point" } }
+		$parent = Split-Path -Parent $path
+		foreach ($dir in @($parent, (Split-Path -Parent $parent))) {
+			if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+			$dirItem = Get-Item -LiteralPath $dir -Force -ErrorAction Stop
+			if (($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return @{ state = "link_rejected"; enabled = $false; detail = "parent_reparse_point" } }
+		}
+	} catch {
+		return @{ state = "invalid"; enabled = $false; detail = "link_check_failed" }
+	}
+	if (-not (Initialize-MenuSyncPolicyFileNative)) { return @{ state = "invalid"; enabled = $false; detail = "link_check_unavailable" } }
+	$callerCanOpenForWrite = $false
+	try {
+		$probe = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+		$callerCanOpenForWrite = $true
+		try { $probe.Dispose() } catch {}
+	} catch {
+		$callerCanOpenForWrite = $false
+	}
+	$stream = $null
+	try {
+		# FileShare.Read keeps the file from being written, renamed or deleted while it is judged.
+		try {
+			$stream = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+		} catch {
+			return @{ state = "invalid"; enabled = $false; detail = "unreadable" }
+		}
+		$handle = $stream.SafeFileHandle
+		$linkCount = [HostAgentPolicyFileNative]::GetLinkCount($handle)
+		if ($linkCount -lt 1) { return @{ state = "invalid"; enabled = $false; detail = "link_check_failed" } }
+		if ($linkCount -ne 1) { return @{ state = "link_rejected"; enabled = $false; detail = "hard_link" } }
+		$finalPath = [HostAgentPolicyFileNative]::GetFinalPath($handle)
+		$expectedPath = [HostAgentPolicyFileNative]::GetLongPath([System.IO.Path]::GetFullPath($path))
+		if ([string]::IsNullOrWhiteSpace($finalPath) -or [string]::IsNullOrWhiteSpace($expectedPath)) { return @{ state = "invalid"; enabled = $false; detail = "link_check_failed" } }
+		if (-not [string]::Equals((ConvertTo-MenuSyncComparablePath $finalPath), (ConvertTo-MenuSyncComparablePath $expectedPath), [System.StringComparison]::OrdinalIgnoreCase)) {
+			return @{ state = "link_rejected"; enabled = $false; detail = "final_path_mismatch" }
+		}
+		$policy = $null
+		try {
+			$reader = New-Object System.IO.StreamReader($stream, (New-Object System.Text.UTF8Encoding($false)), $true, 4096, $true)
+			try { $raw = $reader.ReadToEnd() } finally { $reader.Dispose() }
+			$policy = $raw | ConvertFrom-Json -AsHashtable
+		} catch {
+			$policy = $null
+		}
+		if (-not ($policy -is [hashtable])) { return @{ state = "invalid"; enabled = $false; detail = "unreadable" } }
+		$schema = $policy["schemaVersion"]
+		if (-not (($schema -is [int] -or $schema -is [long]) -and [long]$schema -eq 1)) { return @{ state = "invalid"; enabled = $false; detail = "schemaVersion" } }
+		$flag = $policy["menuSyncEnabled"]
+		if (-not ($flag -is [bool])) { return @{ state = "invalid"; enabled = $false; detail = "menuSyncEnabled" } }
+		if (-not $flag) { return @{ state = "disabled"; enabled = $false; detail = "" } }
+		$acl = $null
+		try { $acl = [System.IO.FileSystemAclExtensions]::GetAccessControl($stream) } catch { $acl = $null }
+		$aclState = Test-MenuSyncPolicyAclRestricted $acl $callerCanOpenForWrite
+		if (-not $aclState.ok) { return @{ state = "acl_unsafe"; enabled = $false; detail = [string]$aclState.reason } }
+		return @{ state = "enabled"; enabled = $true; detail = "" }
+	} catch {
+		return @{ state = "invalid"; enabled = $false; detail = "policy_check_failed" }
+	} finally {
+		if ($null -ne $stream) { try { $stream.Dispose() } catch {} }
+	}
+}
+
+function Get-MenuSyncScriptsState {
+	if ($HostAgentInstallMode -eq "repo") { return @{ state = "repo_unverified"; ok = $false; file = "" } }
+	if (-not (Test-Path -LiteralPath $MenuSyncScriptsManifestPath -PathType Leaf)) { return @{ state = "manifest_missing"; ok = $false; file = "" } }
+	$manifest = $null
+	try { $manifest = [System.IO.File]::ReadAllText($MenuSyncScriptsManifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json -AsHashtable } catch { $manifest = $null }
+	if (-not ($manifest -is [hashtable]) -or -not ($manifest["files"] -is [hashtable])) { return @{ state = "manifest_invalid"; ok = $false; file = "" } }
+	if ([string]($manifest["agentManageNo"] ?? "") -ne $AgentManageNo) { return @{ state = "version_mismatch"; ok = $false; file = "" } }
+	foreach ($name in $MenuSyncScriptNames) {
+		$expected = [string]($manifest["files"][$name] ?? "")
+		if ($expected -notmatch '^[0-9a-fA-F]{64}$') { return @{ state = "manifest_invalid"; ok = $false; file = $name } }
+		$scriptPath = Join-Path $repoRoot ("scripts\" + $name)
+		if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { return @{ state = "missing"; ok = $false; file = $name } }
+		if ([System.IO.File]::ReadAllText($scriptPath).Contains("not_supported_in_standalone_host_agent")) { return @{ state = "stub"; ok = $false; file = $name } }
+		$actual = [string](Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash
+		if (-not $actual.Equals($expected, [StringComparison]::OrdinalIgnoreCase)) { return @{ state = "mismatch"; ok = $false; file = $name } }
+	}
+	return @{ state = "ok"; ok = $true; file = "" }
+}
+
+function Write-HostAgentJsonFileAtomic([string]$Path, $Value) {
+	$dir = Split-Path -Parent $Path
+	if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+	$tmp = $Path + "." + [guid]::NewGuid().ToString("N") + ".tmp"
+	[System.IO.File]::WriteAllText($tmp, ($Value | ConvertTo-Json -Depth 8 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+	[System.IO.File]::Move($tmp, $Path, $true)
+}
+
+function Get-MenuSyncRunningMarkerPath {
+	return (Join-Path (Get-HostAgentStateRoot) "menu-sync-running.json")
+}
+
+function Get-CollectorIntakePausePath {
+	if (-not (Test-Path -LiteralPath $UserDataDir)) { New-Item -ItemType Directory -Force -Path $UserDataDir | Out-Null }
+	return (Join-Path $UserDataDir "collector-intake-pause.json")
+}
+
+function Read-CollectorStatusRaw {
+	$statusPath = Join-Path $UserDataDir "collector-background.status.json"
+	if (-not (Test-Path -LiteralPath $statusPath -PathType Leaf)) { return @{ ok = $true; exists = $false; status = @{} } }
+	try {
+		$status = Get-Content -LiteralPath $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+		if ($status -is [hashtable]) { return @{ ok = $true; exists = $true; status = $status } }
+	} catch {}
+	return @{ ok = $false; exists = $true; status = @{} }
+}
+
+function Get-CollectorWorkerProcesses {
+	try {
+		return @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+			$cmd = [string]$_.CommandLine
+			$cmd -like "*host-agent.ps1*" -and $cmd -like "*-BackgroundWorker*" -and $cmd -like ("*-Port {0} *" -f $Port)
+		})
+	} catch {
+		return $null
+	}
+}
+
+$script:CollectorIdleStates = @("STARTED", "POLLING", "POLLING_RETRY", "ERROR", "AUTH_EXPIRED", "PAUSED_FOR_MENU_SYNC")
+
+function Get-CollectorMenuSyncGate {
+	$workers = Get-CollectorWorkerProcesses
+	if ($null -eq $workers) { return @{ allowed = $false; code = "collector_state_unknown"; detail = "process_query_failed" } }
+	if ($workers.Count -eq 0) { return @{ allowed = $true; mode = "worker_not_running"; detail = "" } }
+	if ($workers.Count -gt 1) { return @{ allowed = $false; code = "collector_state_unknown"; detail = "multiple_workers" } }
+	$workerPid = [int]$workers[0].ProcessId
+	$raw = Read-CollectorStatusRaw
+	if (-not $raw.ok -or -not $raw.exists) { return @{ allowed = $false; code = "collector_state_unknown"; detail = "status_unreadable" } }
+	$status = $raw.status
+	if ([string]($status["pid"] ?? "") -ne [string]$workerPid) { return @{ allowed = $false; code = "collector_state_unknown"; detail = "status_pid_mismatch" } }
+	$state = ([string]($status["state"] ?? "")).ToUpperInvariant()
+	if ($state -in $script:CollectorIdleStates) {
+		return @{ allowed = $true; mode = "pause_required"; workerPid = $workerPid; workerStartUnixMs = (Get-HostAgentProcessStartUnixMs $workerPid); detail = $state }
+	}
+	return @{ allowed = $false; code = "collector_job_in_progress"; detail = $state }
+}
+
+function Get-CollectorIntakePauseForWorker {
+	$pausePath = Get-CollectorIntakePausePath
+	if (-not (Test-Path -LiteralPath $pausePath -PathType Leaf)) { return $null }
+	$pause = $null
+	try { $pause = Get-Content -LiteralPath $pausePath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable } catch { $pause = $null }
+	# Unreadable pause file: stay paused (fail closed); the agent removes it on startup or when the sync ends.
+	if (-not ($pause -is [hashtable])) { return @{ pauseId = "unreadable" } }
+	if (Test-HostAgentProcessIdentity $pause["agentPid"] $pause["agentStartUnixMs"]) { return $pause }
+	if (Test-HostAgentProcessIdentity $pause["childPid"] $pause["childStartUnixMs"]) { return $pause }
+	return $null
+}
+
+function Enter-CollectorIntakePause([hashtable]$Gate, [string]$RunId) {
+	if ($Gate.mode -ne "pause_required") { return @{ ok = $true; paused = $false; detail = [string]$Gate.mode } }
+	$pause = [ordered]@{
+		schemaVersion = 1
+		pauseId = $RunId
+		agentPid = $PID
+		agentStartUnixMs = (Get-HostAgentProcessStartUnixMs $PID)
+		childPid = 0
+		childStartUnixMs = 0
+		createdAtUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+	}
+	Write-HostAgentJsonFileAtomic (Get-CollectorIntakePausePath) $pause
+	# The worker can sit in a 20s jobs/next call followed by a 10s sleep before it reads the pause file.
+	$deadline = [DateTime]::UtcNow.AddSeconds(45)
+	while ([DateTime]::UtcNow -lt $deadline) {
+		if (-not (Test-HostAgentProcessIdentity $Gate.workerPid $Gate.workerStartUnixMs)) { return @{ ok = $true; paused = $true; detail = "worker_exited" } }
+		$raw = Read-CollectorStatusRaw
+		if ($raw.ok -and $raw.exists) {
+			$status = $raw.status
+			$state = ([string]($status["state"] ?? "")).ToUpperInvariant()
+			if ($state -eq "PAUSED_FOR_MENU_SYNC" -and [string]($status["pauseId"] ?? "") -eq $RunId -and [string]($status["pid"] ?? "") -eq [string]$Gate.workerPid) {
+				return @{ ok = $true; paused = $true; detail = "acknowledged" }
+			}
+			if ($state -and $state -notin $script:CollectorIdleStates) {
+				Exit-CollectorIntakePause -RunId $RunId
+				return @{ ok = $false; code = "collector_job_in_progress"; detail = $state }
+			}
+		}
+		Invoke-MenuSyncBusyPump 500
+	}
+	Exit-CollectorIntakePause -RunId $RunId
+	return @{ ok = $false; code = "collector_intake_pause_unacknowledged"; detail = "worker did not acknowledge within 45s" }
+}
+
+function Exit-CollectorIntakePause([string]$RunId) {
+	$pausePath = Get-CollectorIntakePausePath
+	if (-not (Test-Path -LiteralPath $pausePath -PathType Leaf)) { return }
+	try {
+		$pause = Get-Content -LiteralPath $pausePath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+		if ($pause -is [hashtable] -and [string]($pause["pauseId"] ?? "") -ne $RunId) { return }
+	} catch {}
+	try { Remove-Item -LiteralPath $pausePath -Force -ErrorAction SilentlyContinue } catch {}
+}
+
+function Register-MenuSyncChildProcess([int]$ProcessId) {
+	$context = $script:MenuSyncRunContext
+	if ($null -eq $context) { return }
+	$context["childPid"] = $ProcessId
+	$context["childStartUnixMs"] = Get-HostAgentProcessStartUnixMs $ProcessId
+	Write-HostAgentJsonFileAtomic (Get-MenuSyncRunningMarkerPath) $context
+	if ($context["intakePaused"]) {
+		$pausePath = Get-CollectorIntakePausePath
+		try {
+			$pause = Get-Content -LiteralPath $pausePath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+			if ($pause -is [hashtable] -and [string]($pause["pauseId"] ?? "") -eq [string]$context["runId"]) {
+				$pause["childPid"] = $context["childPid"]
+				$pause["childStartUnixMs"] = $context["childStartUnixMs"]
+				Write-HostAgentJsonFileAtomic $pausePath $pause
+			}
+		} catch {}
+	}
+}
+
+function Clear-StaleMenuSyncState {
+	$lock = Enter-HostAgentLifecycleLock 0
+	if (-not $lock.ok) {
+		Write-Warn ("menu sync state kept: " + [string]$lock.reason)
+		return
+	}
+	try {
+		$markerPath = Get-MenuSyncRunningMarkerPath
+		if (Test-Path -LiteralPath $markerPath) { Remove-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue }
+		$pausePath = Get-CollectorIntakePausePath
+		if ((Test-Path -LiteralPath $pausePath) -and $null -eq (Get-CollectorIntakePauseForWorker)) {
+			Remove-Item -LiteralPath $pausePath -Force -ErrorAction SilentlyContinue
+		}
+		$pause = Get-CollectorIntakePauseForWorker
+		if ($null -ne $pause -and [string]($pause["pauseId"] ?? "") -eq "unreadable") {
+			Remove-Item -LiteralPath $pausePath -Force -ErrorAction SilentlyContinue
+		}
+	} finally {
+		Exit-HostAgentLifecycleLock $lock
+	}
+}
+
+function Get-MenuSyncHealth {
+	$policy = Get-MenuSyncPolicyState
+	$scriptsState = Get-MenuSyncScriptsState
+	$activity = Get-MenuSyncActivity
+	return @{
+		supported = ([bool]$policy.enabled -and [bool]$scriptsState.ok)
+		policy = [string]$policy.state
+		policyDetail = [string]$policy.detail
+		scripts = [string]$scriptsState.state
+		running = [bool]$activity.busy
+		runningReason = [string]$activity.reason
+		staleSuspected = [bool]$activity.staleSuspected
+		lastResult = $script:MenuSyncLastSummary
+	}
+}
+
+$script:PendingListenerContext = $null
+
+function Get-HostAgentHealthInfo([string]$Path) {
+	$menuSync = Get-MenuSyncHealth
+	$info = @{ ok = $true; agent = "erp2-analytics-host-agent"; agentVersion = $AgentVersion; agentManageNo = $AgentManageNo; collectorVersion = $AgentVersion; collectorManageNo = $AgentManageNo; port = $Port; cdpPort = $CdpPort; installMode = $HostAgentInstallMode; menuSyncSupported = $menuSync.supported; menuSyncPolicy = $menuSync.policy; menuSyncPolicyDetail = $menuSync.policyDetail; menuSyncScripts = $menuSync.scripts; menuSyncRunning = $menuSync.running; menuSyncRunningReason = $menuSync.runningReason; menuSyncStaleSuspected = $menuSync.staleSuspected; menuSyncLastResult = $menuSync.lastResult; lifecycleGuardVersion = 1; capabilities = @{ collector = $true; hostChrome = $true; menuSync = $menuSync.supported }; chromeUserDataDir = $script:HostChromeUserDataDir; chromeProfileDir = $script:HostChromeProfileDir; chromeProfileLabel = $script:HostChromeProfileLabel }
+	if ($Path -eq "/health") { $info["time"] = (Get-Date).ToString("s") }
+	return $info
+}
+
+function Get-HostAgentListener {
+	$var = Get-Variable -Name listener -Scope Script -ErrorAction SilentlyContinue
+	if ($null -eq $var) { return $null }
+	return $var.Value
+}
+
+function Get-NextListenerContext {
+	$listenerRef = Get-HostAgentListener
+	$pending = $script:PendingListenerContext
+	if ($null -ne $pending) {
+		$script:PendingListenerContext = $null
+		return $listenerRef.EndGetContext($pending)
+	}
+	return $listenerRef.GetContext()
+}
+
+# Requests that arrive while a menu sync runs are answered immediately and never queued for later execution.
+function Send-MenuSyncBusyResponse($ctx) {
+	$path = ("" + $ctx.Request.Url.AbsolutePath).Trim().ToLowerInvariant()
+	$method = ("" + $ctx.Request.HttpMethod).Trim().ToUpperInvariant()
+	$requestOrigin = Get-RequestOrigin $ctx
+	if ($method -in @("OPTIONS", "POST") -and $requestOrigin -and -not (Test-AllowedBrowserOrigin $requestOrigin)) {
+		Send-Json $ctx 403 @{ ok = $false; error = "origin_not_allowed"; path = $path; method = $method }
+		return
+	}
+	if ($method -eq "OPTIONS") {
+		Send-Json $ctx 204 @{ ok = $true }
+		return
+	}
+	if ($method -eq "GET" -and ($path -eq "/health" -or $path -eq "/version")) {
+		Send-Json $ctx 200 (Get-HostAgentHealthInfo $path)
+		return
+	}
+	if ($method -eq "GET" -and $path -eq "/collector/background/status") {
+		Send-Json $ctx 200 (Read-BackgroundStatus)
+		return
+	}
+	$running = $script:MenuSyncRunContext
+	$runningAction = ""
+	$runningRunId = ""
+	if ($running -is [hashtable]) {
+		$runningAction = [string]($running["action"] ?? "")
+		$runningRunId = [string]($running["runId"] ?? "")
+	}
+	Send-Json $ctx 409 @{ ok = $false; error = "menu_sync_in_progress"; reason = "menu_sync_running"; path = $path; method = $method; runningAction = $runningAction; runningRunId = $runningRunId }
+}
+
+function Invoke-MenuSyncBusyPump([int]$WaitMs) {
+	$listenerRef = Get-HostAgentListener
+	if ($null -eq $listenerRef -or -not $listenerRef.IsListening) {
+		Start-Sleep -Milliseconds $WaitMs
+		return
+	}
+	if ($null -eq $script:PendingListenerContext) {
+		$script:PendingListenerContext = $listenerRef.BeginGetContext($null, $null)
+	}
+	$pending = $script:PendingListenerContext
+	if (-not $pending.AsyncWaitHandle.WaitOne($WaitMs)) { return }
+	$script:PendingListenerContext = $null
+	$busyCtx = $null
+	try { $busyCtx = $listenerRef.EndGetContext($pending) } catch { return }
+	try { Send-MenuSyncBusyResponse $busyCtx } catch {}
+}
+
+function Invoke-MenuSyncGuardedRequest($ctx, [string]$Action, [scriptblock]$Handler) {
+	$origin = Get-RequestOrigin $ctx
+	if ([string]::IsNullOrWhiteSpace($origin) -or -not (Test-AllowedBrowserOrigin $origin)) {
+		Send-Json $ctx 403 @{ ok = $false; action = $Action; error = "origin_required" }
+		return
+	}
+	$policy = Get-MenuSyncPolicyState
+	if (-not $policy.enabled) {
+		Send-Json $ctx 403 @{ ok = $false; action = $Action; error = "menu_sync_disabled_by_policy"; policyState = [string]$policy.state; policyDetail = [string]$policy.detail }
+		return
+	}
+	$scriptsState = Get-MenuSyncScriptsState
+	if (-not $scriptsState.ok) {
+		Send-Json $ctx 409 @{ ok = $false; action = $Action; error = "menu_sync_scripts_invalid"; scriptsState = [string]$scriptsState.state; file = [string]$scriptsState.file }
+		return
+	}
+	$body = @{}
+	try { $body = Read-JsonBody $ctx } catch {
+		Send-Json $ctx 400 @{ ok = $false; action = $Action; error = "invalid_json_body" }
+		return
+	}
+	$requestId = Get-BodyStringValue $body "requestId" ""
+	if ($requestId -and $requestId -notmatch '^[A-Za-z0-9._-]{8,80}$') {
+		Send-Json $ctx 400 @{ ok = $false; action = $Action; error = "requestId_invalid" }
+		return
+	}
+	$last = $script:MenuSyncLastResponse
+	if ($requestId -and $null -ne $last -and [string]$last.requestId -eq $requestId) {
+		$replay = @{}
+		foreach ($entry in $last.response.GetEnumerator()) { $replay[$entry.Key] = $entry.Value }
+		$replay["replayed"] = $true
+		Send-Json $ctx ([int]$last.statusCode) $replay
+		return
+	}
+	$lock = Enter-HostAgentLifecycleLock 0
+	if (-not $lock.ok) {
+		$code = if ([string]$lock.reason -like "menu_sync_*") { "menu_sync_in_progress" } else { "host_agent_lifecycle_busy" }
+		Send-Json $ctx 409 @{ ok = $false; action = $Action; error = $code; reason = [string]$lock.reason }
+		return
+	}
+	$runId = [guid]::NewGuid().ToString("N")
+	$statusCode = 500
+	$response = $null
+	try {
+		$gate = Get-CollectorMenuSyncGate
+		if (-not $gate.allowed) {
+			$statusCode = 409
+			$response = @{ ok = $false; action = $Action; error = [string]$gate.code; detail = [string]$gate.detail }
+		} else {
+			$context = @{
+				schemaVersion = 1
+				runId = $runId
+				action = $Action
+				requestId = $requestId
+				agentPid = $PID
+				agentStartUnixMs = (Get-HostAgentProcessStartUnixMs $PID)
+				childPid = 0
+				childStartUnixMs = 0
+				startedAtUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+				intakePaused = $false
+			}
+			$markerWritten = $false
+			try {
+				Write-HostAgentJsonFileAtomic (Get-MenuSyncRunningMarkerPath) $context
+				$markerWritten = $true
+			} catch {
+				$statusCode = 500
+				$response = @{ ok = $false; action = $Action; error = "menu_sync_marker_write_failed" }
+			}
+			if ($markerWritten) {
+				$script:MenuSyncRunContext = $context
+				$pauseResult = Enter-CollectorIntakePause -Gate $gate -RunId $runId
+				if (-not $pauseResult.ok) {
+					$statusCode = 409
+					$response = @{ ok = $false; action = $Action; error = [string]$pauseResult.code; detail = [string]$pauseResult.detail }
+				} else {
+					$context["intakePaused"] = [bool]$pauseResult.paused
+					try {
+						$response = & $Handler $body
+						$statusCode = 200
+					} catch {
+						$statusCode = 500
+						$childExitCode = $context["childExitCode"]
+						if ($null -ne $childExitCode -and [int]$childExitCode -notin @(0, 1)) {
+							# A child that was terminated may already have delivered its import request, so the server-side result is unknown.
+							$response = @{ ok = $false; action = $Action; error = "menu_sync_result_unknown"; resultKnown = $false; childExitCode = [int]$childExitCode; detail = ($_.Exception.Message) }
+						} else {
+							$response = @{ ok = $false; action = $Action; error = ($_.Exception.Message) }
+						}
+					}
+				}
+			}
+		}
+	} catch {
+		$statusCode = 500
+		$response = @{ ok = $false; action = $Action; error = ("menu_sync_guard_failed: " + $_.Exception.Message) }
+	} finally {
+		$script:MenuSyncRunContext = $null
+		try { Exit-CollectorIntakePause -RunId $runId } catch {}
+		try { Remove-Item -LiteralPath (Get-MenuSyncRunningMarkerPath) -Force -ErrorAction SilentlyContinue } catch {}
+		Exit-HostAgentLifecycleLock $lock
+	}
+	if (-not ($response -is [hashtable])) { $response = @{ ok = ($statusCode -eq 200); action = $Action; result = $response } }
+	$response["runId"] = $runId
+	if ($requestId) { $response["requestId"] = $requestId }
+	$finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+	$script:MenuSyncLastResponse = @{ requestId = $requestId; statusCode = $statusCode; response = $response }
+	$script:MenuSyncLastSummary = @{ action = $Action; runId = $runId; requestId = $requestId; ok = ($statusCode -eq 200 -and $response["ok"] -ne $false); statusCode = $statusCode; error = [string]($response["error"] ?? ""); resultKnown = ($response["resultKnown"] -ne $false); finishedAtUnixMs = $finishedAt }
+	Send-Json $ctx $statusCode $response
 }
 
 function Get-DefaultMenuSyncBundlePath([string]$BundleFileName) {
@@ -12071,12 +12777,19 @@ function Invoke-CollectorBackgroundWorker([string]$ApiBaseUrl, [string]$BearerTo
 	$consecutiveErrors = 0
 	while ($true) {
 		try {
-			Write-BackgroundStatus @{ running = $true; state = "POLLING"; apiBaseUrl = $ApiBaseUrl; deviceId = $DeviceId }
 			$headers = New-CollectorApiHeaders -BearerToken $BearerToken
 			if ((([DateTime]::UtcNow) - $lastHeartbeatUtc).TotalSeconds -ge 300) {
 				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId "" -DeviceId $DeviceId -Url "" -Status "READY" -Note "background_collector_heartbeat" -BearerToken $BearerToken | Out-Null
 				$lastHeartbeatUtc = [DateTime]::UtcNow
 			}
+			# Menu sync on this PC pauses job intake (not the worker) until the sync process ends.
+			$intakePause = Get-CollectorIntakePauseForWorker
+			if ($null -ne $intakePause) {
+				Write-BackgroundStatus @{ running = $true; state = "PAUSED_FOR_MENU_SYNC"; pauseId = [string]($intakePause["pauseId"] ?? ""); apiBaseUrl = $ApiBaseUrl; deviceId = $DeviceId }
+				Start-Sleep -Seconds 2
+				continue
+			}
+			Write-BackgroundStatus @{ running = $true; state = "POLLING"; apiBaseUrl = $ApiBaseUrl; deviceId = $DeviceId }
 			$nextUri = $ApiBaseUrl.TrimEnd("/") + "/search-rank/page-metrics/local-collector/jobs/next?device_id=" + [Uri]::EscapeDataString($DeviceId)
 			$job = Invoke-RestMethod -Method Get -Uri $nextUri -Headers $headers -TimeoutSec 20
 			$consecutiveAuthFailures = 0
@@ -12401,6 +13114,8 @@ if ($BackgroundWorker) {
 	exit 0
 }
 
+Clear-StaleMenuSyncState
+
 $listener = New-Object System.Net.HttpListener
 # 로컬 전용(보안): 127.0.0.1만 바인딩
 $prefix = "http://127.0.0.1:$Port/"
@@ -12433,7 +13148,7 @@ try {
 	while ($true) {
 		$ctx = $null
 		try {
-			$ctx = $listener.GetContext()
+			$ctx = Get-NextListenerContext
 			$path = ("" + $ctx.Request.Url.AbsolutePath).Trim().ToLowerInvariant()
 			$method = ("" + $ctx.Request.HttpMethod).Trim().ToUpperInvariant()
 			$requestOrigin = Get-RequestOrigin $ctx
@@ -12444,6 +13159,19 @@ try {
 			if ($method -eq "OPTIONS") {
 				# preflight
 				Send-Json $ctx 204 @{ ok = $true }
+				continue
+			}
+
+			if ($method -eq "POST" -and $path.StartsWith("/menu-sync/")) {
+				switch ($path) {
+					"/menu-sync/push" { Invoke-MenuSyncGuardedRequest $ctx "menu-sync-push" { param($b) Invoke-MenuSyncPush -Body $b } }
+					"/menu-sync/export" { Invoke-MenuSyncGuardedRequest $ctx "menu-sync-export" { param($b) Invoke-MenuSyncExport -Body $b } }
+					"/menu-sync/import" { Invoke-MenuSyncGuardedRequest $ctx "menu-sync-import" { param($b) Invoke-MenuSyncImport -Body $b } }
+					"/menu-sync/reconcile" { Invoke-MenuSyncGuardedRequest $ctx "menu-sync-db-reconcile" { param($b) Invoke-MenuSyncReconcile -Body $b } }
+					"/menu-sync/tracking-gap-analyze" { Invoke-MenuSyncGuardedRequest $ctx "menu-sync-tracking-gap-analyze" { param($b) Invoke-MenuSyncTrackingGapAnalyze -Body $b } }
+					"/menu-sync/tracking-gap-push" { Invoke-MenuSyncGuardedRequest $ctx "menu-sync-tracking-gap-push" { param($b) Invoke-MenuSyncTrackingGapPush -Body $b } }
+					default { Send-Json $ctx 404 @{ ok = $false; error = "not_found"; path = $path; method = $method } }
+				}
 				continue
 			}
 
@@ -12458,13 +13186,8 @@ try {
 				continue
 			}
 
-			if ($method -eq "GET" -and $path -eq "/health") {
-				Send-Json $ctx 200 @{ ok = $true; agent = "erp2-analytics-host-agent"; agentVersion = $AgentVersion; agentManageNo = $AgentManageNo; collectorVersion = $AgentVersion; collectorManageNo = $AgentManageNo; port = $Port; cdpPort = $CdpPort; installMode = $HostAgentInstallMode; menuSyncSupported = $MenuSyncSupported; capabilities = @{ collector = $true; hostChrome = $true; menuSync = $MenuSyncSupported }; chromeUserDataDir = $script:HostChromeUserDataDir; chromeProfileDir = $script:HostChromeProfileDir; chromeProfileLabel = $script:HostChromeProfileLabel; time = (Get-Date).ToString("s") }
-				continue
-			}
-
-			if ($method -eq "GET" -and $path -eq "/version") {
-				Send-Json $ctx 200 @{ ok = $true; agent = "erp2-analytics-host-agent"; agentVersion = $AgentVersion; agentManageNo = $AgentManageNo; collectorVersion = $AgentVersion; collectorManageNo = $AgentManageNo; port = $Port; cdpPort = $CdpPort; installMode = $HostAgentInstallMode; menuSyncSupported = $MenuSyncSupported; capabilities = @{ collector = $true; hostChrome = $true; menuSync = $MenuSyncSupported }; chromeUserDataDir = $script:HostChromeUserDataDir; chromeProfileDir = $script:HostChromeProfileDir; chromeProfileLabel = $script:HostChromeProfileLabel }
+			if ($method -eq "GET" -and ($path -eq "/health" -or $path -eq "/version")) {
+				Send-Json $ctx 200 (Get-HostAgentHealthInfo $path)
 				continue
 			}
 
@@ -12718,73 +13441,12 @@ try {
 				continue
 			}
 
-			if ($method -eq "POST" -and $path -eq "/menu-sync/push") {
-				try {
-					$body = Read-JsonBody $ctx
-					$result = Invoke-MenuSyncPush -Body $body
-					Send-Json $ctx 200 $result
-				} catch {
-					Send-Json $ctx 500 @{ ok = $false; action = "menu-sync-push"; error = ($_.Exception.Message) }
-				}
-				continue
-			}
-
-			if ($method -eq "POST" -and $path -eq "/menu-sync/export") {
-				try {
-					$body = Read-JsonBody $ctx
-					$result = Invoke-MenuSyncExport -Body $body
-					Send-Json $ctx 200 $result
-				} catch {
-					Send-Json $ctx 500 @{ ok = $false; action = "menu-sync-export"; error = ($_.Exception.Message) }
-				}
-				continue
-			}
-
-			if ($method -eq "POST" -and $path -eq "/menu-sync/import") {
-				try {
-					$body = Read-JsonBody $ctx
-					$result = Invoke-MenuSyncImport -Body $body
-					Send-Json $ctx 200 $result
-				} catch {
-					Send-Json $ctx 500 @{ ok = $false; action = "menu-sync-import"; error = ($_.Exception.Message) }
-				}
-				continue
-			}
-
-			if ($method -eq "POST" -and $path -eq "/menu-sync/reconcile") {
-				try {
-					$body = Read-JsonBody $ctx
-					$result = Invoke-MenuSyncReconcile -Body $body
-					Send-Json $ctx 200 $result
-				} catch {
-					Send-Json $ctx 500 @{ ok = $false; action = "menu-sync-db-reconcile"; error = ($_.Exception.Message) }
-				}
-				continue
-			}
-
-			if ($method -eq "POST" -and $path -eq "/menu-sync/tracking-gap-analyze") {
-				try {
-					$body = Read-JsonBody $ctx
-					$result = Invoke-MenuSyncTrackingGapAnalyze -Body $body
-					Send-Json $ctx 200 $result
-				} catch {
-					Send-Json $ctx 500 @{ ok = $false; action = "menu-sync-tracking-gap-analyze"; error = ($_.Exception.Message) }
-				}
-				continue
-			}
-
-			if ($method -eq "POST" -and $path -eq "/menu-sync/tracking-gap-push") {
-				try {
-					$body = Read-JsonBody $ctx
-					$result = Invoke-MenuSyncTrackingGapPush -Body $body
-					Send-Json $ctx 200 $result
-				} catch {
-					Send-Json $ctx 500 @{ ok = $false; action = "menu-sync-tracking-gap-push"; error = ($_.Exception.Message) }
-				}
-				continue
-			}
-
 			if ($method -eq "POST" -and $path -eq "/shutdown") {
+				$shutdownActivity = Get-MenuSyncActivity
+				if ($shutdownActivity.busy) {
+					Send-Json $ctx 409 @{ ok = $false; action = "shutdown"; error = "menu_sync_in_progress"; reason = [string]$shutdownActivity.reason }
+					continue
+				}
 				$q = Get-QueryMap $ctx
 				$cleanup = $false
 				try {
