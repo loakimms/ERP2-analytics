@@ -4,8 +4,6 @@ param(
 	[string]$UserDataDir = (Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostChrome"),
 	[switch]$BackgroundWorker = $false,
 	[string]$WorkerApiBaseUrl = "",
-	[string]$WorkerBearerToken = "",
-	[string]$WorkerCollectorToken = "",
 	[string]$WorkerDeviceId = "",
 	[string]$WorkerHostChromeUserDataDir = "",
 	[string]$WorkerChromeProfileDir = "Default",
@@ -13,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$script:CollectorWorkerToken = [string]($WorkerCollectorToken ?? "")
+$script:CollectorWorkerToken = ""
 $script:HostChromeUserDataDir = [string]($WorkerHostChromeUserDataDir ?? "")
 if ([string]::IsNullOrWhiteSpace($script:HostChromeUserDataDir)) { $script:HostChromeUserDataDir = $UserDataDir }
 $script:HostChromeUserDataDir = [Environment]::ExpandEnvironmentVariables($script:HostChromeUserDataDir)
@@ -70,8 +68,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.03-single-agent-d1-nb"
-$AgentManageNo = "20261203-1330"
+$AgentVersion = "2026.12.05-gdf-review-recovery"
+$AgentManageNo = "20261205-2345"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -304,6 +302,7 @@ function Invoke-SafeSelfUpdate([hashtable]$Body) {
 	if (([string]$uri.AbsolutePath) -notmatch '/nas/Install-Analytics-HostAgent\.ps1$') { throw "installerUrl_path_not_allowed" }
 	$activity = Get-MenuSyncActivity
 	if ($activity.busy) { throw ("menu_sync_in_progress: " + [string]$activity.reason) }
+	if (Test-CollectorWorkerBusy) { throw "collector_job_in_progress" }
 
 	$updateDir = Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent\updates"
 	if (-not (Test-Path -LiteralPath $updateDir)) { New-Item -ItemType Directory -Force -Path $updateDir | Out-Null }
@@ -375,7 +374,7 @@ try {
     Write-UpdateLog ("restart deferred: " + `$lifecycle.reason)
     exit 0
   }
-  try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/collector/background/stop" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("background stop ignored: " + `$_.Exception.Message) }
+  try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/collector/background/stop?reason=agent_update" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("background stop ignored: " + `$_.Exception.Message) }
   try { Invoke-RestMethod -Method Post -Uri ("http://127.0.0.1:{0}/shutdown" -f `$port) -TimeoutSec 3 | Out-Null } catch { Write-UpdateLog ("shutdown ignored: " + `$_.Exception.Message) }
   Start-Sleep -Seconds 2
   `$currentPid = `$PID
@@ -726,7 +725,19 @@ function Get-CollectorWorkerProcesses {
 	}
 }
 
-$script:CollectorIdleStates = @("STARTED", "POLLING", "POLLING_RETRY", "ERROR", "AUTH_EXPIRED", "PAUSED_FOR_MENU_SYNC")
+# Returns -1 when the process list cannot be read, so callers never mistake a failed lookup for "no worker".
+function Get-CollectorWorkerProcessCount {
+	try {
+		return [int]@(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+			$cmd = [string]$_.CommandLine
+			$cmd -like "*host-agent.ps1*" -and $cmd -like "*-BackgroundWorker*" -and $cmd -like ("*-Port {0} *" -f $Port)
+		}).Count
+	} catch {
+		return -1
+	}
+}
+
+$script:CollectorIdleStates = @("STARTED", "POLLING", "POLLING_RETRY", "ERROR", "AUTH_EXPIRED", "AUTH_REQUIRED", "PAUSED_FOR_MENU_SYNC")
 
 function Get-CollectorMenuSyncGate {
 	$workers = Get-CollectorWorkerProcesses
@@ -875,12 +886,18 @@ function Get-HostAgentListener {
 
 function Get-NextListenerContext {
 	$listenerRef = Get-HostAgentListener
-	$pending = $script:PendingListenerContext
-	if ($null -ne $pending) {
-		$script:PendingListenerContext = $null
-		return $listenerRef.EndGetContext($pending)
+	while ($true) {
+		# Periodic wakeups let a worker that exited (sleep resume, crash) be restored from the saved intent.
+		Restore-CollectorBackgroundWorkerFromIntent "watchdog"
+		if ($null -eq $script:PendingListenerContext) {
+			$script:PendingListenerContext = $listenerRef.BeginGetContext($null, $null)
+		}
+		$pending = $script:PendingListenerContext
+		if ($pending.AsyncWaitHandle.WaitOne(60000)) {
+			$script:PendingListenerContext = $null
+			return $listenerRef.EndGetContext($pending)
+		}
 	}
-	return $listenerRef.GetContext()
 }
 
 # Requests that arrive while a menu sync runs are answered immediately and never queued for later execution.
@@ -7766,7 +7783,8 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
         continue;
       }
       const cells = Array.from(pop.querySelectorAll('.react-datepicker__day')).filter((el) => !String(el.className || '').includes('outside-month'));
-      const cell = cells.find((el) => String(el.textContent || '').trim() === String(d));
+      const dayLabel = y + '년 ' + m + '월 ' + d + '일';
+      const cell = cells.find((el) => String(el.getAttribute('aria-label') || '').includes(dayLabel));
       if (cell) {
         if (cell.getAttribute('aria-disabled') === 'true' || String(cell.className || '').includes('--disabled')) return 'date_disabled';
         cell.click();
@@ -8217,10 +8235,16 @@ function Wait-HostChromeLoginOrCancel([int]$port, [string]$targetUrl, [int]$Time
 	$lastStatusWrite = [DateTime]::MinValue
 	$lastAutoClick = [DateTime]::MinValue
 	$nextAutoClickAt = [DateTime]::MinValue
+	$lastServerHeartbeat = Get-Date
 	while ((Get-Date) -lt $deadline) {
 		if (((Get-Date) - $lastStatusWrite).TotalSeconds -ge 15) {
-			Write-BackgroundStatus @{ running = $true; state = "WAITING_USER"; apiBaseUrl = $ApiBaseUrl; jobId = $JobId; url = $Url; reason = "login_required"; loginCheck = "waiting" }
+			Write-BackgroundStatus @{ running = $true; state = "WAITING_USER"; apiBaseUrl = $ApiBaseUrl; deviceId = $DeviceId; jobId = $JobId; url = $Url; reason = "login_required"; loginCheck = "waiting" }
 			$lastStatusWrite = Get-Date
+		}
+		# The server marks a job stuck after PAGE_METRICS_COLLECTOR_STUCK_MINUTES without events.
+		if (((Get-Date) - $lastServerHeartbeat).TotalSeconds -ge 60) {
+			Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $JobId -DeviceId $DeviceId -Url $Url -Status "WAITING_USER" -Note "login_wait_heartbeat" -BearerToken $BearerToken | Out-Null
+			$lastServerHeartbeat = Get-Date
 		}
 		if (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $JobId -BearerToken $BearerToken) {
 			Write-BackgroundStatus @{ running = $true; state = "POLLING"; apiBaseUrl = $ApiBaseUrl; jobId = $JobId; url = $Url; reason = "user_cancelled"; lastCancelledJobId = $JobId }
@@ -8472,8 +8496,52 @@ function Get-BackgroundConfigPath {
 	return (Join-Path $UserDataDir "collector-background.config.json")
 }
 
+function Protect-CollectorSecret([string]$Value) {
+	if ([string]::IsNullOrWhiteSpace($Value)) { return "" }
+	# Without -Key, ConvertFrom-SecureString uses Windows DPAPI bound to the current user.
+	return (ConvertTo-SecureString -String $Value -AsPlainText -Force | ConvertFrom-SecureString)
+}
+
+function Unprotect-CollectorSecret([string]$Protected) {
+	if ([string]::IsNullOrWhiteSpace($Protected)) { return "" }
+	try { return [string](ConvertTo-SecureString -String $Protected | ConvertFrom-SecureString -AsPlainText) } catch { return "" }
+}
+
+$script:LegacyPlaintextConfigKeys = @("bearerToken", "collectorToken")
+
+function Read-BackgroundConfig {
+	$path = Get-BackgroundConfigPath
+	if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+	try {
+		$cfg = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+		if ($cfg -is [hashtable]) { return $cfg }
+	} catch {}
+	return $null
+}
+
+# Older releases stored tokens in plain text. They are scrubbed and never reused for automatic recovery.
+function Remove-LegacyPlaintextBackgroundSecrets {
+	$cfg = Read-BackgroundConfig
+	if ($null -eq $cfg) { return $false }
+	$found = @($script:LegacyPlaintextConfigKeys | Where-Object { $cfg.ContainsKey($_) })
+	if ($found.Count -eq 0) { return $false }
+	Write-BackgroundConfig $cfg
+	return $true
+}
+
+function Set-BackgroundIntent([string]$Desired, [string]$Reason) {
+	$cfg = Read-BackgroundConfig
+	if ($null -eq $cfg) { $cfg = @{} }
+	$cfg["desiredState"] = $Desired
+	$cfg["desiredReason"] = $Reason
+	$cfg["desiredAt"] = (Get-Date).ToString("s")
+	if ($Desired -ne "RUNNING") { $cfg.Remove("collectorTokenProtected") | Out-Null }
+	Write-BackgroundConfig $cfg
+}
+
 function Write-BackgroundConfig([hashtable]$Config) {
 	try {
+		foreach ($key in $script:LegacyPlaintextConfigKeys) { $Config.Remove($key) | Out-Null }
 		$Config["updated_at"] = (Get-Date).ToString("s")
 		$Config | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Get-BackgroundConfigPath) -Encoding UTF8
 	} catch {
@@ -8523,16 +8591,84 @@ function Read-BackgroundStatus {
 	return $status
 }
 
-function Stop-CollectorBackgroundProcess {
+function Stop-CollectorBackgroundProcess([string]$Reason = "user_stopped", [switch]$KeepIntent) {
 	$status = Read-BackgroundStatus
 	$pidText = [string]($status["pid"] ?? "")
 	if ($pidText) {
 		try { Stop-Process -Id ([int]$pidText) -Force -ErrorAction SilentlyContinue } catch {}
 	}
+	$workers = Get-CollectorWorkerProcesses
+	foreach ($w in @($workers)) {
+		if ($null -eq $w) { continue }
+		try { Stop-Process -Id ([int]$w.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}
+	}
 	try { Remove-Item -LiteralPath (Get-BackgroundPidPath) -Force -ErrorAction SilentlyContinue } catch {}
-	try { Remove-Item -LiteralPath (Get-BackgroundConfigPath) -Force -ErrorAction SilentlyContinue } catch {}
-	Write-BackgroundStatus @{ running = $false; state = "STOPPED" }
+	if (-not $KeepIntent) { Set-BackgroundIntent "STOPPED" $Reason }
+	Write-BackgroundStatus @{ running = $false; state = "STOPPED"; stoppedReason = $Reason }
 	return $pidText
+}
+
+function Test-CollectorWorkerBusy {
+	$current = Read-BackgroundStatus
+	if ($current["running"] -ne $true) { return $false }
+	$state = ([string]($current["state"] ?? "")).ToUpperInvariant()
+	return -not ($state -in $script:CollectorIdleStates)
+}
+
+function Start-CollectorBackgroundWorkerProcess([string]$ApiBaseUrl, [string]$DeviceId, [string]$ChromeUserDataDir, [string]$ChromeProfileDir, [string]$ChromeProfileLabel) {
+	foreach ($w in @(Get-CollectorWorkerProcesses)) {
+		if ($null -eq $w) { continue }
+		try { Stop-Process -Id ([int]$w.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}
+	}
+	$pidPath = Get-BackgroundPidPath
+	$statusPath = Get-BackgroundStatusPath
+	try { if (Test-Path -LiteralPath $pidPath) { Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue } } catch {}
+	try { if (Test-Path -LiteralPath $statusPath) { Remove-Item -LiteralPath $statusPath -Force -ErrorAction SilentlyContinue } } catch {}
+	# Tokens are never passed on the command line; the worker reads the DPAPI-protected config itself.
+	$workerArgs = @(
+		"-NoProfile",
+		"-ExecutionPolicy", "Bypass",
+		"-File", $PSCommandPath,
+		"-Port", $Port,
+		"-CdpPort", $CdpPort,
+		"-UserDataDir", $UserDataDir,
+		"-BackgroundWorker",
+		"-WorkerApiBaseUrl", $ApiBaseUrl,
+		"-WorkerDeviceId", $DeviceId,
+		"-WorkerHostChromeUserDataDir", $ChromeUserDataDir,
+		"-WorkerChromeProfileDir", $ChromeProfileDir
+	)
+	if (-not [string]::IsNullOrWhiteSpace($ChromeProfileLabel)) { $workerArgs += @("-WorkerChromeProfileLabel", $ChromeProfileLabel) }
+	$pwshExe = Resolve-PowerShellExe
+	return (Start-Process -FilePath $pwshExe -ArgumentList (ConvertTo-ProcessArgumentLine $workerArgs) -WindowStyle Hidden -PassThru)
+}
+
+$script:LastCollectorRestoreAttemptUtc = [DateTime]::MinValue
+
+# Restarts the worker after agent update, Windows logon or a worker exit, but only while the
+# user's last intent is RUNNING and a DPAPI-protected collector token exists.
+function Restore-CollectorBackgroundWorkerFromIntent([string]$Trigger) {
+	try {
+		if ((([DateTime]::UtcNow) - $script:LastCollectorRestoreAttemptUtc).TotalSeconds -lt 60) { return }
+		$script:LastCollectorRestoreAttemptUtc = [DateTime]::UtcNow
+		Remove-LegacyPlaintextBackgroundSecrets | Out-Null
+		$cfg = Read-BackgroundConfig
+		if ($null -eq $cfg) { return }
+		if ([string]($cfg["desiredState"] ?? "") -ne "RUNNING") { return }
+		if ([string]::IsNullOrWhiteSpace([string]($cfg["collectorTokenProtected"] ?? ""))) { return }
+		$apiBaseUrl = [string]($cfg["apiBaseUrl"] ?? "")
+		$deviceId = [string]($cfg["deviceId"] ?? "")
+		if ([string]::IsNullOrWhiteSpace($apiBaseUrl) -or [string]::IsNullOrWhiteSpace($deviceId)) { return }
+		if ((Get-CollectorWorkerProcessCount) -ne 0) { return }
+		$chromeUserDataDir = [string]($cfg["chromeUserDataDir"] ?? "")
+		if ([string]::IsNullOrWhiteSpace($chromeUserDataDir)) { $chromeUserDataDir = $UserDataDir }
+		$chromeProfileDir = [string]($cfg["chromeProfileDir"] ?? "")
+		if ([string]::IsNullOrWhiteSpace($chromeProfileDir)) { $chromeProfileDir = "Default" }
+		$proc = Start-CollectorBackgroundWorkerProcess -ApiBaseUrl $apiBaseUrl -DeviceId $deviceId -ChromeUserDataDir $chromeUserDataDir -ChromeProfileDir $chromeProfileDir -ChromeProfileLabel ([string]($cfg["chromeProfileLabel"] ?? ""))
+		Write-Info ("collector worker restored ({0}): pid={1}" -f $Trigger, $proc.Id)
+	} catch {
+		Write-Warn ("collector worker restore failed ({0}): {1}" -f $Trigger, $_.Exception.Message)
+	}
 }
 
 function Get-GfaCreativeDetailExpectedName([string]$url) {
@@ -12809,11 +12945,13 @@ function Invoke-CollectorBackgroundWorker([string]$ApiBaseUrl, [string]$BearerTo
 				$consecutiveErrors += 1
 				$consecutiveAuthFailures = 0
 			}
-			$state = if ($isAuthFailure -and $consecutiveAuthFailures -lt 3) { "POLLING_RETRY" } elseif ($isAuthFailure) { "AUTH_EXPIRED" } else { "ERROR" }
+			$state = if ($isAuthFailure -and $consecutiveAuthFailures -lt 3) { "POLLING_RETRY" } elseif ($isAuthFailure) { "AUTH_REQUIRED" } else { "ERROR" }
 			Write-BackgroundStatus @{ running = $true; state = $state; apiBaseUrl = $ApiBaseUrl; deviceId = $DeviceId; error = $msg; authFailureCount = $consecutiveAuthFailures; errorCount = $consecutiveErrors; collectorTokenConfigured = (-not [string]::IsNullOrWhiteSpace($script:CollectorWorkerToken)) }
 			Write-Warn ("background collector error: {0}" -f $msg)
-			if ($state -eq "AUTH_EXPIRED") {
-				Write-BackgroundStatus @{ running = $false; state = "AUTH_EXPIRED"; apiBaseUrl = $ApiBaseUrl; deviceId = $DeviceId; error = $msg; authFailureCount = $consecutiveAuthFailures; errorCount = $consecutiveErrors; collectorTokenConfigured = (-not [string]::IsNullOrWhiteSpace($script:CollectorWorkerToken)); stoppedReason = "auth_expired" }
+			if ($state -eq "AUTH_REQUIRED") {
+				# A rejected token must not be retried by automatic recovery; the user re-authenticates from the UI.
+				Set-BackgroundIntent "AUTH_REQUIRED" "collector_auth_rejected"
+				Write-BackgroundStatus @{ running = $false; state = "AUTH_REQUIRED"; apiBaseUrl = $ApiBaseUrl; deviceId = $DeviceId; error = $msg; authFailureCount = $consecutiveAuthFailures; errorCount = $consecutiveErrors; collectorTokenConfigured = $false; stoppedReason = "auth_required" }
 				try { Remove-Item -LiteralPath (Get-BackgroundPidPath) -Force -ErrorAction SilentlyContinue } catch {}
 				break
 			}
@@ -13109,8 +13247,14 @@ function Get-CollectorBackgroundBridgeHtml {
 }
 
 if ($BackgroundWorker) {
-	$script:CollectorWorkerToken = [string]($WorkerCollectorToken ?? "")
-	Invoke-CollectorBackgroundWorker -ApiBaseUrl $WorkerApiBaseUrl -BearerToken $WorkerBearerToken -DeviceId $WorkerDeviceId
+	$workerConfig = Read-BackgroundConfig
+	if ($null -ne $workerConfig) { $script:CollectorWorkerToken = Unprotect-CollectorSecret ([string]($workerConfig["collectorTokenProtected"] ?? "")) }
+	if ([string]::IsNullOrWhiteSpace($script:CollectorWorkerToken)) {
+		Set-BackgroundIntent "AUTH_REQUIRED" "collector_token_unavailable"
+		Write-BackgroundStatus @{ running = $false; state = "AUTH_REQUIRED"; apiBaseUrl = $WorkerApiBaseUrl; deviceId = $WorkerDeviceId; error = "collector_token_unavailable"; collectorTokenConfigured = $false; stoppedReason = "auth_required" }
+		exit 0
+	}
+	Invoke-CollectorBackgroundWorker -ApiBaseUrl $WorkerApiBaseUrl -BearerToken "" -DeviceId $WorkerDeviceId
 	exit 0
 }
 
@@ -13143,6 +13287,8 @@ try {
 	Read-Host -Prompt "Enter 키를 누르면 종료됩니다"
 	exit 1
 }
+
+Restore-CollectorBackgroundWorkerFromIntent "agent_start"
 
 try {
 	while ($true) {
@@ -13232,7 +13378,6 @@ try {
 				try {
 					$body = Read-JsonBody $ctx
 					$apiBaseUrl = Get-BodyStringValue $body "apiBaseUrl" "http://localhost:5189"
-					$bearerToken = Get-BodyStringValue $body "bearerToken" ""
 					$collectorToken = Get-BodyStringValue $body "collectorToken" ""
 					$deviceId = Get-BodyStringValue $body "deviceId" ("host-agent-" + $env:COMPUTERNAME)
 					$chromeUserDataDir = Get-BodyStringValue $body "chromeUserDataDir" $UserDataDir
@@ -13241,8 +13386,20 @@ try {
 					if ([string]::IsNullOrWhiteSpace($chromeUserDataDir)) { $chromeUserDataDir = $UserDataDir }
 					$chromeUserDataDir = [Environment]::ExpandEnvironmentVariables($chromeUserDataDir)
 					if ([string]::IsNullOrWhiteSpace($chromeProfileDir)) { $chromeProfileDir = "Default" }
-					Write-BackgroundConfig @{ apiBaseUrl = $apiBaseUrl; bearerToken = $bearerToken; collectorToken = $collectorToken; deviceId = $deviceId; chromeUserDataDir = $chromeUserDataDir; chromeProfileDir = $chromeProfileDir; chromeProfileLabel = $chromeProfileLabel }
+					# The worker authenticates with the collector token only; the short-lived Firebase token is not stored.
+					if ([string]::IsNullOrWhiteSpace($collectorToken)) {
+						Write-BackgroundStatus @{ running = $false; state = "AUTH_REQUIRED"; apiBaseUrl = $apiBaseUrl; deviceId = $deviceId; error = "collector_token_required"; collectorTokenConfigured = $false; stoppedReason = "auth_required" }
+						Send-Json $ctx 409 @{ ok = $false; action = "collector-background-start"; error = "collector_token_required"; state = "AUTH_REQUIRED" }
+						continue
+					}
 					$current = Read-BackgroundStatus
+					if ($current["running"] -eq $true -and -not (([string]($current["state"] ?? "")).ToUpperInvariant() -in $script:CollectorIdleStates)) {
+						# A job is in progress; replacing the worker now would abandon it.
+						Send-Json $ctx 200 @{ ok = $true; action = "collector-background-start"; reused = $true; busyProtected = $true; status = $current }
+						continue
+					}
+					$script:LastCollectorRestoreAttemptUtc = [DateTime]::UtcNow
+					Write-BackgroundConfig @{ apiBaseUrl = $apiBaseUrl; collectorTokenProtected = (Protect-CollectorSecret $collectorToken); deviceId = $deviceId; chromeUserDataDir = $chromeUserDataDir; chromeProfileDir = $chromeProfileDir; chromeProfileLabel = $chromeProfileLabel; desiredState = "RUNNING"; desiredReason = "user_started"; desiredAt = (Get-Date).ToString("s") }
 					if ($current["running"] -eq $true) {
 						$currentVersion = [string]($current["agentVersion"] ?? "")
 						$currentManageNo = [string]($current["agentManageNo"] ?? "")
@@ -13255,7 +13412,7 @@ try {
 						$sameWorkerTarget = ($currentApiBaseUrl -eq $requestedApiBaseUrl) -and ($currentDeviceId -eq $deviceId) -and $sameProfileTarget
 						$currentState = ([string]($current["state"] ?? "")).ToUpperInvariant()
 						$currentUpdatedAt = [string]($current["updated_at"] ?? "")
-						$isPollingState = $currentState -in @("STARTED", "POLLING", "POLLING_RETRY", "AUTH_EXPIRED", "ERROR")
+						$isPollingState = $currentState -in @("STARTED", "POLLING", "POLLING_RETRY", "AUTH_EXPIRED", "AUTH_REQUIRED", "ERROR")
 						$isFreshPolling = $false
 						try {
 							if (-not [string]::IsNullOrWhiteSpace($currentUpdatedAt)) {
@@ -13273,33 +13430,8 @@ try {
 							Send-Json $ctx 200 @{ ok = $true; action = "collector-background-start"; reused = $true; status = $current }
 							continue
 						}
-						$pidText0 = [string]($current["pid"] ?? "")
-						if ($pidText0) {
-							try { Stop-Process -Id ([int]$pidText0) -Force -ErrorAction SilentlyContinue } catch {}
-						}
 					}
-					$pidPath = Get-BackgroundPidPath
-					$statusPath = Get-BackgroundStatusPath
-					try { if (Test-Path -LiteralPath $pidPath) { Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue } } catch {}
-					try { if (Test-Path -LiteralPath $statusPath) { Remove-Item -LiteralPath $statusPath -Force -ErrorAction SilentlyContinue } } catch {}
-					$args = @(
-						"-NoProfile",
-						"-ExecutionPolicy", "Bypass",
-						"-File", $PSCommandPath,
-						"-Port", $Port,
-						"-CdpPort", $CdpPort,
-						"-UserDataDir", $UserDataDir,
-						"-BackgroundWorker",
-						"-WorkerApiBaseUrl", $apiBaseUrl,
-						"-WorkerDeviceId", $deviceId,
-						"-WorkerHostChromeUserDataDir", $chromeUserDataDir,
-						"-WorkerChromeProfileDir", $chromeProfileDir
-					)
-					if (-not [string]::IsNullOrWhiteSpace($bearerToken)) { $args += @("-WorkerBearerToken", $bearerToken) }
-					if (-not [string]::IsNullOrWhiteSpace($collectorToken)) { $args += @("-WorkerCollectorToken", $collectorToken) }
-					if (-not [string]::IsNullOrWhiteSpace($chromeProfileLabel)) { $args += @("-WorkerChromeProfileLabel", $chromeProfileLabel) }
-					$pwshExe = Resolve-PowerShellExe
-					$proc = Start-Process -FilePath $pwshExe -ArgumentList (ConvertTo-ProcessArgumentLine $args) -WindowStyle Hidden -PassThru
+					$proc = Start-CollectorBackgroundWorkerProcess -ApiBaseUrl $apiBaseUrl -DeviceId $deviceId -ChromeUserDataDir $chromeUserDataDir -ChromeProfileDir $chromeProfileDir -ChromeProfileLabel $chromeProfileLabel
 					Start-Sleep -Milliseconds 500
 					Send-Json $ctx 200 @{ ok = $true; action = "collector-background-start"; pid = $proc.Id; apiBaseUrl = $apiBaseUrl; deviceId = $deviceId; chromeUserDataDir = $chromeUserDataDir; chromeProfileDir = $chromeProfileDir; chromeProfileLabel = $chromeProfileLabel }
 				} catch {
@@ -13311,14 +13443,13 @@ try {
 			if ($method -eq "POST" -and $path -eq "/collector/background/stop") {
 				try {
 					$status = Read-BackgroundStatus
-					$pidText = [string]($status["pid"] ?? "")
-					if ($pidText) {
-						try { Stop-Process -Id ([int]$pidText) -Force -ErrorAction SilentlyContinue } catch {}
-					}
-					try { Remove-Item -LiteralPath (Get-BackgroundPidPath) -Force -ErrorAction SilentlyContinue } catch {}
-					try { Remove-Item -LiteralPath (Get-BackgroundConfigPath) -Force -ErrorAction SilentlyContinue } catch {}
-					Write-BackgroundStatus @{ running = $false; state = "STOPPED" }
-					Send-Json $ctx 200 @{ ok = $true; action = "collector-background-stop"; previous = $status }
+					$stopQuery = Get-QueryMap $ctx
+					$stopReason = ("" + ($stopQuery["reason"] ?? "")).Trim().ToLowerInvariant()
+					# Only an agent update keeps the RUNNING intent so the new release restores the worker.
+					$keepIntent = $stopReason -eq "agent_update"
+					if (-not $keepIntent) { $stopReason = "user_stopped" }
+					Stop-CollectorBackgroundProcess -Reason $stopReason -KeepIntent:$keepIntent | Out-Null
+					Send-Json $ctx 200 @{ ok = $true; action = "collector-background-stop"; reason = $stopReason; previous = $status }
 				} catch {
 					Send-Json $ctx 500 @{ ok = $false; action = "collector-background-stop"; error = ($_.Exception.Message) }
 				}
@@ -13454,7 +13585,8 @@ try {
 				} catch {}
 				$removedTasks = @()
 				if ($cleanup) { $removedTasks = @(Remove-HostAgentAutoStart) }
-				$stoppedBackgroundPid = Stop-CollectorBackgroundProcess
+				# Removing auto start is an explicit stop; a plain shutdown (update/restart) keeps the worker intent.
+				$stoppedBackgroundPid = if ($cleanup) { Stop-CollectorBackgroundProcess -Reason "user_stopped" } else { Stop-CollectorBackgroundProcess -Reason "agent_shutdown" -KeepIntent }
 				Send-Json $ctx 200 @{
 					ok = $true
 					action = "shutdown"

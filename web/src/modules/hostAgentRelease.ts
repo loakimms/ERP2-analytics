@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.12.03-single-agent-d1-nb';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261203-1330';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.12.05-gdf-review-recovery';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261205-2345';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -41,6 +41,7 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.11.27-input-tab-front', manageNo: '20261127-1500' },
 	{ version: '2026.12.02-single-agent-d1', manageNo: '20261202-2330' },
 	{ version: '2026.12.03-single-agent-d1-nb', manageNo: '20261203-1330' },
+	{ version: '2026.12.05-gdf-review-recovery', manageNo: '20261205-2345' },
 ];
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =

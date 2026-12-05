@@ -179,6 +179,19 @@ export function deriveCollectorOverview(input: CollectorOverviewInput): Collecto
 	const errorText = String(input.workerError || '');
 	const isAuthExpired = state === 'AUTH_EXPIRED' || (state === 'ERROR' && /401|unauthorized/i.test(errorText));
 
+	if (state === 'AUTH_REQUIRED') {
+		return {
+			...base,
+			state: 'failed',
+			reason: 'Worker 재인증 필요',
+			action: 'relogin_worker_start',
+			agent,
+			worker: { tone: 'danger', label: '중지(재인증 필요)' },
+			server: { tone: 'danger', label: '재인증 필요' },
+			version,
+		};
+	}
+
 	if (isAuthExpired) {
 		return {
 			...base,

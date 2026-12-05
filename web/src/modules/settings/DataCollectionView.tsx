@@ -1595,11 +1595,12 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				? 'Host Agent 연결됨 · 업데이트 필요'
 				: 'Host Agent 미실행';
 	const workerState = String(collectorStatus?.state || '').toUpperCase();
-	const isWorkerError = workerState === 'ERROR' || workerState === 'AUTH_EXPIRED';
+	const isWorkerError = workerState === 'ERROR' || workerState === 'AUTH_EXPIRED' || workerState === 'AUTH_REQUIRED';
 	const workerErrorMessage = String(collectorStatus?.error || '').trim();
 	const isWorkerTransientAuthRetry = workerState === 'POLLING_RETRY';
 	const isWorkerAuthError =
 		workerState === 'AUTH_EXPIRED' ||
+		workerState === 'AUTH_REQUIRED' ||
 		(workerState === 'ERROR' && /401|Unauthorized|unauthorized/i.test(workerErrorMessage));
 	const workerHealthTone = isWorkerError || !isCollectorWorkerTargetMatched ? 'danger' : collectorStatus?.running ? 'ok' : 'muted';
 	const workerHealthLabel = isWorkerError

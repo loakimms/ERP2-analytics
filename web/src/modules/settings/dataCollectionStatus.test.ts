@@ -82,6 +82,12 @@ describe('deriveCollectorOverview', () => {
 		expect(overview({ workerState: 'ERROR', workerError: 'timeout', workerErrorCount: 1 }).reason).toBe('서버 연결 재시도 중');
 	});
 
+	it('asks for re-authentication when the worker reports AUTH_REQUIRED', () => {
+		const o = overview({ workerRunning: false, workerState: 'AUTH_REQUIRED' });
+		expect(o).toMatchObject({ state: 'failed', reason: 'Worker 재인증 필요', action: 'relogin_worker_start' });
+		expect(o.worker.label).toBe('중지(재인증 필요)');
+	});
+
 	it('treats ERROR_* with a dead worker as failed', () => {
 		const o = overview({ workerRunning: false, workerState: 'ERROR_GFA_PERFORMANCE_REPORT' });
 		expect(o).toMatchObject({ state: 'failed', reason: 'Worker 오류로 중지 · GFA 성과보고서', action: 'worker_start' });

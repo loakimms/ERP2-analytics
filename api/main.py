@@ -18259,15 +18259,24 @@ def _collection_apply_persistence_status(task_id: str, status: str, rows_written
         # 이 경우 rows=0은 실패가 아니라 "수집 완료 · 저장 대상 없음"이다.
         _collection_mark_persistence_verification(persisted, verified=True, reason="togle_order_date_rows_verified")
         return "SUCCESS", None
+    if task_id in {"reviews_collect", "qna_collect"} and status == "PARTIAL":
+        # PARTIAL means at least one collector item failed in this run. Rows already
+        # stored for the range come from earlier runs and cannot stand in for this
+        # run's own result.
+        if rows > 0 or int((persisted or {}).get("collector_succeeded_items") or 0) > 0:
+            _collection_mark_persistence_verification(persisted, verified=False, reason="partial_event_rows")
+            return "PARTIAL", None
+        _collection_mark_persistence_verification(persisted, verified=False, reason="no_db_rows_saved")
+        return "FAILED", "no_db_rows_saved"
     if status in {"SUCCESS", "PARTIAL"} and persisted_rows <= 0 and rows <= 0:
         _collection_mark_persistence_verification(persisted, verified=False, reason="no_db_rows_saved")
         return "FAILED", "no_db_rows_saved"
-    if task_id in {"reviews_collect", "qna_collect"} and status in {"SUCCESS", "PARTIAL"} and (persisted_rows > 0 or rows > 0):
+    if task_id in {"reviews_collect", "qna_collect"} and status == "SUCCESS" and (persisted_rows > 0 or rows > 0):
         # Reviews and Q&A are event/update rows, not daily fact rows. A date
         # with no event is valid, so empty-date checks must not turn a
         # successful fetch partial. Reply backfill is handled separately because
         # completion depends on there being no reply targets left.
-        _collection_mark_persistence_verification(persisted, verified=status == "SUCCESS", reason="event_rows_verified" if status == "SUCCESS" else "partial_event_rows")
+        _collection_mark_persistence_verification(persisted, verified=True, reason="event_rows_verified")
         return "SUCCESS", None
     if task_id in {"gfa_campaign_inventory", "gfa_adgroup_inventory"} and status in {"SUCCESS", "PARTIAL"} and rows > 0:
         # Inventory collection is a current-state snapshot, not a daily fact
@@ -18364,15 +18373,18 @@ def _collection_result_rows(result: object) -> int | None:
     if not isinstance(result, dict):
         return None
     for key in ("rows_written", "saved", "saved_reviews", "processed", "total_rows", "analyzed", "raw_upserted_total"):
+        value = result.get(key)
+        # ads_daily reports `processed` as a list of segments; only numeric counts qualify.
+        if value is None or isinstance(value, (list, tuple, dict, set)):
+            continue
         try:
-            if result.get(key) is not None:
-                return int(result.get(key) or 0)
+            return int(value or 0)
         except Exception:
             pass
+    inserted_keys = ("insertedKeyword", "insertedSearchword", "insertedCreative")
     try:
-        inserted = sum(int(result.get(k) or 0) for k in ("insertedKeyword", "insertedSearchword", "insertedCreative"))
-        if inserted > 0:
-            return inserted
+        if any(result.get(k) is not None for k in inserted_keys):
+            return sum(int(result.get(k) or 0) for k in inserted_keys)
     except Exception:
         pass
     try:
@@ -67761,6 +67773,8 @@ def _finish_orchestration_from_collector(
     if not orchestration_job:
         return
     persisted = _collection_persistence_summary(db, task_id, target_from, target_to)
+    if isinstance(persisted, dict) and (extra_detail or {}).get("collector_succeeded_items") is not None:
+        persisted["collector_succeeded_items"] = int((extra_detail or {}).get("collector_succeeded_items") or 0)
     final_status = "SUCCESS" if failed == 0 else "PARTIAL"
     pending_reply_targets: int | None = None
     if task_id == "review_reply_backfill":
@@ -68458,6 +68472,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.12.03-single-agent-d1-nb", "20261203-1330"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
+    ("2026.12.05-gdf-review-recovery", "20261205-2345"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}
@@ -68690,10 +68707,13 @@ def get_page_metrics_collector_job(job_id: str, db: Session = Depends(get_db)):
         job = PAGE_METRICS_COLLECTOR_JOBS.get(job_id)
         if job:
             return _collector_job_public(job)
-    restored = _restore_collector_job_into_memory(db, job_id)
-    if restored:
-        return _collector_job_public(restored)
-    public = _collector_public_from_orchestration(_find_orchestration_job_for_collector(db, job_id), job_id)
+    row = _find_orchestration_job_for_collector(db, job_id)
+    # A status read must not reopen a finished run; late results are reopened by the results endpoints.
+    if row is not None and str(row.status or "").strip().upper() in {"QUEUED", "STARTED", "CLAIMED", "UPLOADING", "WAITING_USER"}:
+        restored = _restore_collector_job_into_memory(db, job_id)
+        if restored:
+            return _collector_job_public(restored)
+    public = _collector_public_from_orchestration(row, job_id)
     if public:
         return public
     raise HTTPException(status_code=404, detail="collector_job_not_found")
@@ -70510,10 +70530,14 @@ def submit_page_metrics_collector_results(
         no_reviews_count = 0
         upload_details: list[dict] = []
         imported_dates: list[date] = []
+        review_collector_errors: list[str] = []
         for item in results:
             metrics = dict(item.metrics or {})
             if (not item.ok) or metrics.get("error"):
                 failed += 1
+                err0 = str(metrics.get("error") or item.error or "").strip()
+                if err0:
+                    review_collector_errors.append(err0)
                 continue
             if metrics.get("no_reviews") is True:
                 no_reviews_count += 1
@@ -70528,6 +70552,7 @@ def submit_page_metrics_collector_results(
             upload_response = metrics.get("upload_response")
             if not isinstance(upload_response, dict):
                 failed += 1
+                review_collector_errors.append("upload_response_missing")
                 continue
             upload_details.append(upload_response)
             try:
@@ -70566,7 +70591,7 @@ def submit_page_metrics_collector_results(
                 public=public,
                 saved=saved,
                 failed=failed,
-                extra_detail={"saved_reviews": saved, "saved_replies": saved_replies, "no_reviews_count": no_reviews_count, "uploads": upload_details, "source": "smartstore_review_excel_cdp"},
+                extra_detail={"saved_reviews": saved, "saved_replies": saved_replies, "no_reviews_count": no_reviews_count, "uploads": upload_details, "source": "smartstore_review_excel_cdp", "collector_error": review_collector_errors[0] if review_collector_errors else None, "collector_succeeded_items": len(upload_details)},
                 allow_empty_success=no_reviews_count > 0,
             )
         except Exception:
