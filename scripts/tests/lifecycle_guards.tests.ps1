@@ -124,6 +124,13 @@ try {
   $lockAfter = @(Get-ChildItem (Join-Path $cr '_backups\candidate_locks')).Count
   $imageFailures = @(((Get-Content $planJson -Raw | ConvertFrom-Json).applyResults) | Where-Object { $_.Target -like 'analytics-analytics-*' -and $_.Result -like 'FAILED*' }).Count
   Add-Result 'cleanup: Apply removes only planned files; images refused in fixture mode' (($tarAfter.Count -eq 6) -and ($tarAfter -notcontains 'analytics_images_analytics_20261010_000000.tar') -and ($lockAfter -eq 3) -and ($imageFailures -eq 2)) ("tars=" + $tarAfter.Count + " locks=" + $lockAfter + " imageRefused=" + $imageFailures)
+  $other = Join-Path $T 'otherfolder'; New-Item -ItemType Directory -Path (Join-Path $other 'docker') -Force | Out-Null
+  'ANALYTICS_IMAGE_TAG=analytics_20261010_000000' | Set-Content (Join-Path $other 'docker\analytics.master.lock')
+  $refPlan = Join-Path $T 'plan_ref.json'
+  $refArgs = @($cleanArgs[0..($cleanArgs.Count - 3)]) + @('-ReferenceRoot', $other, '-OutJson', $refPlan)
+  & pwsh -NoProfile -File (Join-Path $root 'scripts\analytics_lifecycle_cleanup.ps1') @refArgs 2>&1 | Out-Null
+  $refDel = @(((Get-Content $refPlan -Raw | ConvertFrom-Json).plan) | Where-Object { $_.Action -eq 'DELETE' -and $_.Kind -eq 'image' }).Count
+  Add-Result 'cleanup: tags referenced by another folder lock are protected' ($refDel -eq 0) ("imageDelete=" + $refDel)
   $dockerCalls = if (Test-Path $dockerLog) { @(Get-Content $dockerLog).Count } else { 0 }
   Add-Result 'cleanup: docker never called in fixture mode' ($dockerCalls -eq 0) ("docker_calls=" + $dockerCalls)
 

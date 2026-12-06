@@ -9,6 +9,16 @@
     "currentImageTag": "analytics_20261206_010528",
     "nasReferencedTags": ["analytics_20261206_010528", "analytics_20261203_173803", "analytics_20261130_194447"]
   },
+  "protectedImageTags": {
+    "source": "Block I-2 protection set (lock / NAS / recovery references); removal only by a later approved Block",
+    "tags": [
+      "analytics_20261015_112245", "analytics_20261015_131155", "analytics_20261109_111605", "analytics_20261111_152858",
+      "analytics_20261111_172940", "analytics_20261112_010039", "analytics_20261112_172810", "analytics_20261112_174238",
+      "analytics_20261113_175947", "analytics_20261113_180143", "analytics_20261120_174609", "analytics_20261121_184352",
+      "analytics_20261121_192333", "analytics_20261127_163350", "analytics_20261127_170850", "analytics_20261130_191236",
+      "analytics_20261130_194447", "analytics_20261203_173803", "analytics_20261206_010528"
+    ]
+  },
   "blocks": [
     {
       "block": "Block I",

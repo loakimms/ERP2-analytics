@@ -14,6 +14,7 @@
     - 컨테이너(실행 중·중지 포함)가 쓰는 이미지 태그
     - 운영(master) 태그 포함 최근 -KeepGenerations 세대
     - -MinAgeDays 이내 태그, -ProtectTag 로 받은 태그(NAS 실행 태그 등)
+    - 같은 저장소의 다른 작업 폴더(git worktree)와 -ReferenceRoot 폴더의 lock·기준 기록·관리대장·이미지 tar 이름
 
 .EXAMPLE
   pwsh -NoProfile -File .\scripts\analytics_lifecycle_cleanup.ps1 -ProtectTag analytics_20261206_010528
@@ -28,6 +29,8 @@ param(
   [int] $KeepLockCopies = 30,
   [string[]] $ProtectTag = @(),
   [string[]] $TarRoot = @(),
+  [string[]] $ReferenceRoot = @(),
+  [switch] $NoWorktreeReferences,
   [string] $OutJson = '',
   # Test fixtures: when set, docker is never called and image deletion is refused.
   [string] $ImageListFixture = '',
@@ -81,6 +84,28 @@ foreach ($f in $recordFiles) {
   if (Test-Path -LiteralPath $f -PathType Leaf) { foreach ($t in (Get-TagsInText (Get-Content -LiteralPath $f -Raw -Encoding UTF8))) { Add-Protect $t ('record:' + (Split-Path -Leaf $f)) } }
 }
 foreach ($t in $ProtectTag) { Add-Protect $t 'param:ProtectTag' }
+
+# Other folders of the same repository (worktrees, recovery copies) may reference images through their own
+# locks, baseline records or image tar files; those references are protected too.
+$refRoots = @($ReferenceRoot)
+if (-not $NoWorktreeReferences -and -not $fixtureMode) {
+  $wt = @(& git -C $RepoRoot worktree list --porcelain 2>$null | Where-Object { $_ -like 'worktree *' } | ForEach-Object { $_.Substring(9).Replace('/', '\') })
+  $refRoots += $wt
+}
+foreach ($ref in ($refRoots | Where-Object { $_ } | Sort-Object -Unique)) {
+  if (-not (Test-Path -LiteralPath $ref -PathType Container)) { continue }
+  $label = 'ref:' + (Split-Path -Leaf $ref)
+  foreach ($lock in @('analytics.master.lock', 'analytics.candidate.lock', 'analytics.nas.master.lock', 'analytics.nas.candidate.lock', 'analytics.local.lock')) {
+    Add-Protect (Read-LockImageTag (Join-Path $ref ('docker\' + $lock))) ($label + ':' + $lock)
+  }
+  foreach ($f in @((Join-Path $ref 'governance\CURRENT_PRODUCTION_BASELINE.json'), (Join-Path $ref 'governance\RESOURCE_REGISTRY.json'))) {
+    if (Test-Path -LiteralPath $f -PathType Leaf) { foreach ($t in (Get-TagsInText (Get-Content -LiteralPath $f -Raw -Encoding UTF8))) { Add-Protect $t ($label + ':' + (Split-Path -Leaf $f)) } }
+  }
+  foreach ($dir in @($ref, (Join-Path $ref '_backups\nas_image_tars'))) {
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    foreach ($tar in (Get-ChildItem -LiteralPath $dir -Filter 'analytics_images_*.tar' -File)) { foreach ($t in (Get-TagsInText $tar.Name)) { Add-Protect $t ($label + ':tar') } }
+  }
+}
 
 # --- image inventory
 if ($ImageListFixture) {
