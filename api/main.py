@@ -1,5 +1,6 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import contextvars
 from datetime import date, timedelta, datetime, timezone
 from typing import List, Optional, Dict, Any
 from zoneinfo import ZoneInfo
@@ -16781,6 +16782,7 @@ def _collection_serialize_task(db: Session, task_id: str, include_pending: bool 
         "supports_retry_incomplete": bool(meta.get("supports_retry_incomplete")),
         "latest_job": latest_job,
         "latest_success_job": latest_success_job,
+        "auto_retry": _collection_auto_retry_summary(db, task_id),
         "pending_collection": _collection_pending_summary(db, task_id) if include_pending else None,
         "automation_config": (
             _review_reply_automation_config_view(_collection_json_loads(cfg.config_json))
@@ -17097,6 +17099,22 @@ def _collection_clone_today_snapshot_backfill(db: Session, *, task_id: str, sour
 def _collection_finish_job(db: Session, job: CollectionJobRun, *, status: str, rows_written: int | None = None, detail: object | None = None, error: str | None = None) -> CollectionJobRun:
     status0 = str(status or "").strip().upper() or status
     detail_obj = dict(detail or {}) if isinstance(detail, dict) else ({"result": detail} if detail is not None else None)
+    prev_detail = _collection_json_loads(job.detail_json)
+    auto_retry_origin = prev_detail.get("auto_retry_origin") if isinstance(prev_detail, dict) else None
+    if isinstance(auto_retry_origin, dict) and detail_obj is not None and "auto_retry_origin" not in detail_obj:
+        detail_obj["auto_retry_origin"] = auto_retry_origin
+    if status0 not in {"QUEUED", "STARTED", "CLAIMED", "UPLOADING", "WAITING_USER"}:
+        try:
+            decision_detail = detail_obj if detail_obj is not None else (prev_detail if isinstance(prev_detail, dict) else {})
+            auto_retry, status0, error = _collection_auto_retry_decide(
+                job, status0, error, decision_detail, auto_retry_origin if isinstance(auto_retry_origin, dict) else None
+            )
+            if auto_retry is not None:
+                if detail_obj is None:
+                    detail_obj = dict(prev_detail) if isinstance(prev_detail, dict) else {}
+                detail_obj["auto_retry"] = auto_retry
+        except Exception as exc:
+            print(f"[collection-auto-retry] decide failed for {job.task_id}: {exc}")
     if status0 in {"SUCCESS", "PARTIAL"} and job.task_id in TODAY_CLONE_BACKFILL_TASKS:
         try:
             # Current-state snapshots can be executed from stale retry jobs. Their
@@ -17142,7 +17160,9 @@ def _collection_create_job(db: Session, *, task_id: str, payload: CollectionRunP
         target_date=_collection_effective_target_for_task(task_id, payload),
         date_from=date_from,
         date_to=date_to,
-        detail_json=_collection_json_dumps({"request": payload.model_dump(mode="json")}),
+        detail_json=_collection_json_dumps(
+            {"request": payload.model_dump(mode="json"), **({"auto_retry_origin": origin} if (origin := _COLLECTION_AUTO_RETRY_ORIGIN.get()) else {})}
+        ),
     )
     db.add(job)
     db.commit()
@@ -17957,7 +17977,7 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
         today = _today_kst()
         return payload.model_copy(update={"date": today, "date_from": today - timedelta(days=89), "date_to": today})
     if task_id == "store_visit_path" and (
-        str(payload.mode or "").strip().lower() == "schedule" or _collection_wants_ad_rank_retry_incomplete(payload)
+        str(payload.mode or "").strip().lower() in {"schedule", "auto_retry"} or _collection_wants_ad_rank_retry_incomplete(payload)
     ):
         # 예약(최근 7일)·누락 재시도(최근 60일) 범위는 작업 전용 gap-fill이 정한다. 여기서 기간을 채우면 gap-fill이 꺼진다.
         return payload
@@ -21303,12 +21323,12 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
                 "message": "현재 Host Agent에서는 스토어 방문 경로 수집을 지원하지 않습니다. 지원되는 Agent로 업데이트한 후 실행할 수 있습니다.",
             }
         gap_fill = not _collection_has_explicit_dates(payload) and (
-            run_mode == "schedule" or _collection_wants_ad_rank_retry_incomplete(payload)
+            run_mode in {"schedule", "auto_retry"} or _collection_wants_ad_rank_retry_incomplete(payload)
         )
         missing_dates: list[date] = []
         scan_window: dict | None = None
         if gap_fill:
-            lookback = STORE_VISIT_SCHEDULE_LOOKBACK_DAYS if run_mode == "schedule" else STORE_VISIT_RETRY_LOOKBACK_DAYS
+            lookback = STORE_VISIT_SCHEDULE_LOOKBACK_DAYS if run_mode in {"schedule", "auto_retry"} else STORE_VISIT_RETRY_LOOKBACK_DAYS
             date_to = _today_kst() - timedelta(days=1)
             date_from = date_to - timedelta(days=lookback - 1)
             scan_window = {"lookback_days": lookback, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "basis": "KST, 어제까지 확정"}
@@ -22231,6 +22251,403 @@ def collection_run_all(payload: CollectionRunPayload | None = Body(default=None)
     }
 
 
+COLLECTION_AUTO_RETRY_INTERVAL_MINUTES = 60
+COLLECTION_AUTO_RETRY_MAX_ATTEMPTS = 5
+COLLECTION_AUTO_RETRY_DEADLINE_HOUR = 18
+COLLECTION_AUTO_RETRY_LOOKBACK_DAYS = 3
+COLLECTION_AUTO_RETRY_TASKS = {
+    "ad_rank_diagnosis_cdp",
+    "store_visit_path",
+    "purchase_keywords",
+    "reviews_collect",
+    "sales_togle_product_stats",
+}
+COLLECTION_AUTO_RETRY_RUN_MODES = {"schedule", "auto_retry"}
+COLLECTION_SOURCE_DATE_NOT_OPEN_TASKS = {"store_visit_path", "purchase_keywords", "reviews_collect"}
+# 재실행으로 성공한 기록이 있는 도급 UI 오류만 일시 오류로 본다. 새 오류 코드는 원인 조사 전까지 자동 재시도하지 않는다.
+COLLECTION_TOGLE_TRANSIENT_ERRORS = ("cdp_command_timeout", "togle_sent_shop_confirm_not_found")
+COLLECTION_AUTO_RETRY_HUMAN_ACTION_TOKENS = (
+    "login",
+    "captcha",
+    "security_check",
+    "auth_required",
+    "unauthorized",
+    "permission",
+    "user_cancelled",
+    "unsupported_agent_capability",
+    "daily_reset",
+    "collector_job_stuck",
+    "api_restart",
+)
+COLLECTION_AUTO_RETRY_LOCK = threading.Lock()
+_COLLECTION_AUTO_RETRY_ORIGIN: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "collection_auto_retry_origin", default=None
+)
+
+
+def _collection_as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _collection_auto_retry_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _collection_auto_retry_deadline(root_date: date) -> datetime:
+    return datetime.combine(root_date, datetime.min.time()).replace(
+        hour=COLLECTION_AUTO_RETRY_DEADLINE_HOUR, tzinfo=ZoneInfo("Asia/Seoul")
+    )
+
+
+def _collector_result_parts(item: object) -> tuple[bool, set[str], list[str], dict]:
+    if isinstance(item, dict):
+        ok = bool(item.get("ok"))
+        item_error = item.get("error")
+        metrics = item.get("metrics") if isinstance(item.get("metrics"), dict) else {}
+    else:
+        ok = bool(getattr(item, "ok", False))
+        item_error = getattr(item, "error", None)
+        metrics = dict(getattr(item, "metrics", None) or {})
+    errors = {
+        str(v).strip().lower()
+        for v in (item_error, metrics.get("error"), metrics.get("detail_error"))
+        if str(v or "").strip()
+    }
+    stage_log = [str(x) for x in (metrics.get("stage_log") or []) if isinstance(x, (str, int, float))]
+    return ok, errors, stage_log, metrics
+
+
+def _collector_item_source_date_not_open(task_id: str, item: object) -> bool:
+    ok, errors, stage_log, metrics = _collector_result_parts(item)
+    if ok and not errors:
+        return False
+    if task_id == "reviews_collect":
+        if "review_date_not_applied" not in errors:
+            return False
+        prefixes = ("review_calendar_start:", "review_calendar_end:")
+        picks = [s.split(":", 1)[1].strip() for s in stage_log if s.startswith(prefixes)]
+    else:
+        if "date_pick_failed" not in errors:
+            return False
+        picks = [s.split(":", 1)[1].strip() for s in stage_log if s.startswith(("pick_from:", "pick_to:"))]
+        picks.extend(str(metrics.get(k) or "").strip() for k in ("pick_from", "pick_to") if metrics.get(k))
+    if "date_disabled" not in picks:
+        return False
+    return all(p in {"ok", "date_disabled"} for p in picks)
+
+
+def _collector_results_source_date_not_open(task_id: str, results: list) -> dict | None:
+    if task_id not in COLLECTION_SOURCE_DATE_NOT_OPEN_TASKS:
+        return None
+    failed_items = 0
+    not_open_items = 0
+    for item in results or []:
+        ok, errors, _stage_log, _metrics = _collector_result_parts(item)
+        if ok and not errors:
+            continue
+        failed_items += 1
+        if _collector_item_source_date_not_open(task_id, item):
+            not_open_items += 1
+    if not_open_items <= 0:
+        return None
+    return {
+        "failed_items": failed_items,
+        "not_open_items": not_open_items,
+        "all_failed_not_open": not_open_items == failed_items,
+    }
+
+
+def _collection_auto_retry_error_tokens(error: str | None, detail: dict | None) -> list[str]:
+    tokens: list[str] = []
+
+    def add(v: object) -> None:
+        s = str(v or "").strip().lower()
+        if s:
+            tokens.append(s)
+
+    add(error)
+    d = detail if isinstance(detail, dict) else {}
+    add(d.get("collector_error"))
+    add(d.get("reason"))
+    cj = d.get("collector_job") if isinstance(d.get("collector_job"), dict) else {}
+    add(cj.get("error"))
+    last = cj.get("last_result") if isinstance(cj.get("last_result"), dict) else {}
+    add(last.get("error"))
+    lm = last.get("metrics") if isinstance(last.get("metrics"), dict) else {}
+    add(lm.get("error"))
+    add(lm.get("detail_error"))
+    add(lm.get("human_action_reason"))
+    diag = d.get("collector_diagnostics") if isinstance(d.get("collector_diagnostics"), dict) else {}
+    for v in diag.get("sample_errors") or []:
+        add(v)
+    return tokens
+
+
+def _collection_auto_retry_retry_after_seconds(detail: dict | None) -> int:
+    d = detail if isinstance(detail, dict) else {}
+    best = 0
+    for key in ("retry_after_seconds", "retryAfterSec", "cooldown_seconds"):
+        try:
+            best = max(best, int(d.get(key) or 0))
+        except Exception:
+            continue
+    return best
+
+
+def _collection_auto_retry_classify(task_id: str, status: str, error: str | None, detail: dict | None) -> tuple[str | None, str]:
+    status0 = str(status or "").strip().upper()
+    if status0 == "SUCCESS":
+        return None, "success"
+    if status0 not in {"PARTIAL", "FAILED", "SKIPPED"}:
+        return None, "not_terminal_failure"
+    err0 = str(error or "").strip().lower()
+    d = detail if isinstance(detail, dict) else {}
+    not_open = d.get("source_date_not_open") if isinstance(d.get("source_date_not_open"), dict) else None
+    if task_id in COLLECTION_SOURCE_DATE_NOT_OPEN_TASKS and (
+        err0 == "source_date_not_open" or (not_open and not_open.get("all_failed_not_open") and status0 == "PARTIAL")
+    ):
+        return "source_date_not_open", "source_date_not_open"
+    tokens = _collection_auto_retry_error_tokens(error, d)
+    joined = " | ".join(tokens)
+    if any(tok in joined for tok in COLLECTION_AUTO_RETRY_HUMAN_ACTION_TOKENS):
+        return None, "human_action_required"
+    if status0 == "SKIPPED":
+        return None, "nothing_to_collect"
+    if task_id == "ad_rank_diagnosis_cdp":
+        if status0 == "PARTIAL" and err0.startswith(("ad_rank_search_units_incomplete", "ad_rank_cells_incomplete")):
+            return "ad_rank_incomplete_units", "ad_rank_incomplete_units"
+        if status0 == "FAILED" and "ad_rank_rate_limited" in joined:
+            return "ad_rank_rate_limited", "ad_rank_rate_limited"
+        return None, "not_retryable_error"
+    if task_id == "sales_togle_product_stats":
+        if status0 == "FAILED" and err0.startswith(COLLECTION_TOGLE_TRANSIENT_ERRORS):
+            return "togle_transient_ui", "togle_transient_ui"
+        if err0.startswith("togle_"):
+            return None, "investigation_required"
+        return None, "not_retryable_error"
+    return None, "not_retryable_error"
+
+
+def _collection_auto_retry_decide(
+    job: CollectionJobRun,
+    status: str,
+    error: str | None,
+    detail: dict | None,
+    origin: dict | None,
+    *,
+    now_utc: datetime | None = None,
+) -> tuple[dict | None, str, str | None]:
+    """작업 종료 시 자동 재수집 예약 상태를 결정한다. (auto_retry 기록, 최종 status, 최종 error)를 돌려준다."""
+    status0 = str(status or "").strip().upper()
+    if job.task_id not in COLLECTION_AUTO_RETRY_TASKS:
+        return None, status0, error
+    if str(job.run_mode or "").strip().lower() not in COLLECTION_AUTO_RETRY_RUN_MODES:
+        return None, status0, error
+    if status0 not in {"SUCCESS", "PARTIAL", "FAILED", "SKIPPED", "CANCELLED"}:
+        return None, status0, error
+    now = _collection_as_utc(now_utc) or _collection_auto_retry_now()
+    origin = origin if isinstance(origin, dict) else {}
+    attempt = int(origin.get("attempt") or 0)
+    root_job_id = str(origin.get("root_job_id") or job.job_id)
+    root_date = _collection_parse_date(origin.get("root_date"))
+    if root_date is None:
+        started = _collection_as_utc(job.started_at) or now
+        root_date = started.astimezone(ZoneInfo("Asia/Seoul")).date()
+    deadline = _collection_auto_retry_deadline(root_date)
+    kind, reason = _collection_auto_retry_classify(job.task_id, status0, error, detail)
+    record: dict = {
+        "root_job_id": root_job_id,
+        "root_date": root_date.isoformat(),
+        "attempt": attempt,
+        "max_attempts": COLLECTION_AUTO_RETRY_MAX_ATTEMPTS,
+        "interval_minutes": COLLECTION_AUTO_RETRY_INTERVAL_MINUTES,
+        "deadline_at": deadline.isoformat(),
+        "kind": kind,
+        "reason": reason,
+        "target_date": job.target_date.isoformat() if job.target_date else None,
+        "date_from": job.date_from.isoformat() if job.date_from else None,
+        "date_to": job.date_to.isoformat() if job.date_to else None,
+        "decided_at": now.isoformat(),
+    }
+    if kind is None:
+        if status0 == "SUCCESS" and attempt <= 0:
+            return None, status0, error
+        record["state"] = "COMPLETED" if reason in {"success", "nothing_to_collect"} else "NOT_RETRYABLE"
+        return record, status0, error
+    wait_seconds = max(COLLECTION_AUTO_RETRY_INTERVAL_MINUTES * 60, _collection_auto_retry_retry_after_seconds(detail))
+    next_at = now + timedelta(seconds=wait_seconds)
+    if attempt >= COLLECTION_AUTO_RETRY_MAX_ATTEMPTS:
+        record["state"] = "EXHAUSTED_MAX_ATTEMPTS"
+    elif next_at > deadline:
+        record["state"] = "EXHAUSTED_DEADLINE"
+    else:
+        record["state"] = "SCHEDULED"
+        record["next_retry_at"] = next_at.isoformat()
+        record["wait_seconds"] = wait_seconds
+    if record["state"] != "SCHEDULED" and kind == "source_date_not_open" and status0 == "SKIPPED":
+        return record, "FAILED", "source_date_not_open_timeout"
+    return record, status0, error
+
+
+def _collection_auto_retry_payload(job: CollectionJobRun) -> CollectionRunPayload:
+    if job.task_id == "ad_rank_diagnosis_cdp":
+        return CollectionRunPayload(mode="retry_incomplete", retry_incomplete=True, date=job.target_date or job.date_from)
+    if job.task_id == "reviews_collect" and job.date_from and job.date_to:
+        return CollectionRunPayload(mode="auto_retry", date_from=job.date_from, date_to=job.date_to)
+    # 방문 경로·검색어 리포트·도급은 날짜를 비워 두어 기존 누락 날짜 선별 경로로 실행한다.
+    return CollectionRunPayload(mode="auto_retry")
+
+
+def _collection_auto_retry_update(db: Session, job: CollectionJobRun, updates: dict, *, status: str | None = None, error: str | None = None) -> None:
+    detail = _collection_json_loads(job.detail_json) or {}
+    if not isinstance(detail, dict):
+        detail = {"detail": detail}
+    record = dict(detail.get("auto_retry") or {})
+    record.update(updates)
+    detail["auto_retry"] = record
+    job.detail_json = _collection_json_dumps(detail)
+    if status is not None:
+        job.status = status
+        job.error = error
+    db.add(job)
+    db.commit()
+
+
+def _collection_auto_retry_candidate(db: Session, task_id: str, now_utc: datetime) -> CollectionJobRun | None:
+    since = now_utc - timedelta(days=COLLECTION_AUTO_RETRY_LOOKBACK_DAYS)
+    return (
+        db.query(CollectionJobRun)
+        .filter(CollectionJobRun.task_id == task_id)
+        .filter(CollectionJobRun.run_mode.in_(sorted(COLLECTION_AUTO_RETRY_RUN_MODES)))
+        .filter(CollectionJobRun.started_at >= since.replace(tzinfo=None))
+        .order_by(CollectionJobRun.started_at.desc())
+        .first()
+    )
+
+
+def _collection_auto_retry_tick(now_kst: datetime | None = None) -> list[dict]:
+    now_kst = now_kst or datetime.now(ZoneInfo("Asia/Seoul"))
+    now_utc = now_kst.astimezone(timezone.utc)
+    actions: list[dict] = []
+    if not COLLECTION_AUTO_RETRY_LOCK.acquire(blocking=False):
+        return actions
+    try:
+        for task_id in sorted(COLLECTION_AUTO_RETRY_TASKS):
+            try:
+                actions.extend(_collection_auto_retry_tick_task(task_id, now_utc))
+            except Exception as exc:
+                print(f"[collection-auto-retry] {task_id} tick failed: {exc}")
+                actions.append({"task_id": task_id, "action": "tick_failed", "error": str(exc)})
+    finally:
+        COLLECTION_AUTO_RETRY_LOCK.release()
+    return actions
+
+
+def _collection_auto_retry_tick_task(task_id: str, now_utc: datetime) -> list[dict]:
+    with SessionLocal() as db:
+        cand = _collection_auto_retry_candidate(db, task_id, now_utc)
+        if cand is None or cand.finished_at is None:
+            return []
+        detail = _collection_json_loads(cand.detail_json) or {}
+        record = detail.get("auto_retry") if isinstance(detail, dict) else None
+        if not isinstance(record, dict) or record.get("state") != "SCHEDULED":
+            return []
+        later_success = (
+            db.query(CollectionJobRun)
+            .filter(CollectionJobRun.task_id == task_id)
+            .filter(CollectionJobRun.started_at > cand.started_at)
+            .filter(CollectionJobRun.status == "SUCCESS")
+            .first()
+        )
+        if later_success is not None:
+            _collection_auto_retry_update(
+                db, cand, {"state": "CANCELLED_BY_SUCCESS", "cancelled_by_job_id": later_success.job_id, "decided_at": now_utc.isoformat()}
+            )
+            return [{"task_id": task_id, "action": "cancelled_by_success"}]
+        deadline = datetime.fromisoformat(str(record.get("deadline_at")))
+        if now_utc >= deadline:
+            timeout = record.get("kind") == "source_date_not_open" and str(cand.status or "").upper() == "SKIPPED"
+            _collection_auto_retry_update(
+                db,
+                cand,
+                {"state": "EXHAUSTED_DEADLINE", "next_retry_at": None, "decided_at": now_utc.isoformat()},
+                status="FAILED" if timeout else None,
+                error="source_date_not_open_timeout" if timeout else None,
+            )
+            return [{"task_id": task_id, "action": "deadline_expired"}]
+        if now_utc < datetime.fromisoformat(str(record.get("next_retry_at"))):
+            return []
+        if _collection_find_active_job(db, task_id) is not None:
+            return [{"task_id": task_id, "action": "waiting_active_job"}]
+        if not _collection_task_config(db, task_id).enabled:
+            _collection_auto_retry_update(db, cand, {"state": "CANCELLED_TASK_DISABLED", "decided_at": now_utc.isoformat()})
+            return [{"task_id": task_id, "action": "cancelled_task_disabled"}]
+        locked = db.query(CollectionJobRun).filter(CollectionJobRun.job_id == cand.job_id).with_for_update().first()
+        locked_detail = _collection_json_loads(locked.detail_json) if locked else None
+        if not isinstance(locked_detail, dict) or (locked_detail.get("auto_retry") or {}).get("state") != "SCHEDULED":
+            db.rollback()
+            return []
+        attempt = int(record.get("attempt") or 0) + 1
+        _collection_auto_retry_update(db, locked, {"state": "DISPATCHED", "dispatched_at": now_utc.isoformat(), "dispatched_attempt": attempt})
+        parent_job_id = cand.job_id
+        origin = {
+            "root_job_id": record.get("root_job_id") or cand.job_id,
+            "root_date": record.get("root_date"),
+            "parent_job_id": parent_job_id,
+            "attempt": attempt,
+            "kind": record.get("kind"),
+        }
+        payload = _collection_auto_retry_payload(cand)
+
+    def mark_parent(updates: dict) -> None:
+        with SessionLocal() as db2:
+            row = db2.query(CollectionJobRun).filter(CollectionJobRun.job_id == parent_job_id).first()
+            if row is not None:
+                _collection_auto_retry_update(db2, row, updates)
+
+    token = _COLLECTION_AUTO_RETRY_ORIGIN.set(origin)
+    try:
+        outcome = _collection_run_task(task_id, payload, run_mode="auto_retry")
+    except Exception as exc:
+        print(f"[collection-auto-retry] {task_id} dispatch failed: {exc}")
+        mark_parent({"state": "DISPATCH_FAILED", "dispatch_error": str(getattr(exc, "detail", None) or exc)[:300]})
+        return [{"task_id": task_id, "action": "dispatch_failed", "error": str(exc)}]
+    finally:
+        _COLLECTION_AUTO_RETRY_ORIGIN.reset(token)
+    if isinstance(outcome, dict) and outcome.get("skipped"):
+        result = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+        reason = str(outcome.get("reason") or result.get("reason") or "skipped")
+        if reason == "in_progress":
+            mark_parent({"state": "SCHEDULED", "dispatched_at": None, "dispatched_attempt": None})
+        else:
+            mark_parent({"state": "COMPLETED", "completed_reason": reason})
+        return [{"task_id": task_id, "action": "skipped", "reason": reason}]
+    return [{"task_id": task_id, "action": "dispatched", "attempt": attempt}]
+
+
+def _collection_auto_retry_summary(db: Session, task_id: str) -> dict | None:
+    if task_id not in COLLECTION_AUTO_RETRY_TASKS:
+        return None
+    cand = _collection_auto_retry_candidate(db, task_id, datetime.now(timezone.utc))
+    if cand is None:
+        return None
+    detail = _collection_json_loads(cand.detail_json) or {}
+    record = detail.get("auto_retry") if isinstance(detail, dict) else None
+    if not isinstance(record, dict):
+        return None
+    return {
+        **record,
+        "job_id": cand.job_id,
+        "job_status": cand.status,
+        "job_error": cand.error,
+        "run_mode": cand.run_mode,
+    }
+
+
 def _collection_scheduler_tick() -> None:
     global COLLECTION_DAILY_RESET_DATE
     now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
@@ -22262,6 +22679,10 @@ def _collection_scheduler_tick() -> None:
                     print(f"[collection-scheduler] {task_id} skipped: {UNSUPPORTED_AGENT_CAPABILITY}")
             except Exception as exc:
                 print(f"[collection-scheduler] {task_id} failed: {exc}")
+    try:
+        _collection_auto_retry_tick(now_kst)
+    except Exception as exc:
+        print(f"[collection-auto-retry] tick failed: {exc}")
 
 
 def _collection_scheduler_worker() -> None:
@@ -67810,6 +68231,20 @@ def _finish_orchestration_from_collector(
         _collection_mark_persistence_verification(persisted, verified=False, reason="pending_reply_targets_remaining")
     collector_error = str((extra_detail or {}).get("collector_error") or "").strip()
     job_error = collector_error if failed > 0 and collector_error else persistence_error or (None if failed == 0 else f"failed={failed}")
+    source_date_not_open = (extra_detail or {}).get("source_date_not_open")
+    if (
+        task_id in COLLECTION_SOURCE_DATE_NOT_OPEN_TASKS
+        and isinstance(source_date_not_open, dict)
+        and source_date_not_open.get("all_failed_not_open")
+        and int(saved or 0) <= 0
+        and final_status in {"FAILED", "PARTIAL"}
+    ):
+        # 네이버가 대상 날짜를 아직 열지 않았다. 실패가 아니라 데이터 제공 대기로 기록하고 자동 재수집이 이어받는다.
+        final_status = "SKIPPED"
+        job_error = "source_date_not_open"
+        if isinstance(persisted, dict):
+            persisted["verification_status"] = "waiting_source"
+            persisted["verification_reason"] = "source_date_not_open"
     if task_id == "review_reply_backfill" and pending_reply_targets is not None and int(pending_reply_targets or 0) > 0 and int(saved or 0) > 0:
         job_error = None
     public_results: list[PageMetricsCollectorResultItem] = []
@@ -69970,7 +70405,11 @@ def submit_page_metrics_collector_results(
                 public=public,
                 saved=saved,
                 failed=failed,
-                extra_detail={"saved_by_date": saved_by_date, "source": "smartstore_cdp"},
+                extra_detail={
+                    "saved_by_date": saved_by_date,
+                    "source": "smartstore_cdp",
+                    "source_date_not_open": _collector_results_source_date_not_open("purchase_keywords", results),
+                },
                 allow_empty_success=no_data_count > 0,
             )
         except Exception:
@@ -70026,7 +70465,11 @@ def submit_page_metrics_collector_results(
                 public=public,
                 saved=saved,
                 failed=failed,
-                extra_detail={"saved_by_date": uploaded_by_date, "source": "smartstore_cdp"},
+                extra_detail={
+                    "saved_by_date": uploaded_by_date,
+                    "source": "smartstore_cdp",
+                    "source_date_not_open": _collector_results_source_date_not_open("store_visit_path", results),
+                },
             )
         except Exception:
             try:
@@ -70591,7 +71034,7 @@ def submit_page_metrics_collector_results(
                 public=public,
                 saved=saved,
                 failed=failed,
-                extra_detail={"saved_reviews": saved, "saved_replies": saved_replies, "no_reviews_count": no_reviews_count, "uploads": upload_details, "source": "smartstore_review_excel_cdp", "collector_error": review_collector_errors[0] if review_collector_errors else None, "collector_succeeded_items": len(upload_details)},
+                extra_detail={"saved_reviews": saved, "saved_replies": saved_replies, "no_reviews_count": no_reviews_count, "uploads": upload_details, "source": "smartstore_review_excel_cdp", "collector_error": review_collector_errors[0] if review_collector_errors else None, "collector_succeeded_items": len(upload_details), "source_date_not_open": _collector_results_source_date_not_open("reviews_collect", results)},
                 allow_empty_success=no_reviews_count > 0,
             )
         except Exception:

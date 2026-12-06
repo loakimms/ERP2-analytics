@@ -37,6 +37,7 @@ import {
 	reviewReplyDailyStageLabel,
 } from './reviewReplyDailyProgress';
 import { assertHostAgentUpdateAllowed, HOST_AGENT_AUTO_UPDATE_ENABLED, HOST_AGENT_HOSTPORT, HOST_AGENT_ORIGIN } from '../hostAgentConfig';
+import { describeAutoRetry, kstTodayIso, type CollectionAutoRetry } from './collectionAutoRetry';
 
 const HOST_AGENT_LOCAL_ORIGIN = HOST_AGENT_ORIGIN;
 const HOST_AGENT_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start';
@@ -95,6 +96,7 @@ type CollectionTask = {
 	automation_config?: ReviewReplyAutomationConfig | null;
 	latest_job?: CollectionJob | null;
 	latest_success_job?: CollectionJob | null;
+	auto_retry?: CollectionAutoRetry | null;
 	pending_collection?: {
 		date_from?: string | null;
 		date_to?: string | null;
@@ -1323,6 +1325,13 @@ function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: Coll
 				tone: 'warn',
 				title: '수집 중단(시간초과)',
 				detail: `${range ? `${range} · ` : ''}${progressText}. 15분 이상 응답이 없어 스케줄러가 작업을 건너뛰었습니다. 이어받기로 남은 조건만 다시 수집하세요.`,
+			};
+		}
+		if (String(job.error || '') === 'source_date_not_open') {
+			return {
+				tone: 'warn',
+				title: '데이터 제공 대기',
+				detail: `${range ? `${range} · ` : ''}네이버에서 해당 날짜를 아직 선택할 수 없습니다. 예정된 시간에 자동으로 다시 수집합니다.`,
 			};
 		}
 		if (isStaleAdRankResult) {
@@ -2749,6 +2758,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const isOrganicRankTask = task.task_id === 'rank_openapi';
 		const showRetryIncompleteButton = supportsRetryIncomplete && !canCancelActiveTask && (task.task_id !== 'ad_rank_diagnosis_cdp' || hasAdRankResumeTargets);
 		const inlineError = formatInlineCollectionError(latest);
+		const autoRetryNotice = canCancelActiveTask ? null : describeAutoRetry(task.auto_retry, kstTodayIso());
 		const displayResultSummary = canCancelActiveTask
 			? {
 				tone: 'info' as const,
@@ -2805,6 +2815,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			isOrganicRankTask,
 			showRetryIncompleteButton,
 			inlineError,
+			autoRetryNotice,
 			displayResultSummary,
 			unified,
 		};
@@ -3077,6 +3088,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 							isOrganicRankTask,
 							showRetryIncompleteButton,
 							inlineError,
+							autoRetryNotice,
 							displayResultSummary,
 							unified,
 						} = view;
@@ -3179,6 +3191,22 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 									</span>
 								</div>
 								{inlineError ? <div style={{ fontSize: 12, color: '#fca5a5', overflowWrap: 'anywhere' }}>{inlineError}</div> : null}
+								{autoRetryNotice ? (
+									<div
+										data-testid={`auto-retry-${task.task_id}`}
+										style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 12, lineHeight: 1.5 }}
+									>
+										<span style={badgeStyle(autoRetryNotice.tone)}>{autoRetryNotice.title}</span>
+										<span
+											style={{
+												color: { info: '#93c5fd', warn: '#fcd34d', danger: '#fca5a5', ok: '#86efac' }[autoRetryNotice.tone],
+												overflowWrap: 'anywhere',
+											}}
+										>
+											{autoRetryNotice.detail}
+										</span>
+									</div>
+								) : null}
 								{pendingCollectionSummary && !canCancelActiveTask ? (
 									<div style={{ fontSize: 12, color: hasCollectionStatusError ? '#fca5a5' : '#fcd34d', lineHeight: 1.5 }}>
 										{hasCollectionStatusError ? '수집현황 오류' : '추가 수집 필요 날짜'}: {pendingCollectionSummary}
