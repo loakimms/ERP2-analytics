@@ -30,7 +30,10 @@
         { "kind": "git-branch", "name": "preserve/sujata-n0-shared-20261206", "purpose": "공용 폴더의 수자타 N0 코드 보존", "retention": "수자타 Block 결정까지" },
         { "kind": "git-branch", "name": "preserve/period-delta-rules-20261206", "purpose": "period-delta 전용 규칙 파일 보존", "retention": "canonical 반영까지" },
         { "kind": "git-branch", "name": "infra/blocki-lifecycle-guards-20261206", "path": "D:\\dev\\ERP2-analytics-agent-d1-single-agent", "purpose": "I-5A 재발 방지 스크립트", "retention": "canonical 통합 후 정리" },
-        { "kind": "backup-dir", "path": "D:\\dev\\ERP2-analytics\\_backups\\blocki_i3a_20261206_1724", "purpose": "미커밋 파일 전체 사본 + MANIFEST.csv(SHA-256)", "retention": "30일 이상, 통합 검토 완료까지" }
+        { "kind": "backup-dir", "path": "D:\\dev\\ERP2-analytics\\_backups\\blocki_i3a_20261206_1724", "purpose": "미커밋 파일 전체 사본 + MANIFEST.csv(SHA-256)", "retention": "30일 이상, 통합 검토 완료까지" },
+        { "kind": "db-backup", "path": "D:\\dev\\ERP2-analytics-release-seo-20261130\\_backups\\db\\analytics_master_20261206_193200.dump", "sha256": "5D3215067F462619DE7839D2D19C05C13368549A2400657E24EA4B965F1C6819", "purpose": "Block I 전환 전 운영 DB 온라인 백업(pg_dump -Fc)", "retention": "rollback 2세대 이상" },
+        { "kind": "docker-container", "name": "blocki-restorecheck-pg", "image": "postgres:16-alpine", "network": "none", "ports": "none", "purpose": "DB 백업 격리 복원 검증", "status": "REMOVED", "result": "pg_restore errors=0; tables 111/111, indexes 354, constraints 108, sequences 10, rows 2700222 = ops" },
+        { "kind": "docker-volume", "name": "blocki_restorecheck_vol", "purpose": "격리 복원 검증용 데이터", "status": "REMOVED" }
       ]
     },
     {
