@@ -283,14 +283,37 @@
                                             "d2InProgressJobProtection":  "PARTIAL - 업데이트는 대기 중(POLLING)에만 실행, 작업 처리 중 업데이트 상황은 아직 발생하지 않음",
                                             "scheduledNoDataRecheck":  "PENDING - 예약 실행(11:30)에서 0건 발생 시 60분 간격·최대 5회·17:50 최종 확인 동작은 아직 실제로 발생하지 않음",
                                             "deadlineFinalCheck":  "PENDING - 예약 경로의 최종 확인 0건 마감·최종 확인 미실행 처리는 실제로 발생하지 않음(시험만 PASS)",
+                                            "togleDataPresentDownloadSave":  "PENDING - 12-03 83건·12-04 69건은 다운로드 직전 정지 사본으로만 확인, 데이터가 있는 날의 전체 다운로드·저장은 다음 정상 예약 수집에서 확인",
+                                            "remainingRecheckCancelAfterSuccess":  "PENDING - 재확인 중 정상 수집 후 남은 재확인 취소는 실제로 발생하지 않음(시험만 PASS)",
+                                            "policyNote":  "18:00 이후 자동 재확인은 새로 시작하지 않음. 사용자가 18:00 이후 직접 실행한 수동 조회는 최종 확인으로 처리(12-05 실제 사례). 검증 목적의 운영 데이터 삭제·강제 실패 금지",
+                                            "d2Table_20261206":  "운영 PASS 6(1 설치본·버전, 2 최초 수동 시작, 3 업데이트 후 자동 복구, 6 토큰 노출 없음, 7 서버 주소·deviceId 유지, 9 수집 결과·DB 일치) / 부분 PASS 2(4 절전·로그인 후 복구, 8 진행 중 작업 보호) / 운영 미실행 1(5 사용자 중지 유지, 격리 PASS). 잔여 항목은 실제 상황 발생 시에만 확인, 일부러 중지·절전하지 않음",
                                             "regression":  "API 666건 중 실패 14건 = Block H 기존 실패 14건과 동일, 신규 15건 통과 / Web 관련 87건 중 3건 실패 = 변경 전 HEAD에서도 동일 실패 / D2 Agent 시험 ALL PASS"
                                         },
                        "followUps":  [
                                          "다음 예약 실행(11:30 도급)에서 0건 발생 시 재확인 예약·최종 확인 동작 관찰 후 PENDING 갱신",
-                                         "화면 열린 구버전 탭이 업데이트 직후 설치본을 반복 내려받아 updates 폴더에 설치 파일 사본이 누적됨(기존 동작, 약 100개) - 정리 Block에서 검토",
-                                         "예약 업데이트 작업(exit 64, 한글 경로) 기존 문제 유지",
+                                         "화면 열린 구버전 탭이 업데이트 직후 설치본을 반복 내려받아 updates 폴더에 설치 파일 사본이 누적됨(기존 동작, 약 100개) - Block K로 이관",
+                                         "예약 업데이트 작업(exit 64, 한글 경로) 기존 문제 - Block K로 이관",
                                          "hostAgentConfig.test / hostAgentRelease.test 기존 실패 3건(변경 전부터 존재) 정리"
                                      ]
+                   },
+                   {
+                       "block":  "Block K",
+                       "title":  "Host Agent 업데이트 및 설치 자원 생명주기 개선",
+                       "status":  "REGISTERED_FOLLOW_UP",
+                       "registeredAt":  "2026-12-06T22:15:00+09:00",
+                       "scope":  [
+                                     "예약 업데이트 작업 한글 경로 오류 및 exit 64 원인 조사",
+                                     "구버전 Web 화면의 반복 설치 파일 다운로드 요청",
+                                     "%LOCALAPPDATA%\\ERP2-Analytics-HostAgent\\updates 설치 파일 누적(약 100개)",
+                                     "다운로드 전 버전 확인 가능 여부",
+                                     "중복 다운로드 방지",
+                                     "설치 파일 보존 및 안전한 정리 정책"
+                                 ],
+                       "constraints":  [
+                                           "기존 다운그레이드 방지 장치 유지",
+                                           "현재 설치본·Rollback 자료·진행 중 업데이트 파일 보호",
+                                           "등록만 함: 신규 구현·설치 파일 일괄 삭제 금지(원인 확인 전)"
+                                       ]
                    },
                    {
                        "block":  "Sujata AI knowledge dictionary",
