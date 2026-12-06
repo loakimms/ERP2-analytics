@@ -57,7 +57,8 @@ try {
     throw "Missing local image: $apiImage (먼저 규칙대로 재빌드/검증: scripts/analytics_rebuild_and_verify.ps1)"
   }
 
-  $tarPath = Join-Path $repoRoot ("analytics_images_{0}.tar" -f $safeTag)
+  . (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+  $tarPath = Join-Path (Get-AnalyticsArtifactDir -RepoRoot $repoRoot -Kind 'nas_image_tars') ("analytics_images_{0}.tar" -f $safeTag)
   if (Test-Path -LiteralPath $tarPath) {
     Write-Info "Remove existing tar: $tarPath"
     Remove-Item -LiteralPath $tarPath -Force

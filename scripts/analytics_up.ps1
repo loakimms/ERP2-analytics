@@ -28,6 +28,8 @@ function Assert-CanonicalRoot([string] $RepoRoot) {
 $repoRoot = Get-RepoRoot
 Set-Location -Path $repoRoot | Out-Null
 Assert-CanonicalRoot -RepoRoot $repoRoot
+. (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+Assert-AnalyticsRuntimeRoot -RepoRoot $repoRoot -Action 'analytics_up'
 
 . (Join-Path $repoRoot 'scripts\analytics_forward_only_guard.ps1')
 . (Join-Path $repoRoot 'scripts\analytics_startup_guard.ps1')

@@ -88,6 +88,8 @@ function Import-EnvFile([string] $Path) {
 
 $repoRoot = Get-RepoRoot
 Assert-CanonicalRoot -RepoRoot $repoRoot
+. (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+Assert-AnalyticsRuntimeRoot -RepoRoot $repoRoot -Action 'start-analytics-local'
 $lockFile = Resolve-LockFile -RepoRoot $repoRoot
 
 # env.web.local: Firebase Web (VITE_FIREBASE_*)

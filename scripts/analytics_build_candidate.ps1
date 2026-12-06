@@ -278,11 +278,13 @@ if (-not $gitSha) {
   try { $gitSha = ((git -C $AnalyticsRoot rev-parse --short HEAD) | Out-String).Trim() } catch { $gitSha = '' }
 }
 
+. (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+$candidateLockArchiveDir = Get-AnalyticsArtifactDir -RepoRoot $repoRoot -Kind 'candidate_locks'
 $candidateLock = 'docker\\analytics.candidate.lock'
-$candidateLockArchive = ("docker\\analytics.candidate.{0}.lock" -f $tag)
+$candidateLockArchive = Join-Path $candidateLockArchiveDir ("analytics.candidate.{0}.lock" -f $tag)
 if ($Target -eq 'nas') {
   $candidateLock = 'docker\\analytics.nas.candidate.lock'
-  $candidateLockArchive = ("docker\\analytics.nas.candidate.{0}.lock" -f $tag)
+  $candidateLockArchive = Join-Path $candidateLockArchiveDir ("analytics.nas.candidate.{0}.lock" -f $tag)
   if (-not (Test-Path -LiteralPath $candidateLock)) {
     Set-Content -Encoding UTF8 -LiteralPath $candidateLock -Value '# Analytics NAS candidate lock (NAS lineage verification tag; never the local runtime lock)'
   }
@@ -306,7 +308,7 @@ try {
 # 사람이 NAS로 복사할 때 헷갈리지 않도록, NAS master compose도 태그 포함 사본을 남긴다.
 # - 실행 SoT는 docker/analytics.nas.master.yml 그대로 유지(고정 파일명)
 $nasCompose = 'docker\\analytics.nas.master.yml'
-$nasComposeArchive = ("docker\\analytics.nas.master.{0}.yml" -f $tag)
+$nasComposeArchive = Join-Path (Get-AnalyticsArtifactDir -RepoRoot $repoRoot -Kind 'nas_compose_archive') ("analytics.nas.master.{0}.yml" -f $tag)
 try {
   if (Test-Path -LiteralPath $nasCompose) {
     if (-not (Test-Path -LiteralPath $nasComposeArchive)) {

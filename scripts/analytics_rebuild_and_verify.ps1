@@ -37,6 +37,10 @@ Set-Location -Path $repoRoot | Out-Null
 
 . (Join-Path $repoRoot 'scripts\analytics_forward_only_guard.ps1')
 Assert-NoProductionBypassSwitch -ArgTokens @($MyInvocation.UnboundArguments)
+if (-not $DryRun) {
+  . (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+  Assert-AnalyticsRuntimeRoot -RepoRoot $repoRoot -Action 'analytics_rebuild_and_verify'
+}
 
 function Get-PwshOrWindowsPowerShell {
   if (Get-Command pwsh -ErrorAction SilentlyContinue) { return 'pwsh' }

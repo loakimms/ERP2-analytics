@@ -38,7 +38,8 @@ try {
   $safeTag = $tag -replace '[^0-9A-Za-z_.-]', '_'
 
   $tarName = "analytics_images_$safeTag.tar"
-  $tarLocal = Join-Path $repoRoot $tarName
+  . (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+  $tarLocal = Join-Path (Get-AnalyticsArtifactDir -RepoRoot $repoRoot -Kind 'nas_image_tars') $tarName
 
   $webImage = "analytics-analytics-web:$tag"
   $apiImage = "analytics-analytics-api:$tag"

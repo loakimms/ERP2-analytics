@@ -350,6 +350,7 @@ function Get-ExpectedHostAgentRelease([string] $UiPath, [string] $InstallerPath)
 }
 
 $repoRoot = (Resolve-Path (Join-Path (Split-Path -Parent $PSCommandPath) '..')).Path
+. (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
 Push-Location $repoRoot | Out-Null
 
 try {
@@ -474,7 +475,7 @@ try {
 
   # 사람이 NAS로 복사할 때 "어떤 파일인지" 명확히 알 수 있도록,
   # 고정 파일명(SoT) 외에 태그 포함 사본을 매번 남긴다. (덮어쓰기 혼선 방지)
-  $nasComposeArchiveLocal = Join-Path $repoRoot ("docker\\analytics.nas.master.{0}.yml" -f $safeTag)
+  $nasComposeArchiveLocal = Join-Path (Get-AnalyticsArtifactDir -RepoRoot $repoRoot -Kind 'nas_compose_archive') ("analytics.nas.master.{0}.yml" -f $safeTag)
   try {
     if (-not (Test-Path -LiteralPath $nasComposeArchiveLocal)) {
       Copy-Item -LiteralPath $nasComposeLocal -Destination $nasComposeArchiveLocal -Force
@@ -490,7 +491,7 @@ try {
   # 2) 이미지 생성 (docker save)
   # A local release is always saved fresh under a unique name: an old archive can never stand in for the verified image.
   $tarName = if ($LocalRelease) { "analytics_images_{0}.{1}.tar" -f $safeTag, (Get-Date -Format 'yyyyMMdd_HHmmss') } else { "analytics_images_$safeTag.tar" }
-  $tarLocal = Join-Path $repoRoot $tarName
+  $tarLocal = Join-Path (Get-AnalyticsArtifactDir -RepoRoot $repoRoot -Kind 'nas_image_tars') $tarName
   $shouldSave = $true
   if (-not $ForceSave -and -not $LocalRelease) {
     try {

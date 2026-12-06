@@ -34,6 +34,8 @@ function Read-LockTag([string] $LockPath) {
 $repoRoot = Get-RepoRoot
 Set-Location -Path $repoRoot | Out-Null
 Assert-CanonicalRoot -RepoRoot $repoRoot
+. (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+Assert-AnalyticsRuntimeRoot -RepoRoot $repoRoot -Action 'analytics_switch_to_candidate_and_verify'
 
 $projectName = 'analytics_master'
 $composeFile = 'docker\\analytics.master.yml'

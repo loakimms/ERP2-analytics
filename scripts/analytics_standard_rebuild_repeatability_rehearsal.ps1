@@ -303,5 +303,6 @@ try {
   Write-Host 'PASS_ANALYTICS_STANDARD_REBUILD_REPEATABILITY_REHEARSAL_V1'
 } finally {
   Info 'Stopping isolated rehearsal runtime'
-  try { docker compose -p $project -f $composePath --env-file $lockPath down --remove-orphans | Out-Host } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
+  if ($project -notlike 'analytics_rehearsal_*') { throw ("BLOCKED_REHEARSAL_PROJECT_SCOPE: refusing to remove volumes of project " + $project) }
+  try { docker compose -p $project -f $composePath --env-file $lockPath down --volumes --remove-orphans | Out-Host } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
 }

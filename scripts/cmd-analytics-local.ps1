@@ -15,6 +15,8 @@ Set-Location -Path (Split-Path -Parent $PSCommandPath) | Out-Null
 Set-Location -Path (Resolve-Path ..) | Out-Null
 $repoRoot = (Get-Location).Path
 
+. (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+Assert-AnalyticsRuntimeRoot -RepoRoot $repoRoot -Action 'cmd-analytics-local'
 . (Join-Path $repoRoot 'scripts\analytics_forward_only_guard.ps1')
 . (Join-Path $repoRoot 'scripts\analytics_startup_guard.ps1')
 

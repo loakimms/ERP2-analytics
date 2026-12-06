@@ -14,12 +14,22 @@ services:
     build:
       context: ../releases/_candidates/${ANALYTICS_CANDIDATE_FOLDER:?ANALYTICS_CANDIDATE_FOLDER is required}/source/api
       dockerfile: Dockerfile
+      labels:
+        erp2.project: analytics
+        erp2.resource.kind: release-image
+        erp2.candidate.folder: ${ANALYTICS_CANDIDATE_FOLDER}
+        erp2.image.tag: ${ANALYTICS_IMAGE_TAG}
 
   analytics-web:
     image: analytics-analytics-web:${ANALYTICS_IMAGE_TAG:?ANALYTICS_IMAGE_TAG is required}
     build:
       context: ../releases/_candidates/${ANALYTICS_CANDIDATE_FOLDER:?ANALYTICS_CANDIDATE_FOLDER is required}/source/web
       dockerfile: Dockerfile.web
+      labels:
+        erp2.project: analytics
+        erp2.resource.kind: release-image
+        erp2.candidate.folder: ${ANALYTICS_CANDIDATE_FOLDER}
+        erp2.image.tag: ${ANALYTICS_IMAGE_TAG}
       args:
         VITE_ANALYTICS_API_BASE_URL: ${VITE_ANALYTICS_API_BASE_URL:-/api}
         VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY}

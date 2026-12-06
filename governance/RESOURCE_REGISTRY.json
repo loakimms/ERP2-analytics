@@ -1,0 +1,62 @@
+{
+  "schema": "erp2-analytics-resource-registry/v1",
+  "updatedAt": "2026-12-06T17:45:00+09:00",
+  "rule": ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
+  "runtime": {
+    "runtimeRootRecord": "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
+    "plannedRuntimeRoot": "D:\\dev\\ERP2-analytics-release-seo-20261130",
+    "composeProject": "analytics_master",
+    "currentImageTag": "analytics_20261206_010528",
+    "nasReferencedTags": ["analytics_20261206_010528", "analytics_20261203_173803", "analytics_20261130_194447"]
+  },
+  "blocks": [
+    {
+      "block": "Block I",
+      "title": "Project Infrastructure & Lifecycle Normalization",
+      "status": "IN_PROGRESS",
+      "owner": "Analytics agent",
+      "resources": [
+        { "kind": "git-branch", "name": "preserve/shared-worktree-209afcf-20261206", "purpose": "공용 폴더 미커밋 소스 보존", "retention": "통합 검토 완료까지" },
+        { "kind": "git-branch", "name": "preserve/sujata-n0-shared-20261206", "purpose": "공용 폴더의 수자타 N0 코드 보존", "retention": "수자타 Block 결정까지" },
+        { "kind": "git-branch", "name": "preserve/period-delta-rules-20261206", "purpose": "period-delta 전용 규칙 파일 보존", "retention": "canonical 반영까지" },
+        { "kind": "git-branch", "name": "infra/blocki-lifecycle-guards-20261206", "path": "D:\\dev\\ERP2-analytics-agent-d1-single-agent", "purpose": "I-5A 재발 방지 스크립트", "retention": "canonical 통합 후 정리" },
+        { "kind": "backup-dir", "path": "D:\\dev\\ERP2-analytics\\_backups\\blocki_i3a_20261206_1724", "purpose": "미커밋 파일 전체 사본 + MANIFEST.csv(SHA-256)", "retention": "30일 이상, 통합 검토 완료까지" }
+      ]
+    },
+    {
+      "block": "Block H",
+      "title": "원천 날짜 미개방 자동 재시도",
+      "status": "PAUSED_UNTIL_BLOCK_I_CLOSED",
+      "resources": [
+        { "kind": "worktree", "path": "D:\\dev\\ERP2-analytics-agent-block-h", "purpose": "Block H 설계 보존(코드 변경 없음)", "retention": "Block H 재개 시 공식 폴더+브랜치로 이관 후 정리" }
+      ]
+    },
+    {
+      "block": "Sujata AI knowledge dictionary",
+      "status": "SEPARATE_BLOCK_PROTECTED",
+      "resources": [
+        { "kind": "code", "path": "api/sujata_n0/" },
+        { "kind": "docker-volume", "name": "sujata-preview-dbdata" },
+        { "kind": "docker-image", "name": "sujata-v2-pilot:dev" },
+        { "kind": "worktree", "path": "D:\\dev\\ERP2-analytics-sujata" },
+        { "kind": "worktree", "path": "D:\\dev\\ERP2-analytics-agent-km-shadow" },
+        { "kind": "dir", "path": "_investigation_runs\\sujata_km_preview_20261127" }
+      ],
+      "exceptionHistory": [
+        { "at": "2026-12-06", "block": "Block I-2", "event": "보호 결정 이전에 sujata-ki-verify-webtest 이미지 10개와 preview 컨테이너 5개가 삭제됨", "status": "RECORDED_EXCEPTION" }
+      ]
+    }
+  ],
+  "retainedArtifacts": {
+    "nasImageTars": [
+      "D:\\dev\\ERP2-analytics\\analytics_images_analytics_20261109_111605*.tar",
+      "D:\\dev\\ERP2-analytics\\analytics_images_analytics_20261111_172940*.tar",
+      "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261113_180143*.tar",
+      "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261120_174609*.tar",
+      "D:\\dev\\ERP2-analytics-release1\\analytics_images_*.tar (6, 2026-11-26~27)",
+      "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_192541*.tar",
+      "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_194447*.tar",
+      "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261203_173803*.tar"
+    ]
+  }
+}

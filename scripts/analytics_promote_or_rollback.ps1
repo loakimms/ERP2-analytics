@@ -270,6 +270,8 @@ function Backup-AnalyticsImages([string] $Tag, [string] $OutRoot, [string] $Comp
 $repoRoot = Get-RepoRoot
 Set-Location -Path $repoRoot | Out-Null
 Assert-CanonicalRoot -RepoRoot $repoRoot
+. (Join-Path $repoRoot 'scripts\analytics_runtime_root_guard.ps1')
+Assert-AnalyticsRuntimeRoot -RepoRoot $repoRoot -Action 'analytics_promote_or_rollback'
 
 . (Join-Path $repoRoot 'scripts\analytics_forward_only_guard.ps1')
 Assert-NoProductionBypassSwitch -ArgTokens @($MyInvocation.UnboundArguments)
