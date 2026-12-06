@@ -1,12 +1,12 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-06T21:10:00+09:00",
+    "updatedAt":  "2026-12-06T22:20:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261206_202900",
-                    "previousImageTag":  "analytics_20261206_010528",
+                    "currentImageTag":  "analytics_20261206_220226",
+                    "previousImageTag":  "analytics_20261206_202900",
                     "nasReferencedTags":  [
                                               "analytics_20261206_010528",
                                               "analytics_20261203_173803",
@@ -14,7 +14,7 @@
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "d45ca6b",
+                    "currentImageGitSha":  "e464837",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
@@ -40,7 +40,8 @@
                                             "analytics_20261130_194447",
                                             "analytics_20261203_173803",
                                             "analytics_20261206_010528",
-                                            "analytics_20261206_202900"
+                                            "analytics_20261206_202900",
+                                            "analytics_20261206_220226"
                                         ]
                            },
     "blocks":  [
@@ -200,6 +201,95 @@
                        "followUps":  [
                                          "다음 아침 예약 실행(05:20 구매 키워드, 05:30 리뷰, 06:00 광고 순위, 07:05 방문 경로, 11:30 도급)에서 auto_retry 기록 관찰",
                                          "도급 togle_sent_shop_dialog_not_found: 자동 재시도 제외(investigation_required), 반복 시 원인 조사 Block에서 확인"
+                                     ]
+                   },
+                   {
+                       "block":  "Block J",
+                       "title":  "도급 출고내역서 수집 검색 결과 확인 + 무실적(0건) 재확인",
+                       "status":  "CLOSED_WITH_RETENTION",
+                       "closedAt":  "2026-12-06T22:20:00+09:00",
+                       "baseCommit":  "6ca3e0b",
+                       "integratedCommit":  "e464837",
+                       "deployedImageTag":  "analytics_20261206_220226",
+                       "previousImageTag":  "analytics_20261206_202900",
+                       "hostAgent":  "2026.12.06-togle-no-data-recheck / 20261206-2300",
+                       "resources":  [
+                                         {
+                                             "kind":  "git-branch",
+                                             "name":  "feature/togle-no-data-recheck",
+                                             "purpose":  "Block J 구현 브랜치 (canonical/main에 fast-forward 통합됨, e464837)",
+                                             "retention":  "다음 수집 Block 시작 시 -d 삭제 가능",
+                                             "result":  "RETAINED"
+                                         },
+                                         {
+                                             "kind":  "git-branch",
+                                             "name":  "feature/collection-auto-retry",
+                                             "purpose":  "Block H 구현 브랜치",
+                                             "result":  "REMOVED (canonical/main 포함 확인 후 git branch -d)"
+                                         },
+                                         {
+                                             "kind":  "candidate-snapshot",
+                                             "path":  "D:\\dev\\ERP2-analytics-release-seo-20261130\\releases\\_candidates\\analytics_20261206_220226",
+                                             "purpose":  "현재 운영 이미지 소스 (BASELINE_UNCHANGED=727, APPROVED_NEW=1, APPROVED_MODIFIED=7, UNEXPECTED=0)",
+                                             "retention":  "CURRENT release snapshot - 자동 삭제 금지",
+                                             "result":  "RETAINED"
+                                         },
+                                         {
+                                             "kind":  "candidate-snapshot",
+                                             "path":  "D:\\dev\\ERP2-analytics-release-seo-20261130\\releases\\_candidates\\analytics_20261206_202900",
+                                             "purpose":  "직전 운영 이미지 소스 (Block H)",
+                                             "retention":  "PREVIOUS release snapshot - 자동 삭제 금지",
+                                             "result":  "RETAINED"
+                                         },
+                                         {
+                                             "kind":  "docker-image",
+                                             "name":  "analytics-analytics-api / analytics-analytics-web : analytics_20261206_220226",
+                                             "purpose":  "현재 로컬 운영 이미지",
+                                             "retention":  "운영 이미지 (현재 + 직전 202900 2세대 보존)",
+                                             "result":  "RETAINED"
+                                         },
+                                         {
+                                             "kind":  "host-agent-install",
+                                             "path":  "%LOCALAPPDATA%\\ERP2-Analytics-HostAgent",
+                                             "purpose":  "설치형 Host Agent 2026.12.06-togle-no-data-recheck / 20261206-2300 (이전 20261205-2345)",
+                                             "retention":  "운영 설치본",
+                                             "result":  "UPDATED (self-update, /health 일치)"
+                                         },
+                                         {
+                                             "kind":  "backup",
+                                             "path":  "D:\\dev\\ERP2-analytics-release-seo-20261130\\_backups\\blockj_local_promotion_20261206",
+                                             "purpose":  "승격 전 candidate/master lock·기준 포인터 사본, 조립 스크립트, 재빌드 로그, 회귀 결과, 도급 데이터 지문, 실제 수집 증거",
+                                             "retention":  "Rollback 참조 - 다음 운영 승격 이후 검토",
+                                             "result":  "RETAINED"
+                                         },
+                                         {
+                                             "kind":  "temp-folder",
+                                             "path":  "D:\\dev\\ERP2-analytics\\_backups\\blockj_work",
+                                             "purpose":  "도급 화면 조사·검증용 임시 스크립트와 결과, 회귀 비교용 HEAD 추출본(node_modules junction)",
+                                             "result":  "REMOVED (junction만 rmdir 후 삭제, 공식 node_modules 유지 확인, 화면 문구가 담길 수 있는 조사 결과는 보존하지 않음)"
+                                         },
+                                         {
+                                             "kind":  "temp-folder",
+                                             "path":  "D:\\dev\\ERP2-analytics\\_backups\\blockj_cand_work",
+                                             "purpose":  "Candidate 조립 작업 폴더",
+                                             "result":  "REMOVED (필요 자료는 blockj_local_promotion_20261206로 이관)"
+                                         }
+                                     ],
+                       "verification":  {
+                                            "togleLiveSearchCheck":  "PASS - 다운로드 직전 정지 사본으로 실제 화면 확인: 12-05 no_data(0건·빈 목록 안내·날짜 필터 일치), 12-04 has_data 69, 12-03 has_data 83",
+                                            "togleRealJob_20261205":  "PASS - job 71c3cac7 SUCCESS 0행, togle_search_no_data_confirmed(18:00 이후 수동 실행 = 최종 확인), 미수집 0, 기존 도급 3127행 지문 불변",
+                                            "hostAgentUpdate":  "PASS - self-update 후 설치본 파일=공식 소스, /health 2026.12.06-togle-no-data-recheck/20261206-2300, installer·화면 요구 버전·서버 허용 목록 일치(verify-host-agent-release ok)",
+                                            "d2AutoRecoverAfterUpdate":  "PASS - Agent 시작 1.2초 뒤 Agent 자식 프로세스로 worker 복구(사용자 시작 아님), 같은 apiBaseUrl·deviceId, Agent 1·worker 1, 명령줄 토큰 없음",
+                                            "d2InProgressJobProtection":  "PARTIAL - 업데이트는 대기 중(POLLING)에만 실행, 작업 처리 중 업데이트 상황은 아직 발생하지 않음",
+                                            "scheduledNoDataRecheck":  "PENDING - 예약 실행(11:30)에서 0건 발생 시 60분 간격·최대 5회·17:50 최종 확인 동작은 아직 실제로 발생하지 않음",
+                                            "deadlineFinalCheck":  "PENDING - 예약 경로의 최종 확인 0건 마감·최종 확인 미실행 처리는 실제로 발생하지 않음(시험만 PASS)",
+                                            "regression":  "API 666건 중 실패 14건 = Block H 기존 실패 14건과 동일, 신규 15건 통과 / Web 관련 87건 중 3건 실패 = 변경 전 HEAD에서도 동일 실패 / D2 Agent 시험 ALL PASS"
+                                        },
+                       "followUps":  [
+                                         "다음 예약 실행(11:30 도급)에서 0건 발생 시 재확인 예약·최종 확인 동작 관찰 후 PENDING 갱신",
+                                         "화면 열린 구버전 탭이 업데이트 직후 설치본을 반복 내려받아 updates 폴더에 설치 파일 사본이 누적됨(기존 동작, 약 100개) - 정리 Block에서 검토",
+                                         "예약 업데이트 작업(exit 64, 한글 경로) 기존 문제 유지",
+                                         "hostAgentConfig.test / hostAgentRelease.test 기존 실패 3건(변경 전부터 존재) 정리"
                                      ]
                    },
                    {
