@@ -44,6 +44,26 @@ describe('describeAutoRetry', () => {
 		expect(describeAutoRetry({ ...base, state: 'NOT_RETRYABLE', reason: 'not_retryable_error' }, '2026-12-06')).toBeNull();
 	});
 
+	it('shows togle no-data recheck, final confirmation and missed final check separately', () => {
+		const togle = { ...base, kind: 'togle_no_data', target_date: '2026-12-05', date_from: '2026-12-05', date_to: '2026-12-05' };
+		const waiting = describeAutoRetry({ ...togle, state: 'SCHEDULED', attempt: 0, next_retry_at: '2026-12-06T03:30:00+00:00' }, '2026-12-06');
+		expect(waiting?.title).toBe('데이터 없음 · 재확인 대기');
+		expect(waiting?.detail).toContain('다음 자동 재확인 12:30');
+		expect(waiting?.detail).toContain('재확인 횟수 0/5');
+		expect(waiting?.detail).toContain('사용자 조치 불필요');
+		const finalSlot = describeAutoRetry({ ...togle, state: 'SCHEDULED', attempt: 4, final_check: true, next_retry_at: '2026-12-06T08:50:00+00:00' }, '2026-12-06');
+		expect(finalSlot?.detail).toContain('최종 확인 17:50');
+		const confirmed = describeAutoRetry({ ...togle, state: 'EXHAUSTED_MAX_ATTEMPTS', attempt: 5, final_confirmed: true, job_status: 'SUCCESS' }, '2026-12-06');
+		expect(confirmed?.title).toBe('데이터 없음 확인');
+		expect(confirmed?.tone).toBe('ok');
+		expect(confirmed?.detail).toContain('수집 확인 현황 0001/0001');
+		expect(confirmed?.detail).toContain('실제 저장 0행');
+		const missed = describeAutoRetry({ ...togle, state: 'EXHAUSTED_DEADLINE', attempt: 3, final_check_missed: true, job_status: 'SKIPPED' }, '2026-12-06');
+		expect(missed?.title).toBe('최종 확인 미실행');
+		expect(missed?.detail).toContain('수집 확인 현황 0000/0001');
+		expect(describeAutoRetry({ ...togle, state: 'CANCELLED_BY_SUCCESS' }, '2026-12-06')?.title).toBe('자동 재수집 취소');
+	});
+
 	it('keeps previous-day exhausted record but hides old completed record', () => {
 		expect(describeAutoRetry({ ...base, state: 'EXHAUSTED_MAX_ATTEMPTS', kind: 'ad_rank_incomplete_units', root_date: '2026-12-05' }, '2026-12-06')).not.toBeNull();
 		expect(describeAutoRetry({ ...base, state: 'COMPLETED', attempt: 2, root_date: '2026-12-05' }, '2026-12-06')).toBeNull();

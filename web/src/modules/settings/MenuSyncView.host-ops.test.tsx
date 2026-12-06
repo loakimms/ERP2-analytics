@@ -78,8 +78,8 @@ function newerStandaloneVersionResponse() {
 		ok: true,
 		json: vi.fn().mockResolvedValue({
 			ok: true,
-			agentVersion: '2026.12.06-newer-than-required',
-			agentManageNo: '20261206-0100',
+			agentVersion: '2026.12.07-newer-than-required',
+			agentManageNo: '20261207-0100',
 			installMode: 'standalone',
 			menuSyncSupported: true,
 			menuSyncPolicy: 'enabled',

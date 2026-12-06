@@ -14,6 +14,9 @@ export type CollectionAutoRetry = {
 	job_status?: string | null;
 	job_error?: string | null;
 	dispatched_attempt?: number | null;
+	final_check?: boolean | null;
+	final_confirmed?: boolean | null;
+	final_check_missed?: boolean | null;
 };
 
 export type AutoRetryNotice = {
@@ -42,6 +45,46 @@ function targetLabel(r: CollectionAutoRetry): string {
 	return from === to || !to ? from : `${from} ~ ${to}`;
 }
 
+export function rangeDayCount(r: CollectionAutoRetry): number {
+	const from = Date.parse(`${r.date_from || r.target_date || ''}T00:00:00Z`);
+	const to = Date.parse(`${r.date_to || r.target_date || ''}T00:00:00Z`);
+	if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return 1;
+	return Math.round((to - from) / 86_400_000) + 1;
+}
+
+function describeTogleNoData(r: CollectionAutoRetry, target: string, max: number, attempt: number, deadline: string): AutoRetryNotice | null {
+	const days = pad4(rangeDayCount(r));
+	switch (r.state) {
+		case 'SCHEDULED': {
+			const next = formatKstHourMinute(r.next_retry_at);
+			const nextLabel = r.final_check ? `최종 확인 ${next || '확인중'}` : `다음 자동 재확인 ${next || '확인중'}`;
+			return {
+				tone: 'info',
+				title: '데이터 없음 · 재확인 대기',
+				detail: `수집 대상 ${target} · 0건: 현재 조회된 출고내역이 없습니다. 출고 처리 지연 가능성을 고려하여 자동으로 다시 확인합니다. ${nextLabel} · 재확인 횟수 ${attempt}/${max} · 마감 ${deadline} · 사용자 조치 불필요`,
+			};
+		}
+		case 'DISPATCHED':
+			return { tone: 'info', title: '데이터 없음 · 재확인 중', detail: `수집 대상 ${target}: 재확인 ${Number(r.dispatched_attempt || attempt + 1)}/${max}회차를 실행했습니다.` };
+		case 'EXHAUSTED_MAX_ATTEMPTS':
+		case 'EXHAUSTED_DEADLINE':
+			if (r.final_confirmed || r.job_status === 'SUCCESS') {
+				return {
+					tone: 'ok',
+					title: '데이터 없음 확인',
+					detail: `수집 대상 ${target} · 0건: 해당 날짜의 출고내역이 없는 것으로 확인되었습니다. 수집 확인 현황 ${days}/${days} · 실제 저장 0행 · 정상 조회 완료`,
+				};
+			}
+			return {
+				tone: 'warn',
+				title: '최종 확인 미실행',
+				detail: `수집 대상 ${target}: 마감 ${deadline} 전에 마지막 확인을 실행하지 못해 무실적으로 확정하지 않았습니다. 수집 확인 현황 0000/${days} · 다음 예약 수집에서 다시 확인합니다.`,
+			};
+		default:
+			return null;
+	}
+}
+
 export function parseIncompleteUnits(error?: string | null): { done: number; total: number } | null {
 	const m = String(error || '').match(/incomplete=(\d+)\/(\d+)/);
 	if (!m) return null;
@@ -63,6 +106,10 @@ export function describeAutoRetry(r: CollectionAutoRetry | null | undefined, tod
 	const progress = units
 		? `수집현황 ${pad4(units.done)}/${pad4(units.total)} · 수집 완료율 ${((units.done / units.total) * 100).toFixed(2)}% · `
 		: '';
+	if (r.kind === 'togle_no_data') {
+		const notice = describeTogleNoData(r, target, max, attempt, deadline);
+		if (notice) return notice;
+	}
 	switch (r.state) {
 		case 'SCHEDULED': {
 			const next = formatKstHourMinute(r.next_retry_at);

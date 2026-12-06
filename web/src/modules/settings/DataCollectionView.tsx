@@ -1334,6 +1334,13 @@ function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: Coll
 				detail: `${range ? `${range} · ` : ''}네이버에서 해당 날짜를 아직 선택할 수 없습니다. 예정된 시간에 자동으로 다시 수집합니다.`,
 			};
 		}
+		if (taskId === 'sales_togle_product_stats' && String(job.error || '') === 'source_no_data') {
+			return {
+				tone: 'warn',
+				title: '데이터 없음 · 재확인 대기',
+				detail: `${range ? `${range} · ` : ''}0건 · 현재 조회된 출고내역이 없습니다. 출고 처리 지연에 대비해 마감 전까지 다시 확인하고, 마지막 확인도 0건이면 데이터 없음으로 확정합니다.`,
+			};
+		}
 		if (isStaleAdRankResult) {
 			return {
 				tone: 'warn',
@@ -1387,6 +1394,13 @@ function formatCollectionResult(job?: CollectionJob | null, latestSuccess?: Coll
 				tone: 'warn',
 				title: '오늘 수집 필요',
 				detail: `${range ? `${range} 기준 ` : ''}이전 날짜 저장 결과입니다. 광고 상품 순위는 오늘(${localYmd()}) 기준 데이터가 있어야 분석 화면에 표시됩니다.`,
+			};
+		}
+		if (taskId === 'sales_togle_product_stats' && completionVerified && detail.db_persistence?.verification_reason === 'togle_search_no_data_confirmed') {
+			return {
+				tone: 'ok',
+				title: '데이터 없음 확인',
+				detail: `${range ? `${range} · ` : ''}0건 · 해당 날짜의 출고내역이 없는 것으로 확인되었습니다. 실제 저장 0행 · 정상 조회 완료`,
 			};
 		}
 		if (!completionVerified) {

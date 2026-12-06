@@ -17113,6 +17113,7 @@ def _collection_finish_job(db: Session, job: CollectionJobRun, *, status: str, r
                 if detail_obj is None:
                     detail_obj = dict(prev_detail) if isinstance(prev_detail, dict) else {}
                 detail_obj["auto_retry"] = auto_retry
+            status0, error = _collection_togle_no_data_finalize(job, status0, error, detail_obj)
         except Exception as exc:
             print(f"[collection-auto-retry] decide failed for {job.task_id}: {exc}")
     if status0 in {"SUCCESS", "PARTIAL"} and job.task_id in TODAY_CLONE_BACKFILL_TASKS:
@@ -22361,6 +22362,75 @@ def _collector_results_source_date_not_open(task_id: str, results: list) -> dict
     }
 
 
+COLLECTION_TOGLE_NO_DATA_ERROR = "source_no_data"
+COLLECTION_TOGLE_NO_DATA_FINAL_CHECK_LEAD_MINUTES = 10
+
+
+def _togle_item_search_no_data(metrics: dict) -> bool:
+    """Host Agent가 조회 응답·건수 0·빈 목록 안내·주문일 필터를 모두 확인한 0건 결과만 인정한다."""
+    if not isinstance(metrics, dict) or metrics.get("search_no_data") is not True:
+        return False
+    check = metrics.get("search_check") if isinstance(metrics.get("search_check"), dict) else {}
+    try:
+        total = int(metrics.get("search_total_row"))
+        check_total = int(check.get("total_row"))
+    except (TypeError, ValueError):
+        return False
+    upload = metrics.get("upload_response") if isinstance(metrics.get("upload_response"), dict) else {}
+    inserted = upload.get("inserted_by_date") if isinstance(upload.get("inserted_by_date"), dict) else {}
+    return (
+        total == 0
+        and check_total == 0
+        and str(check.get("state") or "") == "no_data"
+        and check.get("filter_matches") is True
+        and check.get("empty_notice") is True
+        and not any(int(v or 0) > 0 for v in inserted.values())
+    )
+
+
+def _togle_item_range_dates(metrics: dict, job: dict | None) -> list[str]:
+    job = job if isinstance(job, dict) else {}
+    d0 = _collection_parse_date(metrics.get("date_from") or job.get("date_from") or job.get("target_date"))
+    d1 = _collection_parse_date(metrics.get("date_to") or job.get("date_to") or metrics.get("date_from") or job.get("target_date"))
+    if d0 is None or d1 is None:
+        return []
+    return [d.isoformat() for d in _collection_date_axis(d0, d1)]
+
+
+def _togle_search_no_data_summary(db: Session, results: list, dates: list[str], *, failed: int, saved: int) -> dict | None:
+    if not dates:
+        return None
+    from db import NaverCommerceProductSalesDaily
+
+    no_data_items = sum(1 for item in results or [] if bool(getattr(item, "ok", False)) and _togle_item_search_no_data(dict(getattr(item, "metrics", None) or {})))
+    unique_dates = sorted(set(dates))
+    existing: dict[str, int] = {}
+    try:
+        parsed = [d for d in (_collection_parse_date(x) for x in unique_dates) if d is not None]
+        if parsed:
+            rows = (
+                db.query(NaverCommerceProductSalesDaily.date, func.count())
+                .filter(NaverCommerceProductSalesDaily.source == TOGLE_SOURCE)
+                .filter(NaverCommerceProductSalesDaily.date >= min(parsed))
+                .filter(NaverCommerceProductSalesDaily.date <= max(parsed))
+                .group_by(NaverCommerceProductSalesDaily.date)
+                .all()
+            )
+            existing = {r[0].isoformat(): int(r[1] or 0) for r in rows if r[0] is not None and r[0].isoformat() in unique_dates and int(r[1] or 0) > 0}
+    except Exception:
+        existing = {}
+    return {
+        "no_data_items": no_data_items,
+        "items": len(results or []),
+        "all_no_data": no_data_items > 0 and no_data_items == len(results or []) and int(failed or 0) == 0 and int(saved or 0) <= 0,
+        "dates": unique_dates,
+        "confirmed_dates": len(unique_dates),
+        # 원천은 0건인데 DB에 이미 행이 있으면 지우지 않고 불일치로만 남긴다.
+        "db_rows_existing": existing,
+        "db_mismatch": bool(existing),
+    }
+
+
 def _collection_auto_retry_error_tokens(error: str | None, detail: dict | None) -> list[str]:
     tokens: list[str] = []
 
@@ -22411,6 +22481,8 @@ def _collection_auto_retry_classify(task_id: str, status: str, error: str | None
         err0 == "source_date_not_open" or (not_open and not_open.get("all_failed_not_open") and status0 == "PARTIAL")
     ):
         return "source_date_not_open", "source_date_not_open"
+    if task_id == "sales_togle_product_stats" and status0 == "SKIPPED" and err0 == COLLECTION_TOGLE_NO_DATA_ERROR:
+        return "togle_no_data", "togle_no_data"
     tokens = _collection_auto_retry_error_tokens(error, d)
     joined = " | ".join(tokens)
     if any(tok in joined for tok in COLLECTION_AUTO_RETRY_HUMAN_ACTION_TOKENS):
@@ -22480,6 +22552,18 @@ def _collection_auto_retry_decide(
         return record, status0, error
     wait_seconds = max(COLLECTION_AUTO_RETRY_INTERVAL_MINUTES * 60, _collection_auto_retry_retry_after_seconds(detail))
     next_at = now + timedelta(seconds=wait_seconds)
+    if kind == "togle_no_data" and attempt < COLLECTION_AUTO_RETRY_MAX_ATTEMPTS:
+        # 늦은 출고 처리를 놓치지 않도록 마지막 재확인은 마감 직전에 둔다. 횟수 상한은 그대로다.
+        final_at = deadline - timedelta(minutes=COLLECTION_TOGLE_NO_DATA_FINAL_CHECK_LEAD_MINUTES)
+        if attempt + 1 >= COLLECTION_AUTO_RETRY_MAX_ATTEMPTS:
+            next_at = max(next_at, final_at)
+        if next_at >= final_at:
+            if final_at - now >= timedelta(minutes=5):
+                next_at = final_at
+                record["final_check"] = True
+            else:
+                next_at = deadline + timedelta(seconds=1)
+        wait_seconds = max(0, int((next_at - now).total_seconds()))
     if attempt >= COLLECTION_AUTO_RETRY_MAX_ATTEMPTS:
         record["state"] = "EXHAUSTED_MAX_ATTEMPTS"
     elif next_at > deadline:
@@ -22493,10 +22577,42 @@ def _collection_auto_retry_decide(
     return record, status0, error
 
 
+def _collection_togle_no_data_finalize(
+    job: CollectionJobRun, status: str, error: str | None, detail_obj: dict | None, *, now_utc: datetime | None = None
+) -> tuple[str, str | None]:
+    """
+    이번 실행이 오늘의 마지막 확인이고 그 확인이 0건이면 "데이터 없음 확인"으로 정상 종료한다.
+    재확인이 남아 있거나 마지막 확인이 실행되지 않았으면 대기 상태(SKIPPED)를 유지한다.
+    """
+    if job.task_id != "sales_togle_product_stats" or str(status or "").upper() != "SKIPPED" or str(error or "") != COLLECTION_TOGLE_NO_DATA_ERROR:
+        return status, error
+    if not isinstance(detail_obj, dict):
+        return status, error
+    record = detail_obj.get("auto_retry") if isinstance(detail_obj.get("auto_retry"), dict) else None
+    now = _collection_as_utc(now_utc) or _collection_auto_retry_now()
+    if record is not None:
+        final = record.get("kind") == "togle_no_data" and record.get("state") in {"EXHAUSTED_MAX_ATTEMPTS", "EXHAUSTED_DEADLINE"}
+    else:
+        final = now >= _collection_auto_retry_deadline(now.astimezone(ZoneInfo("Asia/Seoul")).date())
+    if not final:
+        return status, error
+    if record is not None:
+        record["final_confirmed"] = True
+    summary = detail_obj.get("togle_search_no_data")
+    if isinstance(summary, dict):
+        summary["final_confirmed"] = True
+    persisted = detail_obj.get("db_persistence")
+    if isinstance(persisted, dict):
+        _collection_mark_persistence_verification(persisted, verified=True, reason="togle_search_no_data_confirmed")
+    return "SUCCESS", None
+
+
 def _collection_auto_retry_payload(job: CollectionJobRun) -> CollectionRunPayload:
     if job.task_id == "ad_rank_diagnosis_cdp":
         return CollectionRunPayload(mode="retry_incomplete", retry_incomplete=True, date=job.target_date or job.date_from)
     if job.task_id == "reviews_collect" and job.date_from and job.date_to:
+        return CollectionRunPayload(mode="auto_retry", date_from=job.date_from, date_to=job.date_to)
+    if job.task_id == "sales_togle_product_stats" and job.error == COLLECTION_TOGLE_NO_DATA_ERROR and job.date_from and job.date_to:
         return CollectionRunPayload(mode="auto_retry", date_from=job.date_from, date_to=job.date_to)
     # 방문 경로·검색어 리포트·도급은 날짜를 비워 두어 기존 누락 날짜 선별 경로로 실행한다.
     return CollectionRunPayload(mode="auto_retry")
@@ -22571,10 +22687,14 @@ def _collection_auto_retry_tick_task(task_id: str, now_utc: datetime) -> list[di
         deadline = datetime.fromisoformat(str(record.get("deadline_at")))
         if now_utc >= deadline:
             timeout = record.get("kind") == "source_date_not_open" and str(cand.status or "").upper() == "SKIPPED"
+            expired: dict = {"state": "EXHAUSTED_DEADLINE", "next_retry_at": None, "decided_at": now_utc.isoformat()}
+            if record.get("kind") == "togle_no_data":
+                # 마지막 확인을 실행하지 못했으므로 무실적으로 확정하지 않는다. 날짜는 미수집으로 남아 다음 예약 수집이 다시 확인한다.
+                expired["final_check_missed"] = True
             _collection_auto_retry_update(
                 db,
                 cand,
-                {"state": "EXHAUSTED_DEADLINE", "next_retry_at": None, "decided_at": now_utc.isoformat()},
+                expired,
                 status="FAILED" if timeout else None,
                 error="source_date_not_open_timeout" if timeout else None,
             )
@@ -68245,6 +68365,22 @@ def _finish_orchestration_from_collector(
         if isinstance(persisted, dict):
             persisted["verification_status"] = "waiting_source"
             persisted["verification_reason"] = "source_date_not_open"
+    togle_no_data = (extra_detail or {}).get("togle_search_no_data")
+    if (
+        task_id == "sales_togle_product_stats"
+        and isinstance(togle_no_data, dict)
+        and togle_no_data.get("all_no_data")
+        and int(saved or 0) <= 0
+        and failed == 0
+        and final_status == "SUCCESS"
+    ):
+        # 도급 검색 결과 0건. 아직 확정하지 않고 "데이터 없음 · 재확인"으로 두며, 마감 전 최종 확인이 0건이면 _collection_finish_job이 확정한다.
+        final_status = "SKIPPED"
+        job_error = COLLECTION_TOGLE_NO_DATA_ERROR
+        if isinstance(persisted, dict):
+            persisted["completion_verified"] = False
+            persisted["verification_status"] = "waiting_source"
+            persisted["verification_reason"] = "togle_search_no_data"
     if task_id == "review_reply_backfill" and pending_reply_targets is not None and int(pending_reply_targets or 0) > 0 and int(saved or 0) > 0:
         job_error = None
     public_results: list[PageMetricsCollectorResultItem] = []
@@ -68908,6 +69044,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.12.05-gdf-review-recovery", "20261205-2345"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.12.06-togle-no-data-recheck", "20261206-2300"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }
@@ -70484,6 +70623,7 @@ def submit_page_metrics_collector_results(
         uploaded_by_date: dict[str, int] = {}
         failed = 0
         collector_errors: list[str] = []
+        togle_no_data_dates: list[str] = []
         for item in results:
             metrics = dict(item.metrics or {})
             if (not item.ok) or metrics.get("error"):
@@ -70491,6 +70631,15 @@ def submit_page_metrics_collector_results(
                 err0 = str(item.error or metrics.get("error") or "").strip()
                 if err0:
                     collector_errors.append(err0)
+                continue
+            if job_mode == "sales_togle_product_stats_cdp" and _togle_item_search_no_data(metrics):
+                # 다운로드 없이 끝난 0건 조회. 확인 기록만 남기고 저장 행은 만들지 않는다.
+                covered = _togle_item_range_dates(metrics, job)
+                togle_no_data_dates.extend(covered)
+                item.metrics = {
+                    **(item.metrics or {}),
+                    "upload_response": {"inserted_by_date": {}, "no_data_dates": covered, "source": "togle_search_no_data"},
+                }
                 continue
             upload_response = metrics.get("upload_response")
             if not isinstance(upload_response, dict):
@@ -70531,7 +70680,14 @@ def submit_page_metrics_collector_results(
                 public=public,
                 saved=saved,
                 failed=failed,
-                extra_detail={"saved_by_date": uploaded_by_date, "source": source0, "collector_error": collector_errors[0] if collector_errors else None},
+                extra_detail={
+                    "saved_by_date": uploaded_by_date,
+                    "source": source0,
+                    "collector_error": collector_errors[0] if collector_errors else None,
+                    "togle_search_no_data": _togle_search_no_data_summary(db, results, togle_no_data_dates, failed=failed, saved=saved)
+                    if job_mode == "sales_togle_product_stats_cdp"
+                    else None,
+                },
             )
         except Exception:
             try:

@@ -68,8 +68,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.05-gdf-review-recovery"
-$AgentManageNo = "20261205-2345"
+$AgentVersion = "2026.12.06-togle-no-data-recheck"
+$AgentManageNo = "20261206-2300"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -4539,10 +4539,79 @@ function Invoke-TogleProductStatsDownload([int]$port, [string]$dateFrom, [string
       await sleep(700);
     }
   }
-  const search = findText(/조회|검색/);
-  if (search) { await click(search); await sleep(1500); }
+  // 0건은 조회 응답(order-search, order-search/count)이 대상 날짜로 정상 도착하고, 건수·빈 목록 안내·주문일 필터가 모두 일치할 때만 인정한다.
+  // 하나라도 확인되지 않으면 "unconfirmed"로 두고 기존 다운로드 흐름을 그대로 탄다.
+  const findOrderGrid = () => {
+    const roots0 = Array.from(document.querySelectorAll(".mdrp-root")).filter(visible);
+    const orderRoot0 = roots0.find((root) => /주문일/i.test(textOf(root))) || null;
+    const filterVm0 = orderRoot0 && orderRoot0.__vue__ && orderRoot0.__vue__.$parent && orderRoot0.__vue__.$parent.$parent;
+    const gridVm0 = filterVm0 && filterVm0.$parent;
+    return { filterVm: filterVm0 || null, gridVm: gridVm0 || null };
+  };
+  const searchRequests = [];
+  const originalXhrOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    const u = String(url || "");
+    const path = u.split("?")[0];
+    if (/\/order\/order-search(\/count)?$/.test(path)) {
+      const rec = { count: /\/count$/.test(path), hasDate: u.includes(dateFrom), status: null, done: false };
+      searchRequests.push(rec);
+      this.addEventListener("loadend", () => { rec.done = true; rec.status = this.status; });
+    }
+    return originalXhrOpen.call(this, method, url, ...rest);
+  };
+  let searchCheck = { state: "unconfirmed", reason: "not_started" };
+  try {
+    const g0 = findOrderGrid().gridVm;
+    const gridEl = g0 && g0.$el;
+    const search = controls().find((el) => /^(검색|조회)$/.test(compact(textOf(el))) && !!gridEl && gridEl.contains(el)) || null;
+    let searchTrigger = "none";
+    if (search) {
+      await click(search);
+      searchTrigger = "grid_search_button";
+      await sleep(1500);
+    }
+    if (!searchRequests.some((r) => r.hasDate) && g0 && typeof g0._onSearch === "function") {
+      try { g0._onSearch(); searchTrigger = search ? "grid_search_button+grid_on_search" : "grid_on_search"; } catch (e) {}
+      await sleep(1500);
+    }
+    const settled = () => {
+      const dated = searchRequests.filter((r) => r.hasDate);
+      return dated.some((r) => !r.count) && dated.some((r) => r.count) && dated.every((r) => r.done);
+    };
+    for (let i = 0; i < 40 && !settled(); i += 1) await sleep(500);
+    await sleep(600);
+    const { filterVm: fvm, gridVm: gvm } = findOrderGrid();
+    const dated = searchRequests.filter((r) => r.hasDate);
+    if (!settled()) {
+      searchCheck = { state: "unconfirmed", reason: dated.length ? "search_response_pending" : "search_request_not_observed", requests: searchRequests.length };
+    } else if (!dated.every((r) => r.status === 200)) {
+      searchCheck = { state: "unconfirmed", reason: "search_response_not_ok", statuses: dated.map((r) => r.status) };
+    } else if (!gvm || typeof gvm.totalRow !== "number") {
+      searchCheck = { state: "unconfirmed", reason: "grid_total_row_unavailable" };
+    } else {
+      const readings = [];
+      for (let i = 0; i < 3; i += 1) { readings.push(Number(gvm.totalRow)); if (i < 2) await sleep(400); }
+      const filterMatches = !!fvm && String(fvm.startDate || "") === dateFrom && String(fvm.endDate || "") === dateTo;
+      const emptyNotice = Array.from(document.querySelectorAll(".ag-overlay-no-rows-wrapper")).filter(visible).some((el) => /주문\s*목록이\s*없습니다/.test(textOf(el)));
+      const renderedRows = document.querySelectorAll(".ag-center-cols-container .ag-row").length;
+      const stable = readings.every((v) => v === readings[0]);
+      const base = { total_row: readings[0], stable, filter_matches: filterMatches, empty_notice: emptyNotice, rendered_rows: renderedRows };
+      if (!stable) searchCheck = { state: "unconfirmed", reason: "total_row_unstable", ...base };
+      else if (!filterMatches) searchCheck = { state: "unconfirmed", reason: "order_date_filter_mismatch", ...base };
+      else if (readings[0] > 0) searchCheck = { state: "has_data", ...base };
+      else if (readings[0] === 0 && emptyNotice && renderedRows === 0) searchCheck = { state: "no_data", ...base };
+      else searchCheck = { state: "unconfirmed", reason: "empty_evidence_incomplete", ...base };
+    }
+    searchCheck.search_trigger = searchTrigger;
+  } finally {
+    XMLHttpRequest.prototype.open = originalXhrOpen;
+  }
+  if (searchCheck.state === "no_data") {
+    return { ok: true, clicked: false, search_no_data: true, search_total_row: 0, search_check: searchCheck, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "togle_sent_orders_excel_cdp" };
+  }
   const download = findText(/엑셀다운로드|다운로드/);
-  if (!download) return fail({ error: "togle_excel_download_button_not_found", sample: String(document.body?.innerText || "").slice(0, 500) });
+  if (!download) return fail({ error: "togle_excel_download_button_not_found", search_check: searchCheck, sample: String(document.body?.innerText || "").slice(0, 500) });
   await click(download);
   for (let i = 0; i < 15; i += 1) {
     if (/출고내역서\s*다운로드|상품별\s*판매\s*다운로드/i.test(String(document.body?.innerText || ""))) break;
@@ -4560,7 +4629,7 @@ function Invoke-TogleProductStatsDownload([int]$port, [string]$dateFrom, [string
     await sleep(500);
   }
   const shopDialog = findSentOrdersShopDialog();
-  if (!shopDialog) return fail({ error: "togle_sent_shop_dialog_not_found", sample: String(document.body?.innerText || "").slice(0, 800) });
+  if (!shopDialog) return fail({ error: "togle_sent_shop_dialog_not_found", search_check: searchCheck, sample: String(document.body?.innerText || "").slice(0, 800) });
   const excludeMatchers = [
     /스마트스토어[\s\S]*thesujata004/i,
     /로아글로벌\s*주식회사/i,
@@ -4607,7 +4676,7 @@ function Invoke-TogleProductStatsDownload([int]$port, [string]$dateFrom, [string
     || Array.from(finalDialog.querySelectorAll("button,a,[role='button'],input[type='button'],input[type='submit']")).filter(visible).reverse().find((el) => /확인/i.test(compact(textOf(el))));
   if (!finalConfirm) return fail({ error: "togle_sent_final_confirm_not_found", excluded_clicked: excludedClicked, sample: String(document.body?.innerText || "").slice(0, 800) });
   await click(finalConfirm);
-  return { ok: true, clicked: true, excluded_clicked: excludedClicked, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "togle_sent_orders_excel_cdp" };
+  return { ok: true, clicked: true, excluded_clicked: excludedClicked, search_check: searchCheck, date_from: dateFrom, date_to: dateTo, page_url: location.href, title: document.title || "", via: "togle_sent_orders_excel_cdp" };
 })()
 '@
 	$expression = $expression.Replace("__DATE_FROM__", $dateFrom).Replace("__DATE_TO__", $dateTo)
@@ -12390,6 +12459,7 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 			while ($attempt -lt 5 -and -not $done) {
 				$attempt += 1
 				try {
+					$togleSearchCheck = $null
 					Write-BackgroundStatus @{ running = $true; state = "SCRAPING_TOGLE_PRODUCT_STATS"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $pageUrl; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt }
 					$reuseCurrentLoginPage = $false
 					$reuseCurrentTogleSentPage = $false
@@ -12451,6 +12521,21 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						$done = $true
 						break
 					}
+					$togleSearchCheck = Get-MetricValue $metrics "search_check"
+					if ((Get-MetricValue $metrics "search_no_data") -eq $true) {
+						$metricsOut = @{
+							date_from = $dateFrom
+							date_to = $dateTo
+							search_no_data = $true
+							search_total_row = 0
+							search_check = $togleSearchCheck
+							via = "togle_sent_orders_excel_cdp"
+						}
+						$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
+						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("togle_search_no_data: {0}~{1}" -f $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+						$done = $true
+						break
+					}
 					if ((Get-MetricValue $metrics "clicked") -ne $true) {
 						$downloadError = [string](Get-MetricValue $metrics "error")
 						if ([string]::IsNullOrWhiteSpace($downloadError)) { $downloadError = "excel_download_not_started" }
@@ -12463,6 +12548,7 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						date_to = $dateTo
 						download_file = (Split-Path -Leaf $filePath)
 						upload_response = $uploadResponse
+						search_check = $togleSearchCheck
 						via = "togle_sent_orders_excel_cdp"
 					}
 					$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
@@ -12476,7 +12562,7 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						continue
 					}
 					Write-BackgroundStatus @{ running = $true; state = "ERROR_TOGLE_PRODUCT_STATS"; apiBaseUrl = $ApiBaseUrl; jobId = $jobId; url = $url; dateFrom = $dateFrom; dateTo = $dateTo; attempt = $attempt; error = $msg }
-					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; via = "togle_sent_orders_excel_cdp" } }) | Out-Null
+					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; search_check = $togleSearchCheck; via = "togle_sent_orders_excel_cdp" } }) | Out-Null
 					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $msg -BearerToken $BearerToken | Out-Null
 					$done = $true
 				}
