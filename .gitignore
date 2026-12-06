@@ -67,3 +67,5 @@ docs/ChatGPT Image *.png
 # Per-tag compose/lock copies. Current SoT locks stay tracked.
 docker/*.analytics_*.yml
 docker/*.analytics_*.lock
+# Security-suspect documents are kept in the restricted vault outside the repository.
+docs/firebase-service-account-key-*.md

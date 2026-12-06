@@ -1,75 +1,198 @@
 {
-  "schema": "erp2-analytics-resource-registry/v1",
-  "updatedAt": "2026-12-06T17:45:00+09:00",
-  "rule": ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
-  "runtime": {
-    "runtimeRootRecord": "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
-    "plannedRuntimeRoot": "D:\\dev\\ERP2-analytics-release-seo-20261130",
-    "composeProject": "analytics_master",
-    "currentImageTag": "analytics_20261206_010528",
-    "nasReferencedTags": ["analytics_20261206_010528", "analytics_20261203_173803", "analytics_20261130_194447"]
-  },
-  "protectedImageTags": {
-    "source": "Block I-2 protection set (lock / NAS / recovery references); removal only by a later approved Block",
-    "tags": [
-      "analytics_20261015_112245", "analytics_20261015_131155", "analytics_20261109_111605", "analytics_20261111_152858",
-      "analytics_20261111_172940", "analytics_20261112_010039", "analytics_20261112_172810", "analytics_20261112_174238",
-      "analytics_20261113_175947", "analytics_20261113_180143", "analytics_20261120_174609", "analytics_20261121_184352",
-      "analytics_20261121_192333", "analytics_20261127_163350", "analytics_20261127_170850", "analytics_20261130_191236",
-      "analytics_20261130_194447", "analytics_20261203_173803", "analytics_20261206_010528"
-    ]
-  },
-  "blocks": [
-    {
-      "block": "Block I",
-      "title": "Project Infrastructure & Lifecycle Normalization",
-      "status": "IN_PROGRESS",
-      "owner": "Analytics agent",
-      "resources": [
-        { "kind": "git-branch", "name": "preserve/shared-worktree-209afcf-20261206", "purpose": "공용 폴더 미커밋 소스 보존", "retention": "통합 검토 완료까지" },
-        { "kind": "git-branch", "name": "preserve/sujata-n0-shared-20261206", "purpose": "공용 폴더의 수자타 N0 코드 보존", "retention": "수자타 Block 결정까지" },
-        { "kind": "git-branch", "name": "preserve/period-delta-rules-20261206", "purpose": "period-delta 전용 규칙 파일 보존", "retention": "canonical 반영까지" },
-        { "kind": "git-branch", "name": "infra/blocki-lifecycle-guards-20261206", "path": "D:\\dev\\ERP2-analytics-agent-d1-single-agent", "purpose": "I-5A 재발 방지 스크립트", "retention": "canonical 통합 후 정리" },
-        { "kind": "backup-dir", "path": "D:\\dev\\ERP2-analytics\\_backups\\blocki_i3a_20261206_1724", "purpose": "미커밋 파일 전체 사본 + MANIFEST.csv(SHA-256)", "retention": "30일 이상, 통합 검토 완료까지" },
-        { "kind": "db-backup", "path": "D:\\dev\\ERP2-analytics-release-seo-20261130\\_backups\\db\\analytics_master_20261206_193200.dump", "sha256": "5D3215067F462619DE7839D2D19C05C13368549A2400657E24EA4B965F1C6819", "purpose": "Block I 전환 전 운영 DB 온라인 백업(pg_dump -Fc)", "retention": "rollback 2세대 이상" },
-        { "kind": "docker-container", "name": "blocki-restorecheck-pg", "image": "postgres:16-alpine", "network": "none", "ports": "none", "purpose": "DB 백업 격리 복원 검증", "status": "REMOVED", "result": "pg_restore errors=0; tables 111/111, indexes 354, constraints 108, sequences 10, rows 2700222 = ops" },
-        { "kind": "docker-volume", "name": "blocki_restorecheck_vol", "purpose": "격리 복원 검증용 데이터", "status": "REMOVED" }
-      ]
-    },
-    {
-      "block": "Block H",
-      "title": "원천 날짜 미개방 자동 재시도",
-      "status": "PAUSED_UNTIL_BLOCK_I_CLOSED",
-      "resources": [
-        { "kind": "worktree", "path": "D:\\dev\\ERP2-analytics-agent-block-h", "purpose": "Block H 설계 보존(코드 변경 없음)", "retention": "Block H 재개 시 공식 폴더+브랜치로 이관 후 정리" }
-      ]
-    },
-    {
-      "block": "Sujata AI knowledge dictionary",
-      "status": "SEPARATE_BLOCK_PROTECTED",
-      "resources": [
-        { "kind": "code", "path": "api/sujata_n0/" },
-        { "kind": "docker-volume", "name": "sujata-preview-dbdata" },
-        { "kind": "docker-image", "name": "sujata-v2-pilot:dev" },
-        { "kind": "worktree", "path": "D:\\dev\\ERP2-analytics-sujata" },
-        { "kind": "worktree", "path": "D:\\dev\\ERP2-analytics-agent-km-shadow" },
-        { "kind": "dir", "path": "_investigation_runs\\sujata_km_preview_20261127" }
-      ],
-      "exceptionHistory": [
-        { "at": "2026-12-06", "block": "Block I-2", "event": "보호 결정 이전에 sujata-ki-verify-webtest 이미지 10개와 preview 컨테이너 5개가 삭제됨", "status": "RECORDED_EXCEPTION" }
-      ]
-    }
-  ],
-  "retainedArtifacts": {
-    "nasImageTars": [
-      "D:\\dev\\ERP2-analytics\\analytics_images_analytics_20261109_111605*.tar",
-      "D:\\dev\\ERP2-analytics\\analytics_images_analytics_20261111_172940*.tar",
-      "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261113_180143*.tar",
-      "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261120_174609*.tar",
-      "D:\\dev\\ERP2-analytics-release1\\analytics_images_*.tar (6, 2026-11-26~27)",
-      "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_192541*.tar",
-      "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_194447*.tar",
-      "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261203_173803*.tar"
-    ]
-  }
+    "schema":  "erp2-analytics-resource-registry/v1",
+    "updatedAt":  "2026-12-06T20:10:00+09:00",
+    "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
+    "runtime":  {
+                    "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
+                    "composeProject":  "analytics_master",
+                    "currentImageTag":  "analytics_20261206_010528",
+                    "nasReferencedTags":  [
+                                              "analytics_20261206_010528",
+                                              "analytics_20261203_173803",
+                                              "analytics_20261130_194447"
+                                          ],
+                    "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
+                    "registeredAt":  "2026-12-06 (Block I-4B)",
+                    "currentImageGitSha":  "307cef5",
+                    "canonicalRoot":  "D:\\dev\\ERP2-analytics",
+                    "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
+                },
+    "protectedImageTags":  {
+                               "source":  "Block I-2 protection set (lock / NAS / recovery references); removal only by a later approved Block",
+                               "tags":  [
+                                            "analytics_20261015_112245",
+                                            "analytics_20261015_131155",
+                                            "analytics_20261109_111605",
+                                            "analytics_20261111_152858",
+                                            "analytics_20261111_172940",
+                                            "analytics_20261112_010039",
+                                            "analytics_20261112_172810",
+                                            "analytics_20261112_174238",
+                                            "analytics_20261113_175947",
+                                            "analytics_20261113_180143",
+                                            "analytics_20261120_174609",
+                                            "analytics_20261121_184352",
+                                            "analytics_20261121_192333",
+                                            "analytics_20261127_163350",
+                                            "analytics_20261127_170850",
+                                            "analytics_20261130_191236",
+                                            "analytics_20261130_194447",
+                                            "analytics_20261203_173803",
+                                            "analytics_20261206_010528"
+                                        ]
+                           },
+    "blocks":  [
+                   {
+                       "block":  "Block I",
+                       "title":  "Project Infrastructure \u0026 Lifecycle Normalization",
+                       "status":  "CLOSED_WITH_RETENTION",
+                       "owner":  "Analytics agent",
+                       "resources":  [
+                                         {
+                                             "kind":  "git-branch",
+                                             "name":  "preserve/shared-worktree-209afcf-20261206",
+                                             "purpose":  "공용 폴더 미커밋 소스 보존",
+                                             "retention":  "통합 검토 완료까지"
+                                         },
+                                         {
+                                             "kind":  "git-branch",
+                                             "name":  "preserve/sujata-n0-shared-20261206",
+                                             "purpose":  "공용 폴더의 수자타 N0 코드 보존",
+                                             "retention":  "수자타 Block 결정까지"
+                                         },
+                                         {
+                                             "kind":  "git-branch",
+                                             "name":  "preserve/period-delta-rules-20261206",
+                                             "purpose":  "period-delta 전용 규칙 파일 보존",
+                                             "retention":  "canonical 반영까지"
+                                         },
+                                         {
+                                             "kind":  "backup-dir",
+                                             "path":  "D:\\dev\\ERP2-analytics\\_backups\\blocki_i3a_20261206_1724",
+                                             "purpose":  "미커밋 파일 전체 사본 + MANIFEST.csv(SHA-256)",
+                                             "retention":  "30일 이상, 통합 검토 완료까지"
+                                         },
+                                         {
+                                             "kind":  "db-backup",
+                                             "path":  "D:\\dev\\ERP2-analytics-release-seo-20261130\\_backups\\db\\analytics_master_20261206_193200.dump",
+                                             "sha256":  "5D3215067F462619DE7839D2D19C05C13368549A2400657E24EA4B965F1C6819",
+                                             "purpose":  "Block I 전환 전 운영 DB 온라인 백업(pg_dump -Fc)",
+                                             "retention":  "rollback 2세대 이상"
+                                         },
+                                         {
+                                             "kind":  "docker-container",
+                                             "name":  "blocki-restorecheck-pg",
+                                             "image":  "postgres:16-alpine",
+                                             "network":  "none",
+                                             "ports":  "none",
+                                             "purpose":  "DB 백업 격리 복원 검증",
+                                             "status":  "REMOVED",
+                                             "result":  "pg_restore errors=0; tables 111/111, indexes 354, constraints 108, sequences 10, rows 2700222 = ops"
+                                         },
+                                         {
+                                             "kind":  "docker-volume",
+                                             "name":  "blocki_restorecheck_vol",
+                                             "purpose":  "격리 복원 검증용 데이터",
+                                             "status":  "REMOVED"
+                                         },
+                                         {
+                                             "kind":  "git-branch",
+                                             "name":  "infra/blocki-lifecycle-guards-20261206",
+                                             "path":  "D:\\dev\\ERP2-analytics-agent-d1-single-agent",
+                                             "purpose":  "I-5A scripts (merged into canonical/main by fast-forward)",
+                                             "status":  "MERGED",
+                                             "retention":  "branch may be deleted in the D1 worktree cleanup"
+                                         },
+                                         {
+                                             "kind":  "backup-dir",
+                                             "path":  "D:\\dev\\ERP2-analytics-release-seo-20261130\\_backups\\blocki_lockcopies_20261206",
+                                             "purpose":  "382 deleted lock/compose copies (2026-06-05..06-25) zip + MANIFEST.csv",
+                                             "retention":  "30 days or longer"
+                                         },
+                                         {
+                                             "kind":  "secure-vault",
+                                             "path":  "%USERPROFILE%\\ERP2-secure-vault\\analytics",
+                                             "purpose":  "security-suspect firebase document (no key pattern found, never in git history); ACL owner+SYSTEM only",
+                                             "retention":  "until owner decides"
+                                         },
+                                         {
+                                             "kind":  "git-branch",
+                                             "name":  "cursor/review-ai-menu-sync-nas-promotion",
+                                             "purpose":  "previous shared-folder branch at 209afcf",
+                                             "status":  "KEPT",
+                                             "retention":  "until 33 conflict files are reviewed"
+                                         }
+                                     ],
+                       "followUps":  [
+                                         "Review 33 conflict files preserved in preserve/shared-worktree-209afcf-20261206 before any reintegration",
+                                         "Run 3 NAS tests (local_nas_parity, nas_candidate_assembly, nas_same_image_release) before the next NAS deploy",
+                                         "Classify 35 remaining untracked items in the official folder",
+                                         "4243 tagged lock copies remain in D:\\dev\\ERP2-analytics\\docker (ignored files) - separate cleanup decision",
+                                         "D1 / period-delta / release1 / final-approved-delta / canonical-togle-fix-tmp / baseline-sync / agent-host-1545-prep / agent-investigation worktrees: retention review"
+                                     ]
+                   },
+                   {
+                       "block":  "Block H",
+                       "title":  "원천 날짜 미개방 자동 재시도",
+                       "status":  "READY_TO_RESUME_IN_OFFICIAL_FOLDER",
+                       "resources":  [
+                                         {
+                                             "kind":  "worktree",
+                                             "path":  "D:\\dev\\ERP2-analytics-agent-block-h",
+                                             "purpose":  "Block H 설계 보존(코드 변경 없음)",
+                                             "retention":  "Block H 재개 시 공식 폴더+브랜치로 이관 후 정리"
+                                         }
+                                     ]
+                   },
+                   {
+                       "block":  "Sujata AI knowledge dictionary",
+                       "status":  "SEPARATE_BLOCK_PROTECTED",
+                       "resources":  [
+                                         {
+                                             "kind":  "code",
+                                             "path":  "api/sujata_n0/"
+                                         },
+                                         {
+                                             "kind":  "docker-volume",
+                                             "name":  "sujata-preview-dbdata"
+                                         },
+                                         {
+                                             "kind":  "docker-image",
+                                             "name":  "sujata-v2-pilot:dev"
+                                         },
+                                         {
+                                             "kind":  "worktree",
+                                             "path":  "D:\\dev\\ERP2-analytics-sujata"
+                                         },
+                                         {
+                                             "kind":  "worktree",
+                                             "path":  "D:\\dev\\ERP2-analytics-agent-km-shadow"
+                                         },
+                                         {
+                                             "kind":  "dir",
+                                             "path":  "_investigation_runs\\sujata_km_preview_20261127"
+                                         }
+                                     ],
+                       "exceptionHistory":  [
+                                                {
+                                                    "at":  "2026-12-06",
+                                                    "block":  "Block I-2",
+                                                    "event":  "보호 결정 이전에 sujata-ki-verify-webtest 이미지 10개와 preview 컨테이너 5개가 삭제됨",
+                                                    "status":  "RECORDED_EXCEPTION"
+                                                }
+                                            ]
+                   }
+               ],
+    "retainedArtifacts":  {
+                              "nasImageTars":  [
+                                                   "D:\\dev\\ERP2-analytics\\analytics_images_analytics_20261109_111605*.tar",
+                                                   "D:\\dev\\ERP2-analytics\\analytics_images_analytics_20261111_172940*.tar",
+                                                   "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261113_180143*.tar",
+                                                   "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261120_174609*.tar",
+                                                   "D:\\dev\\ERP2-analytics-release1\\analytics_images_*.tar (6, 2026-11-26~27)",
+                                                   "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_192541*.tar",
+                                                   "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_194447*.tar",
+                                                   "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261203_173803*.tar"
+                                               ]
+                          }
 }
