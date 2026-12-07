@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-07T22:45:00+09:00",
+    "updatedAt":  "2026-12-07T23:10:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -608,7 +608,16 @@
                        "block":  "Block M",
                        "title":  "내 상품 추적 구매 기여도 복구 (검색어/채널상품 기준 구매 검색어 수집)",
                        "status":  "INTEGRATED",
-                       "statusNote":  "로컬 운영 승격·과거 자료 반영 완료. NAS 배포·실제 수집 확인은 회사 내부망 접속 후 Block L2 NAS 단계와 함께(PENDING)",
+                       "statusNote":  "로컬 운영 승격·과거 자료 반영·수집 메뉴 보완(M2) 완료, 사용자 Review로 로컬 PASS 확정(2026-12-07 23:07). 추가 개발·재빌드·로컬 재승격 없음. NAS 배포·실제 수집 확인은 회사 내부망 접속 후 L2·M·M2 한 번의 통합 작업으로(PENDING)",
+                       "finalReview20261207":  {
+                                                   "localVerdict":  "Block M·M2 로컬 단계 PASS (사용자 Review 인정)",
+                                                   "productionBaseline":  "운영 이미지 analytics_20261207_223820, 목표 Host Agent 2026.12.07-query-product-m / 20261207-2200, 구매 키워드 수집 카드 1개, 수집 기준 검색어/경로·검색어/채널상품",
+                                                   "nasDeployTarget":  "analytics_20261207_223820 한 번만 배포. 215341을 중간에 배포하지 않음. 신규 빌드 없이 같은 이미지",
+                                                   "screenCheckScope":  "로컬 내 상품 추적 구매기여도는 등록 상품 7개 중 2개(#1·#5) 실제 확인. 전체 상품 화면 확인 완료로 기록하지 않음",
+                                                   "channelProductPendingDisplay":  "실제 수집 전 '검색어/채널상품 확인 전' 표시는 정상 상태로 인정. 표시를 채우려고 기존 수집 기록을 수정하지 않음",
+                                                   "dataRangeNote":  "로컬 보유 범위: 이전 상품별 구매 자료 2025-10-01~2026-10-29(20,901행), 검색어/경로 2026-10-30~12-05(449행), 검색어/채널상품 2026-06-10~12-06(14,945행). 보유 범위이며 모든 기준의 일별 완전성을 뜻하지 않음",
+                                                   "workerProtection":  "개발 PC Worker는 '다른 서버' 연결·대기 상태. 연결 서버·deviceId 임의 변경 금지, 회사 내부망에서 담당 서버·deviceId·프로세스·중복 Worker 여부만 확인"
+                                               },
                        "registeredAt":  "2026-12-07T22:10:00+09:00",
                        "cause":  "기존 상품별 구매 키워드 표(naver_smartstore_purchase_keyword_daily)가 2026-10-29에서 끝나고, 10-30 이후 수집은 검색어/경로 기준(상품 정보 없음)이라 최근 30일 상품별 구매 기여도가 비어 있음",
                        "source":  {

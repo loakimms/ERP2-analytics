@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 23:10 · Cursor · Block M2 최종 Review 반영 (기록만)
+- 상태: 완료 (Block M·M2 로컬 PASS 확정, NAS 단계 대기)
+- 브랜치/커밋: `canonical/main` 이 항목과 같은 커밋
+- 한 일: 사용자 Review 결정을 Registry Block M `finalReview20261207`에 기록. 운영 기준 223820·Agent 2200, NAS는 223820 한 번만 배포(215341 중간 배포 없음), 내 상품 추적 화면은 7개 중 2개 확인으로 기록, '채널상품 확인 전' 표시는 정상 상태로 인정, Worker 연결 변경 금지
+- 변경 파일: `governance/RESOURCE_REGISTRY.json`, 이 로그
+- 검증: 추가 개발·시험·빌드 없음(지시). Registry JSON 유효성만 확인
+- 묻지 않고 진행한 결정: 새 규칙 `main-branch-sync.mdc`에 따라 푸시할 때 `main`도 함께 맞춤
+- 남은 문제 / 다음 작업: 회사 내부망에서 L2·M·M2 통합 작업 — NAS 백업 → VerifyOnly → 223820 배포 → 엑셀 3개 NAS 업로드(05:20 전) → Agent 2200·Worker 확인 → 실제 구매 키워드 수집(두 기준) → NAS 화면 → L2 동기화 검증 → Registry·정리
+
 ## 2026-12-07 22:55 · Claude Code · main 동기화 규칙 추가
 - 상태: 완료
 - 브랜치/커밋: `canonical/main` 이 항목과 같은 커밋 → 규칙대로 `main` fast-forward, 두 브랜치 원격 푸시
