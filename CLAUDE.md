@@ -23,3 +23,4 @@ Cursor 표현의 Claude Code 해석은 `.claude/rules/claude-code-adapter.md`를
 ## Claude Code 대응 규칙 (추가)
 
 @.claude/rules/claude-code-adapter.md
+@.claude/rules/autonomy-and-approval.md
