@@ -225,7 +225,8 @@
                                             "adRankRetryIncomplete_20261206":  "PASS - 수집현황 0383/0384 -> 0384/0384, failed 7행만 교체, 기존 2681행 수집시각 불변, 재수집 대상 0",
                                             "storeVisitMissingOnly_20261205":  "PASS - 12-05만 대상, DAILY_TOTAL 1 + PATH_DETAIL 30 저장, 10-07~12-04 1473행 지문 불변",
                                             "sourceDateNotOpenRealRecord":  "PASS - 12-06 07:05 실제 실패 기록(pick_from/pick_to date_disabled)을 all_failed_not_open=True로 판정",
-                                            "autoRetrySchedulerLive":  "PENDING - 배포 이후 예약 실행이 아직 없음 (다음 예약 실행부터 관찰)"
+                                            "autoRetrySchedulerLive":  "PASS (로컬) - 2026-12-07 광고 순위 06:00 PARTIAL 0383/0384 → 예정 07:52(PC 꺼짐 07:40~08:20) → 켜진 뒤 08:32 auto_retry SUCCESS 7행, 재수집 대상 0 (0384/0384)",
+                                            "bootRaceAgentReleaseUnknown":  "KNOWN_ISSUE_RECORD_ONLY - 로컬 PC가 켜진 직후 Worker 버전 보고 전 재수집이 만들어지면 agent_release_unknown → human_action_required로 재시도 종료(2026-12-07 방문 경로 12-06, 수동 missing-only 수집으로 30행 복구). 실제 운영은 24시간 가동 NAS 운영 PC이므로 수정하지 않음(사용자 결정 2026-12-07)"
                                         },
                        "followUps":  [
                                          "다음 아침 예약 실행(05:20 구매 키워드, 05:30 리뷰, 06:00 광고 순위, 07:05 방문 경로, 11:30 도급)에서 auto_retry 기록 관찰",
@@ -312,7 +313,7 @@
                                             "d2InProgressJobProtection":  "PARTIAL - 업데이트는 대기 중(POLLING)에만 실행, 작업 처리 중 업데이트 상황은 아직 발생하지 않음",
                                             "scheduledNoDataRecheck":  "PENDING - 예약 실행(11:30)에서 0건 발생 시 60분 간격·최대 5회·17:50 최종 확인 동작은 아직 실제로 발생하지 않음",
                                             "deadlineFinalCheck":  "PENDING - 예약 경로의 최종 확인 0건 마감·최종 확인 미실행 처리는 실제로 발생하지 않음(시험만 PASS)",
-                                            "togleDataPresentDownloadSave":  "PENDING - 12-03 83건·12-04 69건은 다운로드 직전 정지 사본으로만 확인, 데이터가 있는 날의 전체 다운로드·저장은 다음 정상 예약 수집에서 확인",
+                                            "togleDataPresentDownloadSave":  "PASS - 2026-12-07 11:30 예약 수집(12-06) SUCCESS, 검색 결과 있음 → 다운로드·저장 5행, togle_order_date_rows_verified",
                                             "remainingRecheckCancelAfterSuccess":  "PENDING - 재확인 중 정상 수집 후 남은 재확인 취소는 실제로 발생하지 않음(시험만 PASS)",
                                             "policyNote":  "18:00 이후 자동 재확인은 새로 시작하지 않음. 사용자가 18:00 이후 직접 실행한 수동 조회는 최종 확인으로 처리(12-05 실제 사례). 검증 목적의 운영 데이터 삭제·강제 실패 금지",
                                             "d2Table_20261206":  "운영 PASS 6(1 설치본·버전, 2 최초 수동 시작, 3 업데이트 후 자동 복구, 6 토큰 노출 없음, 7 서버 주소·deviceId 유지, 9 수집 결과·DB 일치) / 부분 PASS 2(4 절전·로그인 후 복구, 8 진행 중 작업 보호) / 운영 미실행 1(5 사용자 중지 유지, 격리 PASS). 잔여 항목은 실제 상황 발생 시에만 확인, 일부러 중지·절전하지 않음",
