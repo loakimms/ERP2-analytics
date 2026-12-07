@@ -343,7 +343,19 @@
                                            "기존 다운그레이드 방지 장치 유지",
                                            "현재 설치본·Rollback 자료·진행 중 업데이트 파일 보호",
                                            "등록만 함: 신규 구현·설치 파일 일괄 삭제 금지(원인 확인 전)"
-                                       ]
+                                       ],
+                       "investigation_20261207":  {
+                                                      "exit64RootCause":  "CONFIRMED - 설치본이 run-host-agent-updater.cmd를 UTF-8(BOM 없음)로 쓰고(Write-TextUtf8NoBom), 예약 작업의 cmd는 OEM 코드페이지 949로 읽어 사용자 폴더 한글 경로가 깨짐 → pwsh -File 대상 없음 → exit 64. 재현 확인. 3b62c1d(2026-11-19, schtasks 261자 제한 회피용 cmd 래퍼) 이후 발생, NAS 현재 설치본(20261203-1330)에도 동일",
+                                                      "exit64Scope":  "사용자 프로필 경로에 한글 등 비ASCII 문자가 있는 PC만 해당. 화면 기반 self-update(/self-update)는 cmd를 쓰지 않아 영향 없음",
+                                                      "repeatDownloadRootCause":  "CONFIRMED - 열린 구버전 화면(AppShell, DataCollectionView)은 Agent 버전이 요구 버전과 정확히 다르면(더 최신이어도) outdated로 보고 탭별 쿨다운마다 self-update 요청. Agent(Invoke-SafeSelfUpdate)는 설치본을 먼저 내려받은 뒤 버전 불일치로 거절하며 내려받은 파일을 지우지 않음 → updates 폴더 누적. 다운그레이드 방지는 정상",
+                                                      "nasDeployImpact":  [
+                                                                              "새 서버 허용 목록에 NAS 운영 PC 현재 Agent 20261203-1330 포함 → 배포 직후 수집 중단 없음",
+                                                                              "NAS 운영 PC Agent 교체 경로: 화면을 열면 AppShell 자동 self-update(정상 경로). 예약 업데이트는 그 PC 사용자 경로가 비ASCII일 때만 실패",
+                                                                              "D1(20261203-1330) → D2 이후 버전 첫 업데이트 시 토큰 보호 방식 변경으로 Worker를 1회 직접 시작해야 함(로컬 D2 검증표 2번과 동일)",
+                                                                              "Agent 교체 전까지 G·D2·J의 Agent 측 개선은 적용되지 않음(서버 측 판정만 적용)"
+                                                                          ],
+                                                      "conclusion":  "Block K는 NAS 배포의 차단 요인이 아님. 최소 수정 후보: cmd 경로를 %LOCALAPPDATA% 기준 ASCII로 기록, self-update 거절 시 내려받은 파일 삭제·다운그레이드 요청은 내려받기 전 거절"
+                                                  }
                    },
                    {
                        "block":  "Sujata AI knowledge dictionary",
