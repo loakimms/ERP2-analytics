@@ -5,6 +5,18 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 21:50 · Claude Code · canonical/main 원격 푸시
+- 상태: 완료
+- 브랜치/커밋: `canonical/main` `0e7f741` → `origin/canonical/main` 신규 생성 (원격 `main`은 그대로 `36246aa`)
+- 한 일: 사용자 지시로 `canonical/main`을 처음 원격에 푸시. 푸시 범위(원격 `main` 이후 약 147커밋)에 20MB 넘는 파일, 비밀값 패턴(개인키·액세스 토큰), 민감 파일명 없음 확인
+- 변경 파일: 이 로그만
+- 검증: 푸시 후 로컬 `canonical/main` = `origin/canonical/main` 확인
+- 묻지 않고 진행한 결정: 이 로그 항목 커밋·푸시
+- 남은 문제 / 다음 작업:
+  - 정정: 이전 항목의 "canonical/main은 원격에 푸시하지 않음"은 이 항목으로 바뀜
+  - 푸시 직전 다른 세션이 Block M 병합(`9fd9dd9`, `0e7f741`, 21:43)을 `canonical/main`에 넣었고 함께 푸시됨. 이 폴더도 그 세션이 `canonical/main`으로 전환함
+  - 원격 `main`은 계속 2026-10-11 상태. 정리 여부는 미정
+
 ## 2026-12-07 21:41 · Claude Code · Cursor → Claude Code 작업 환경 마이그레이션
 - 상태: 완료 (Phase 1·2 + Phase 3 수정안)
 - 브랜치/커밋: `chore/claude-code-migration` `45c11fb` (원격 푸시됨) → `canonical/main` 병합 `17b77d7`, 작업 로그 추가는 이 항목과 같은 커밋 (canonical/main은 원격에 푸시하지 않음)
