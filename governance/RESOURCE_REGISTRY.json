@@ -29,7 +29,47 @@
                                                              "데이터가 있는 미연결 Docker 볼륨",
                                                              "Host Agent updates 설치 파일 약 100개 (Block K 정책 적용)"
                                                          ],
-                           "sujata":  "독립 개발 Block. 브랜치·Cursor 대화·변경·검증 범위 분리, 코드·원본 데이터·DB 볼륨·미반영 작업 보호, 격리 환경은 이 관리대장에 등록 후 종료 시 통합·정리"
+                           "sujata":  "독립 개발 Block. 브랜치·Cursor 대화·변경·검증 범위 분리, 코드·원본 데이터·DB 볼륨·미반영 작업 보호, 격리 환경은 이 관리대장에 등록 후 종료 시 통합·정리",
+                           "nasDeployment_20261207":  {
+                                                          "status":  "DEPLOYED_HOST_AGENT_PENDING_USER_ACTION",
+                                                          "deployedAt":  "2026-12-07T15:56:14+09:00",
+                                                          "path":  "LOCAL VERIFIED 동일 이미지 (-LocalRelease, PowerShell 7, 신규 빌드 없음)",
+                                                          "fromTag":  "analytics_20261203_173803",
+                                                          "toTag":  "analytics_20261206_220226",
+                                                          "transition":  "FORWARD",
+                                                          "preDeployRealNasState":  "ssh 직접 확인: NAS lock·api·web 모두 analytics_20261203_173803, 진행 중 수집 0건, 다음 예약 04:20",
+                                                          "nasDbBackup":  {
+                                                                              "path":  "/volume1/projects/ERP2-Dev/ERP2-analytics/backups/analytics_nas_db_pre_220226_deploy_20261207_155051.dump",
+                                                                              "bytes":  428844600,
+                                                                              "sha256":  "823537ca18dbe826f30304e0fb7ac6ebe770d9371b0be18a22ac0f4b4f07fedd",
+                                                                              "restoreCheck":  "pg_restore -l 목차 610항목, TABLE DATA 104 = 실제 public 테이블 104 (실제 복원 실행은 하지 않음)"
+                                                                          },
+                                                          "verifyOnly":  "PASS",
+                                                          "deployRecord":  "releases\\_nas_deploys\\analytics_20261206_220226__20261207_155614.json (운영 폴더)",
+                                                          "imageArchive":  "analytics_images_analytics_20261206_220226.20261207_155458.tar (sha256 b2853e2f315d…, NAS docker_images + 운영 폴더 _backups\\nas_image_tars)",
+                                                          "postDeploy":  {
+                                                                             "versionEvidence":  "web version.json·api /api/version·실행 컨테이너 모두 analytics_20261206_220226",
+                                                                             "installer":  "NAS 제공 installer Host Agent 2026.12.06-togle-no-data-recheck / 20261206-2300",
+                                                                             "compare":  "CODE MATCH 66b2f570eeaca614 (734/734), IMAGE MATCH api 9/9·web 10/10, POLICY DIFFERENT = NAS 승인 가이드 06061354 읽기 전용 연결 유지(의도)",
+                                                                             "firebaseAdminEnv":  "NAS_FILE_KEPT",
+                                                                             "apiHealth":  "api·web 200, 시작 후 오류 로그 0",
+                                                                             "workerPolling":  "배포 후 수집 PC Worker jobs/next 폴링 200 (10분 7회), 서버 주소·deviceId 변경 없음"
+                                                                         },
+                                                          "rollbackAssets":  "NAS 이미지 analytics_20261203_173803·analytics_20261130_194447 유지, compose 사본 _backups\\nas_compose_archive, protectedImageTags 등록 상태",
+                                                          "nasTests":  {
+                                                                           "nas_same_image_release":  "47/58 PASS. 실패 11 = 역행 전환 전제 9 + 이전 NAS 이미지 가이드 내장 전제 2 (173803은 가이드 연결 방식). LocalRelease 경로 보호장치(보관·전송·가이드 연결·배포 관문·pwsh7·롤백 순서) 전부 PASS",
+                                                                           "local_nas_parity":  "NOT_APPLICABLE: 삭제된 스냅샷·구 manifest 필드·구 Dockerfile 배치를 전제한 비상 -CandidateLock 경로 시험",
+                                                                           "nas_candidate_assembly":  "NOT_APPLICABLE: lineage=nas 후보 전제의 비상 경로 시험, 이번 일반 경로와 무관"
+                                                                       },
+                                                          "hostAgentUpdate":  {
+                                                                                  "status":  "PENDING_USER_ACTION",
+                                                                                  "reason":  "NAS 서버는 Worker 버전을 메모리에만 보관하고 조회 경로가 없어 NAS 쪽에서 확인 불가. 수집 PC 화면에서 업데이트·확인 필요",
+                                                                                  "firstSwitchNote":  "D1(20261203-1330) → 20261206-2300 첫 전환은 Worker 수동 시작 1회 필요 (Block K 조사)",
+                                                                                  "koreanPathNote":  "수집 PC 사용자 폴더에 한글이 있으면 예약 업데이트가 exit 64로 실패할 수 있음(Block K). 화면 업데이트로 진행"
+                                                                              },
+                                                          "menuSync":  "정책 OFF·실제 동기화 HOLD 유지 (변경 없음)",
+                                                          "blockK":  "이번 배포에서 코드 수정·updates 폴더 정리 없음"
+                                                      }
                        },
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
