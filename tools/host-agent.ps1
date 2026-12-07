@@ -7,11 +7,14 @@ param(
 	[string]$WorkerDeviceId = "",
 	[string]$WorkerHostChromeUserDataDir = "",
 	[string]$WorkerChromeProfileDir = "Default",
-	[string]$WorkerChromeProfileLabel = ""
+	[string]$WorkerChromeProfileLabel = "",
+	[switch]$UpdatesRetention = $false,
+	[switch]$Apply = $false
 )
 
 $ErrorActionPreference = "Stop"
 $script:CollectorWorkerToken = ""
+$script:HostAgentSelfUpdateInFlight = $null
 $script:HostChromeUserDataDir = [string]($WorkerHostChromeUserDataDir ?? "")
 if ([string]::IsNullOrWhiteSpace($script:HostChromeUserDataDir)) { $script:HostChromeUserDataDir = $UserDataDir }
 $script:HostChromeUserDataDir = [Environment]::ExpandEnvironmentVariables($script:HostChromeUserDataDir)
@@ -68,8 +71,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.06-togle-no-data-recheck"
-$AgentManageNo = "20261206-2300"
+$AgentVersion = "2026.12.07-update-lifecycle-k"
+$AgentManageNo = "20261207-1700"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -286,6 +289,40 @@ function Read-JsonBody($ctx) {
 	}
 }
 
+function Remove-HostAgentUpdateFile([string]$Path) {
+	if ([string]::IsNullOrWhiteSpace($Path)) { return }
+	try { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue } catch {}
+}
+
+function Confirm-DownloadedHostAgentInstaller([string]$Path, [string]$ExpectedVersion, [string]$ExpectedManageNo) {
+	$text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+	$bundledVersion = [regex]::Match($text, '(?m)^\$bundledAgentVersion\s*=\s*"([^"]+)"').Groups[1].Value
+	$bundledManageNo = [regex]::Match($text, '(?m)^\$bundledAgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
+	if ($bundledVersion -ne $ExpectedVersion -or $bundledManageNo -ne $ExpectedManageNo) {
+		throw ("installer_release_mismatch: bundled=" + $bundledVersion + "/" + $bundledManageNo + " expected=" + $ExpectedVersion + "/" + $ExpectedManageNo)
+	}
+	$releaseOrder = Compare-HostAgentManageNo $bundledManageNo $AgentManageNo
+	if ($null -eq $releaseOrder) { throw ("installer_release_unverifiable: installer=" + $bundledManageNo + " current=" + $AgentManageNo) }
+	if ($releaseOrder -lt 0) { throw ("downgrade_not_allowed: installer=" + $bundledManageNo + " current=" + $AgentManageNo) }
+	if ($releaseOrder -eq 0) {
+		if ($bundledVersion -ne $AgentVersion) { throw ("installer_release_conflict: installer=" + $bundledVersion + "/" + $bundledManageNo + " current=" + $AgentVersion + "/" + $AgentManageNo) }
+		return "already_current"
+	}
+	$embedded = [regex]::Match($text, '\$agentScriptBase64\s*=\s*@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@')
+	if (-not $embedded.Success) {
+		# 1353 이하 Agent와 호환되는 설치본 검증용 블록도 허용한다.
+		$embedded = [regex]::Match($text, '\$agentScript\s*=\s*\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@\)\)')
+	}
+	if (-not $embedded.Success) { throw "installer_embedded_agent_missing" }
+	$decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($embedded.Groups[1].Value -replace '\s+', '')))
+	$embeddedVersion = [regex]::Match($decoded, '(?m)^\$AgentVersion\s*=\s*"([^"]+)"').Groups[1].Value
+	$embeddedManageNo = [regex]::Match($decoded, '(?m)^\$AgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
+	if ($embeddedVersion -ne $ExpectedVersion -or $embeddedManageNo -ne $ExpectedManageNo) {
+		throw ("installer_embedded_release_mismatch: embedded=" + $embeddedVersion + "/" + $embeddedManageNo + " expected=" + $ExpectedVersion + "/" + $ExpectedManageNo)
+	}
+	return "install"
+}
+
 function Invoke-SafeSelfUpdate([hashtable]$Body) {
 	$installerUrl = Get-BodyStringValue $Body "installerUrl"
 	$expectedVersion = Get-BodyStringValue $Body "expectedVersion"
@@ -300,45 +337,47 @@ function Invoke-SafeSelfUpdate([hashtable]$Body) {
 	$hostName = ([string]$uri.Host).ToLowerInvariant()
 	if (-not (Test-AllowedInstallerHost $hostName)) { throw "installerUrl_host_not_allowed" }
 	if (([string]$uri.AbsolutePath) -notmatch '/nas/Install-Analytics-HostAgent\.ps1$') { throw "installerUrl_path_not_allowed" }
+	# Stale browser tabs keep asking for the release they were built with; decide from the request alone so
+	# downgrade and same-release requests never download an installer. The downloaded file is still re-checked below.
+	$requestOrder = Compare-HostAgentManageNo $expectedManageNo $AgentManageNo
+	if ($null -ne $requestOrder) {
+		if ($requestOrder -lt 0) { throw ("downgrade_not_allowed: requested=" + $expectedManageNo + " current=" + $AgentManageNo) }
+		if ($requestOrder -eq 0) {
+			if ($expectedVersion -ne $AgentVersion) { throw ("installer_release_conflict: requested=" + $expectedVersion + "/" + $expectedManageNo + " current=" + $AgentVersion + "/" + $AgentManageNo) }
+			return @{ ok = $true; action = "self-update"; skipped = "already_current"; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
+		}
+	}
+	$inFlight = $script:HostAgentSelfUpdateInFlight
+	if ($null -ne $inFlight -and ((Get-Date) - [datetime]$inFlight.startedAt).TotalMinutes -lt 15) {
+		$helperAlive = $false
+		try { $helperAlive = $null -ne (Get-Process -Id ([int]$inFlight.helperPid) -ErrorAction SilentlyContinue) } catch {}
+		if ($helperAlive) {
+			return @{ ok = $true; action = "self-update"; skipped = "update_in_progress"; expectedVersion = [string]$inFlight.expectedVersion; expectedManageNo = [string]$inFlight.expectedManageNo }
+		}
+	}
 	$activity = Get-MenuSyncActivity
 	if ($activity.busy) { throw ("menu_sync_in_progress: " + [string]$activity.reason) }
 	if (Test-CollectorWorkerBusy) { throw "collector_job_in_progress" }
 
 	$updateDir = Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent\updates"
 	if (-not (Test-Path -LiteralPath $updateDir)) { New-Item -ItemType Directory -Force -Path $updateDir | Out-Null }
-	$tmp = Join-Path $updateDir ("Install-Analytics-HostAgent-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".ps1")
-	Invoke-WebRequest -UseBasicParsing -Uri $uri.AbsoluteUri -OutFile $tmp -TimeoutSec 30
-	$text = Get-Content -LiteralPath $tmp -Raw -Encoding UTF8
-	$bundledVersion = [regex]::Match($text, '(?m)^\$bundledAgentVersion\s*=\s*"([^"]+)"').Groups[1].Value
-	$bundledManageNo = [regex]::Match($text, '(?m)^\$bundledAgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
-	if ($bundledVersion -ne $expectedVersion -or $bundledManageNo -ne $expectedManageNo) {
-		throw ("installer_release_mismatch: bundled=" + $bundledVersion + "/" + $bundledManageNo + " expected=" + $expectedVersion + "/" + $expectedManageNo)
+	$tmp = Join-Path $updateDir ("Install-Analytics-HostAgent-" + (Get-Date -Format "yyyyMMdd-HHmmss") + "-" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".ps1")
+	try {
+		Invoke-WebRequest -UseBasicParsing -Uri $uri.AbsoluteUri -OutFile $tmp -TimeoutSec 30
+		$verdict = Confirm-DownloadedHostAgentInstaller -Path $tmp -ExpectedVersion $expectedVersion -ExpectedManageNo $expectedManageNo
+	} catch {
+		Remove-HostAgentUpdateFile $tmp
+		throw
 	}
-	$releaseOrder = Compare-HostAgentManageNo $bundledManageNo $AgentManageNo
-	if ($null -eq $releaseOrder) { throw ("installer_release_unverifiable: installer=" + $bundledManageNo + " current=" + $AgentManageNo) }
-	if ($releaseOrder -lt 0) { throw ("downgrade_not_allowed: installer=" + $bundledManageNo + " current=" + $AgentManageNo) }
-	if ($releaseOrder -eq 0) {
-		if ($bundledVersion -ne $AgentVersion) { throw ("installer_release_conflict: installer=" + $bundledVersion + "/" + $bundledManageNo + " current=" + $AgentVersion + "/" + $AgentManageNo) }
-		try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
+	if ($verdict -eq "already_current") {
+		Remove-HostAgentUpdateFile $tmp
 		return @{ ok = $true; action = "self-update"; skipped = "already_current"; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
-	}
-	$embedded = [regex]::Match($text, '\$agentScriptBase64\s*=\s*@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@')
-	if (-not $embedded.Success) {
-		# 1353 이하 Agent와 호환되는 설치본 검증용 블록도 허용한다.
-		$embedded = [regex]::Match($text, '\$agentScript\s*=\s*\[Text\.Encoding\]::UTF8\.GetString\(\[Convert\]::FromBase64String\(@''\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n''@\)\)')
-	}
-	if (-not $embedded.Success) { throw "installer_embedded_agent_missing" }
-	$decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($embedded.Groups[1].Value -replace '\s+', '')))
-	$embeddedVersion = [regex]::Match($decoded, '(?m)^\$AgentVersion\s*=\s*"([^"]+)"').Groups[1].Value
-	$embeddedManageNo = [regex]::Match($decoded, '(?m)^\$AgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
-	if ($embeddedVersion -ne $expectedVersion -or $embeddedManageNo -ne $expectedManageNo) {
-		throw ("installer_embedded_release_mismatch: embedded=" + $embeddedVersion + "/" + $embeddedManageNo + " expected=" + $expectedVersion + "/" + $expectedManageNo)
 	}
 	$pwsh = Resolve-PowerShellExe
 	$installDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
 	$installedAgent = Join-Path $installDir "tools\host-agent.ps1"
 	$logPath = Join-Path $updateDir "self-update-restart.log"
-	$helper = Join-Path $updateDir ("host-agent-self-update-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".ps1")
+	$helper = [IO.Path]::ChangeExtension(($tmp -replace 'Install-Analytics-HostAgent-', 'host-agent-self-update-'), ".ps1")
 	$helperScript = @"
 `$ErrorActionPreference = "Stop"
 `$pwsh = @'
@@ -363,11 +402,13 @@ function Write-UpdateLog([string]`$message) {
 }
 __HOST_AGENT_LIFECYCLE_GUARD__
 `$lifecycle = `$null
+`$installed = `$false
 try {
   Start-Sleep -Seconds 1
   Write-UpdateLog "installer start"
   & `$pwsh -NoProfile -ExecutionPolicy Bypass -File `$installer -Port `$port -CdpPort `$cdpPort -UpdateUrl `$updateUrl -NoPause *> `$logPath
   if (`$LASTEXITCODE -ne 0) { throw ("installer_exit_" + `$LASTEXITCODE) }
+  `$installed = `$true
   Write-UpdateLog "installer done"
   `$lifecycle = Enter-HostAgentLifecycleLock 60
   if (-not `$lifecycle.ok) {
@@ -389,23 +430,132 @@ try {
   } catch { Write-UpdateLog ("process cleanup ignored: " + `$_.Exception.Message) }
   Start-Sleep -Seconds 1
   Write-UpdateLog "agent start"
-  Start-Process -FilePath `$pwsh -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",`$installedAgent,"-Port",`$port,"-CdpPort",`$cdpPort) -WindowStyle Hidden | Out-Null
+  Start-Process -FilePath `$pwsh -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",('"' + `$installedAgent + '"'),"-Port",`$port,"-CdpPort",`$cdpPort) -WindowStyle Hidden | Out-Null
   Write-UpdateLog "agent start requested"
 } catch {
   Write-UpdateLog ("self-update failed: " + `$_.Exception.Message)
   exit 1
 } finally {
   Exit-HostAgentLifecycleLock `$lifecycle
+  # A successfully installed installer stays as this release's copy; updates retention keeps it as rollback material.
+  if (-not `$installed) { try { Remove-Item -LiteralPath `$installer -Force -ErrorAction SilentlyContinue } catch {} }
+  try { Remove-Item -LiteralPath `$PSCommandPath -Force -ErrorAction SilentlyContinue } catch {}
 }
 "@
 	$helperScript = $helperScript.Replace("__HOST_AGENT_LIFECYCLE_GUARD__", $HostAgentLifecycleGuardScript)
-	Set-Content -LiteralPath $helper -Value $helperScript -Encoding UTF8
-	Start-Process -FilePath $pwsh -ArgumentList @(
-		"-NoProfile",
-		"-ExecutionPolicy", "Bypass",
-		"-File", $helper
-	) -WindowStyle Hidden | Out-Null
+	try {
+		Set-Content -LiteralPath $helper -Value $helperScript -Encoding UTF8
+		$helperProc = Start-Process -FilePath $pwsh -ArgumentList (ConvertTo-ProcessArgumentLine @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $helper)) -WindowStyle Hidden -PassThru
+	} catch {
+		Remove-HostAgentUpdateFile $tmp
+		Remove-HostAgentUpdateFile $helper
+		throw
+	}
+	$script:HostAgentSelfUpdateInFlight = @{ startedAt = (Get-Date); helperPid = [int]$helperProc.Id; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
 	return @{ ok = $true; action = "self-update"; installer = $tmp; restartHelper = $helper; expectedVersion = $expectedVersion; expectedManageNo = $expectedManageNo }
+}
+
+function Get-HostAgentInstallerRelease([string]$Path) {
+	try {
+		$fs = [IO.File]::OpenRead($Path)
+		try {
+			$buf = New-Object byte[] 65536
+			$n = $fs.Read($buf, 0, $buf.Length)
+		} finally { $fs.Dispose() }
+		$head = [Text.Encoding]::UTF8.GetString($buf, 0, $n)
+		$v = [regex]::Match($head, '(?m)^\$bundledAgentVersion\s*=\s*"([^"]+)"').Groups[1].Value
+		$m = [regex]::Match($head, '(?m)^\$bundledAgentManageNo\s*=\s*"([^"]+)"').Groups[1].Value
+		if ([string]::IsNullOrWhiteSpace($v) -or [string]::IsNullOrWhiteSpace($m)) { return $null }
+		return @{ version = $v; manageNo = $m }
+	} catch { return $null }
+}
+
+# Retention for %LOCALAPPDATA%\ERP2-Analytics-HostAgent\updates only. Only installer copies and finished restart
+# helpers are candidates; logs, unknown files, recent files and files referenced by a running process are never deleted.
+# Kept: newest copy of the current release, of the previous $KeepPreviousReleases releases and of any newer release.
+function Invoke-HostAgentUpdatesRetention([switch]$Apply, [int]$KeepPreviousReleases = 2, [int]$MinAgeMinutes = 60) {
+	$dir = Join-Path $env:LOCALAPPDATA "ERP2-Analytics-HostAgent\updates"
+	$keep = New-Object System.Collections.Generic.List[object]
+	$delete = New-Object System.Collections.Generic.List[object]
+	$hold = New-Object System.Collections.Generic.List[object]
+	$errors = New-Object System.Collections.Generic.List[string]
+	$deletedBytes = [long]0
+	if (Test-Path -LiteralPath $dir) {
+		$commandLines = @()
+		try { $commandLines = @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { [string]$_.CommandLine } | Where-Object { $_ }) } catch { $errors.Add("process_list_unavailable") }
+		$now = Get-Date
+		$groups = @{}
+		foreach ($f in @(Get-ChildItem -LiteralPath $dir -File)) {
+			$isInstaller = $f.Name -match '^Install-Analytics-HostAgent-.+\.ps1$'
+			$isHelper = $f.Name -match '^host-agent-self-update-.+\.ps1$'
+			if (-not $isInstaller -and -not $isHelper) {
+				if ($f.Extension -notin @(".log", ".1")) { $hold.Add(@{ name = $f.Name; bytes = $f.Length; reason = "unknown_file" }) }
+				continue
+			}
+			$entry = @{ name = $f.Name; bytes = $f.Length; path = $f.FullName; time = $f.LastWriteTime }
+			if ($errors.Contains("process_list_unavailable")) { $hold.Add(@{ name = $f.Name; bytes = $f.Length; reason = "process_list_unavailable" }); continue }
+			if (($now - $f.LastWriteTime).TotalMinutes -lt $MinAgeMinutes) { $keep.Add(@{ name = $f.Name; bytes = $f.Length; reason = "recent_or_in_progress" }); continue }
+			if (@($commandLines | Where-Object { $_.IndexOf($f.FullName, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) { $keep.Add(@{ name = $f.Name; bytes = $f.Length; reason = "in_use" }); continue }
+			if ($isHelper) { $entry.reason = "finished_restart_helper"; $delete.Add($entry); continue }
+			$rel = Get-HostAgentInstallerRelease $f.FullName
+			if ($null -eq $rel) { $hold.Add(@{ name = $f.Name; bytes = $f.Length; reason = "release_unreadable" }); continue }
+			$order = Compare-HostAgentManageNo $rel.manageNo $AgentManageNo
+			if ($null -eq $order -or ($order -eq 0 -and $rel.version -ne $AgentVersion)) { $hold.Add(@{ name = $f.Name; bytes = $f.Length; reason = "release_unverifiable"; release = ($rel.version + "/" + $rel.manageNo) }); continue }
+			$key = $rel.manageNo + "|" + $rel.version
+			if (-not $groups.ContainsKey($key)) { $groups[$key] = @{ manageNo = $rel.manageNo; version = $rel.version; order = $order; files = New-Object System.Collections.Generic.List[object] } }
+			$groups[$key].files.Add($entry)
+		}
+		$older = @($groups.Values | Where-Object { $_.order -lt 0 } | Sort-Object { $_.manageNo } -Descending)
+		$retained = @{}
+		foreach ($g in @($groups.Values | Where-Object { $_.order -gt 0 })) { $retained[$g.manageNo + "|" + $g.version] = "newer_release_not_installed" }
+		foreach ($g in @($groups.Values | Where-Object { $_.order -eq 0 })) { $retained[$g.manageNo + "|" + $g.version] = "current_release" }
+		for ($i = 0; $i -lt $older.Count -and $i -lt $KeepPreviousReleases; $i++) { $retained[$older[$i].manageNo + "|" + $older[$i].version] = ("previous_release_" + ($i + 1)) }
+		foreach ($key in @($groups.Keys)) {
+			$g = $groups[$key]
+			$files = @($g.files | Sort-Object { $_.time } -Descending)
+			$release = $g.version + "/" + $g.manageNo
+			if (-not $retained.ContainsKey($key)) {
+				foreach ($e in $files) { $e.reason = "beyond_retention"; $e.release = $release; $delete.Add($e) }
+				continue
+			}
+			$newest = $files[0]
+			$keep.Add(@{ name = $newest.name; bytes = $newest.bytes; reason = $retained[$key]; release = $release })
+			$newestHash = $null
+			foreach ($e in @($files | Select-Object -Skip 1)) {
+				if ($null -eq $newestHash) { $newestHash = (Get-FileHash -LiteralPath $newest.path -Algorithm SHA256).Hash }
+				$h = (Get-FileHash -LiteralPath $e.path -Algorithm SHA256).Hash
+				if ($h -eq $newestHash) { $e.reason = "duplicate_same_hash"; $e.release = $release; $delete.Add($e) }
+				else { $hold.Add(@{ name = $e.name; bytes = $e.bytes; reason = "duplicate_hash_differs"; release = $release }) }
+			}
+		}
+		if ($Apply) {
+			$failed = New-Object System.Collections.Generic.List[object]
+			foreach ($e in $delete) {
+				try { Remove-Item -LiteralPath $e.path -Force -ErrorAction Stop; $deletedBytes += [long]$e.bytes }
+				catch { $failed.Add($e); $errors.Add("delete_failed: " + $e.name) }
+			}
+			foreach ($e in $failed) { [void]$delete.Remove($e); $hold.Add(@{ name = $e.name; bytes = $e.bytes; reason = "delete_failed" }) }
+			try {
+				$log = Join-Path $dir "updates-retention.log"
+				if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) { Move-Item -LiteralPath $log -Destination ($log + ".1") -Force }
+				("[{0}] current={1} deleted={2} bytes={3} kept={4} hold={5}" -f (Get-Date).ToString("s"), $AgentManageNo, $delete.Count, $deletedBytes, $keep.Count, $hold.Count) | Add-Content -LiteralPath $log -Encoding UTF8
+			} catch {}
+		}
+	}
+	$strip = { param($e) $o = [ordered]@{ name = $e.name; bytes = $e.bytes; reason = $e.reason }; if ($e.release) { $o.release = $e.release }; $o }
+	$deleteBytes = [long]0
+	foreach ($e in $delete) { $deleteBytes += [long]$e.bytes }
+	return [ordered]@{
+		ok = ($errors.Count -eq 0)
+		apply = [bool]$Apply
+		currentRelease = ($AgentVersion + "/" + $AgentManageNo)
+		keep = @($keep | ForEach-Object { & $strip $_ })
+		delete = @($delete | ForEach-Object { & $strip $_ })
+		hold = @($hold | ForEach-Object { & $strip $_ })
+		deleteBytes = $deleteBytes
+		deletedBytes = $deletedBytes
+		errors = @($errors)
+	}
 }
 
 function Get-QueryMap($ctx) {
@@ -13344,6 +13494,11 @@ if ($BackgroundWorker) {
 	exit 0
 }
 
+if ($UpdatesRetention) {
+	Invoke-HostAgentUpdatesRetention -Apply:$Apply | ConvertTo-Json -Depth 5
+	exit 0
+}
+
 Clear-StaleMenuSyncState
 
 $listener = New-Object System.Net.HttpListener
@@ -13375,6 +13530,8 @@ try {
 }
 
 Restore-CollectorBackgroundWorkerFromIntent "agent_start"
+
+try { $null = Invoke-HostAgentUpdatesRetention -Apply } catch { Write-Info ("updates retention skipped: " + $_.Exception.Message) }
 
 try {
 	while ($true) {
@@ -13420,6 +13577,12 @@ try {
 
 			if ($method -eq "GET" -and ($path -eq "/health" -or $path -eq "/version")) {
 				Send-Json $ctx 200 (Get-HostAgentHealthInfo $path)
+				continue
+			}
+
+			if ($method -eq "GET" -and $path -eq "/updates/retention") {
+				try { Send-Json $ctx 200 (Invoke-HostAgentUpdatesRetention) }
+				catch { Send-Json $ctx 500 @{ ok = $false; error = [string]$_.Exception.Message } }
 				continue
 			}
 

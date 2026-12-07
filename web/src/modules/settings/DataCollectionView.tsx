@@ -8,6 +8,7 @@ import {
 	REQUIRED_HOST_AGENT_MANAGE_NO,
 	REQUIRED_HOST_AGENT_VERSION,
 	VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE,
+	isHostAgentNewerThanRequired,
 	isVisitPathCapableRelease,
 } from '../hostAgentRelease';
 import {
@@ -2086,6 +2087,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 	useEffect(() => {
 		if (!collectorStatus?.agentReachable) return;
 		if (isCollectorAgentLatest && isCollectorWorkerLatest) return;
+		if (isHostAgentNewerThanRequired(collectorAgentManageNo)) return;
 		if (!HOST_AGENT_AUTO_UPDATE_ENABLED) return;
 		if (collectorAutoUpdating || collectorAutoUpdateAttemptedRef.current) return;
 		if (!canAttemptHostAgentAutoUpdate(accessMode)) return;
@@ -2117,7 +2119,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		return () => {
 			cancelled = true;
 		};
-	}, [collectorStatus?.agentReachable, collectorStatus?.running, isCollectorAgentLatest, isCollectorWorkerLatest, collectorAutoUpdating, accessMode]);
+	}, [collectorStatus?.agentReachable, collectorStatus?.running, collectorAgentManageNo, isCollectorAgentLatest, isCollectorWorkerLatest, collectorAutoUpdating, accessMode]);
 
 	const startCollector = async () => {
 		setCollectorBusy(true);

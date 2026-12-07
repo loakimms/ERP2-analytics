@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.12.06-togle-no-data-recheck';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261206-2300';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.12.07-update-lifecycle-k';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261207-1700';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -43,7 +43,16 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.12.03-single-agent-d1-nb', manageNo: '20261203-1330' },
 	{ version: '2026.12.05-gdf-review-recovery', manageNo: '20261205-2345' },
 	{ version: '2026.12.06-togle-no-data-recheck', manageNo: '20261206-2300' },
+	{ version: '2026.12.07-update-lifecycle-k', manageNo: '20261207-1700' },
 ];
+
+// Update decisions only: an Agent newer than this screen's required release must not be asked to self-update
+// (the screen is stale; reloading it fixes the mismatch). Capability checks above stay exact-match.
+export function isHostAgentNewerThanRequired(manageNo: string | null | undefined): boolean {
+	const m = String(manageNo || '').trim();
+	if (!/^\d{8}-\d{4}$/.test(m) || !/^\d{8}-\d{4}$/.test(REQUIRED_HOST_AGENT_MANAGE_NO)) return false;
+	return m > REQUIRED_HOST_AGENT_MANAGE_NO;
+}
 
 export const VISIT_PATH_UNSUPPORTED_AGENT_MESSAGE =
 	'현재 Host Agent에서는 스토어 방문 경로 수집을 지원하지 않습니다. 지원되는 Agent로 업데이트한 후 실행할 수 있습니다.';

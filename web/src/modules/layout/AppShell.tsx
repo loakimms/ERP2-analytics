@@ -42,7 +42,7 @@ import {
 	isRoutableNasHostCdpIpv4,
 	rewriteCdpHttpUrlForNas,
 } from './hostCdpClient';
-import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../hostAgentRelease';
+import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION, isHostAgentNewerThanRequired } from '../hostAgentRelease';
 import { summarizeCaptchaSessionDebug } from './cdpDebugSummary';
 import { formatSessionPrepErrorMessage } from './sessionPrepError';
 import { ScrollToTopCard } from './ScrollToTopCard';
@@ -2404,9 +2404,11 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 				if (version !== REQUIRED_HOST_AGENT_VERSION || manageNo !== REQUIRED_HOST_AGENT_MANAGE_NO) {
 					const currentVersion = version || 'unknown';
 					const currentManageNo = manageNo || '미지원/unknown';
-					const detail =
-						`Host Agent 업데이트 필요: 현재 버전 ${currentVersion}, 필요 ${REQUIRED_HOST_AGENT_VERSION}\n` +
-						`관리 No. 현재 ${currentManageNo}, 필요 ${REQUIRED_HOST_AGENT_MANAGE_NO}`;
+					const detail = isHostAgentNewerThanRequired(manageNo)
+						? `Host Agent가 이 화면보다 최신입니다(현재 ${currentVersion} / ${currentManageNo}, 화면 기준 ${REQUIRED_HOST_AGENT_MANAGE_NO}).\n` +
+							'업데이트하지 않습니다. 화면을 새로고침해 주세요.'
+						: `Host Agent 업데이트 필요: 현재 버전 ${currentVersion}, 필요 ${REQUIRED_HOST_AGENT_VERSION}\n` +
+							`관리 No. 현재 ${currentManageNo}, 필요 ${REQUIRED_HOST_AGENT_MANAGE_NO}`;
 					setHostAgentStatus('outdated');
 					setHostAgentDetail(detail);
 					if (hostAgentOutdatedAlertedRef.current !== detail) {
@@ -2440,6 +2442,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 
 	useEffect(() => {
 		if (hostAgentStatus !== 'outdated') return;
+		if (isHostAgentNewerThanRequired(hostAgentManageNo)) return;
 		if (hostAgentAutoUpdateAttemptedRef.current) return;
 		if (!canAttemptHostAgentAutoUpdate()) return;
 		hostAgentAutoUpdateAttemptedRef.current = true;
@@ -2529,7 +2532,7 @@ const SearchRankTrackingSection: React.FC<SearchRankTrackingSectionProps> = ({ a
 		return () => {
 			cancelled = true;
 		};
-	}, [canAttemptHostAgentAutoUpdate, clearHostAgentAutoUpdateAttempt, hostAgentStatus, hostAgentVersion, markHostAgentAutoUpdateAttempt, refreshHostAgentStatus, uiTarget]);
+	}, [canAttemptHostAgentAutoUpdate, clearHostAgentAutoUpdateAttempt, hostAgentManageNo, hostAgentStatus, hostAgentVersion, markHostAgentAutoUpdateAttempt, refreshHostAgentStatus, uiTarget]);
 
 	const probeLocalHostAgent = useCallback(async (timeoutMs = 900): Promise<boolean> => {
 		const ctrl = new AbortController();
