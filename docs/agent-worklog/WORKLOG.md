@@ -6,10 +6,13 @@
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
 ## 2026-12-08 00:45 · Cursor · Block M3 구매 키워드 기준별 독립 수집
-- 상태: 진행 중 (이 폴더 수정 담당: Cursor)
-- 브랜치/커밋: `block-m3-basis-independent` (기준 `canonical/main` `9863822`)
-- 한 일: 사용자 Block M3 승인. 수집기 1개 유지, 날짜별·기준별 누락만 수집, 기준별 실패 분리·자동 재수집, 경로 무실적 완료 판정, 카드 앞면 기준별 표시 보완, Host Agent 신규 버전, 표준 재빌드·로컬 승격
-- 남은 문제 / 다음 작업: 구현 → 시험 → Candidate → 재빌드 → 브라우저 확인 → 정리 → Registry
+- 상태: 완료 (이 폴더 수정 담당 해제, NAS 단계 대기)
+- 브랜치/커밋: `block-m3-basis-independent` `758f4b0`·`d464e09` → `canonical/main` fast-forward, Registry·이 로그는 다음 커밋(원격 푸시 + `main` fast-forward)
+- 한 일: 수집기 1개·실행 버튼 1개·예약 1개 유지. 날짜마다 비어 있는 기준만 수집(`analyticsQueryBases`), 경로 방문 0인 날 정상 완료, 기준별 결과(`basis_results`)·실패 분리·실패 기준만 자동 재수집, Host Agent `2026.12.08-query-basis-m3 / 20261208-0100`(기준별 순차 실행, 개별 오류 시 다른 기준 계속, 공통 오류는 기존 보호대로 중단), 카드 앞면 기준별 보유 기간·추가 수집 일수·이전 기간 미보유·마지막 자동 수집·다음 수집 대상. 1차 승격(010231) 후 기간 수집 안내 문구가 이전 동작을 설명해 정정·재승격 → 운영 `analytics_20261208_010857`(직전 010231). NAS 최종 배포 대상 = 010857
+- 변경 파일: `api/main.py`, `api/test_purchase_query_product.py`, `tools/host-agent.ps1`, `tools/test-host-agent-purchase-query-basis.ps1`(신규), `web/src/modules/hostAgentRelease.ts`, `web/public/nas/Install-Analytics-HostAgent.ps1`, `web/src/modules/settings/DataCollectionView.tsx`, `...period-collection.test.tsx`, `governance/RESOURCE_REGISTRY.json`
+- 검증: typecheck·verify-host-agent-release PASS(0100), API 구매 35건 OK·API 전체 신규 실패 0, Host Agent 기준별 시험 14/14, 설정 화면 vitest 84건 통과·전체 신규 실패 0, 표준 재빌드 2회 exit 0, 증거 3종 010857/d464e09, DB 건수 전후 동일, 실제 브라우저 접힌 화면·자세히 확인(캡처는 runtime `_backups\blockm3_promotion_20261208`), 개발 PC Host Agent 화면 자동 업데이트 2200→0100(설치본 = 저장소 파일, Worker 서버·deviceId 그대로). 실제 스마트스토어 기준별 수집과 과거 142일 내려받기 가능 여부는 미실행(PENDING)
+- 묻지 않고 진행한 결정: 안내 문구 정정을 위한 2차 Candidate·재빌드(같은 Block 승인 범위), 카드 표시 문구 구성
+- 남은 문제 / 다음 작업: 회사 내부망에서 NAS DB 백업 → `-LocalRelease -VerifyOnly` → 010857 배포 → 채널상품 엑셀 NAS 반영 → NAS 수집 PC Agent 0100 → 실제 수집 1회로 기준별 동작 확인 → NAS 화면·L2 검증
 
 ## 2026-12-07 23:45 · Cursor · Block M2 UI 보완: 구매 키워드 카드 앞면 기준별 상태
 - 상태: 완료 (이 폴더 수정 담당 해제, NAS 단계 대기)
