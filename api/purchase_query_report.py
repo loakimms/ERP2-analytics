@@ -17,11 +17,17 @@ NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 SEARCH_QUERY_PAGE_URL = "https://sell.smartstore.naver.com/#/insight/store-analytics/query"
 SEARCH_QUERY_SOURCE_VERSION = "smartstore_store_analytics_query_v1"
 
+SEARCH_QUERY_PRODUCT_SOURCE_VERSION = "smartstore_store_analytics_query_product_v1"
+
 ROW_TYPE_DAILY_TOTAL = "DAILY_TOTAL"
 ROW_TYPE_QUERY_DETAIL = "QUERY_DETAIL"
 ROW_TYPE_PERIOD_TOTAL = "PERIOD_TOTAL"
 TOTAL_LABEL = "전체"
 SUM_METRICS = ("visit_count", "payment_count", "sales_amount_gross")
+
+QUERY_BASIS_PATH = "path"
+QUERY_BASIS_PRODUCT = "product"
+QUERY_BASIS_LABELS = {QUERY_BASIS_PATH: "검색어/경로", QUERY_BASIS_PRODUCT: "검색어/채널상품"}
 
 
 def search_query_cdp_url(date_from: date, date_to: date) -> str:
@@ -126,6 +132,8 @@ def _find_header(rows: list[list[str]]) -> tuple[int, dict[str, int]] | None:
             "rate": exact("구매전환율") or contains("구매전환율", "전환율"),
             "amount": exact("판매금액(총)", "판매금액(원)", "판매금액") or contains("판매금액", reject=("단가", "당가")),
             "unit": exact("상품결제단가", "상품결제당가") or contains("결제단가", "결제당가"),
+            "product_no": exact("채널상품번호", "상품번호"),
+            "product_name": exact("채널상품명", "상품명"),
         }
         if mapping["date"] is None or mapping["query"] is None or mapping["visit"] is None:
             continue
@@ -233,6 +241,9 @@ def parse_purchase_query_xlsx(raw: bytes) -> dict:
         return out
 
     header_idx, cols = found
+    if cols.get("product_no") is not None:
+        out["errors"].append("검색어/채널상품 기준 파일입니다. 검색어/경로 데이터로 저장하지 않습니다.")
+        return out
     seen: set[tuple] = set()
     rows: list[dict] = []
     for row in rows_raw[header_idx + 1 :]:
@@ -300,6 +311,116 @@ def parse_purchase_query_xlsx(raw: bytes) -> dict:
             if not _same(detail_sum[key], float(total[key] or 0)):
                 out["errors"].append(
                     f"{d.isoformat()} 검색어 상세 합계와 일별 전체가 다릅니다: {key} 상세합={detail_sum[key]:g} 전체={float(total[key] or 0):g}"
+                )
+    return out
+
+
+def detect_purchase_query_basis(raw: bytes) -> str | None:
+    try:
+        found = _find_header(read_xlsx_rows(raw))
+    except Exception:
+        return None
+    if found is None:
+        return None
+    return QUERY_BASIS_PRODUCT if found[1].get("product_no") is not None else QUERY_BASIS_PATH
+
+
+def parse_purchase_query_product_xlsx(raw: bytes) -> dict:
+    """검색어/채널상품 기준 파일. 날짜별 전체 행과 상품×검색어 상세 합계가 같아야 저장한다."""
+    out: dict = {
+        "rows": [],
+        "period_total": None,
+        "errors": [],
+        "warnings": [],
+        "counts": {"period_total": 0, "daily_total": 0, "query_detail": 0, "data_rows": 0},
+        "totals": {},
+        "source_version": SEARCH_QUERY_PRODUCT_SOURCE_VERSION,
+    }
+    try:
+        rows_raw = read_xlsx_rows(raw)
+    except Exception as exc:
+        out["errors"].append(f"엑셀 파일을 읽지 못했습니다: {exc}")
+        return out
+    found = _find_header(rows_raw)
+    if found is None:
+        out["errors"].append("검색어 리포트 헤더(날짜, 검색어, 방문수)를 찾지 못했습니다.")
+        return out
+    header_idx, cols = found
+    if cols.get("product_no") is None:
+        out["errors"].append("채널상품번호 열이 없습니다. 검색어/채널상품 기준으로 받은 파일이 아닙니다.")
+        return out
+
+    seen: set[tuple] = set()
+    rows: list[dict] = []
+    for row in rows_raw[header_idx + 1 :]:
+        if not any(str(cell or "").strip() for cell in row):
+            continue
+        raw_date = _cell(row, cols.get("date"))
+        out["counts"]["data_rows"] += 1
+        metrics = _metrics(row, cols)
+        if "~" in raw_date or "～" in raw_date:
+            out["counts"]["period_total"] += 1
+            out["period_total"] = {"range": raw_date, **metrics}
+            continue
+        stat_date = _parse_day(raw_date)
+        if stat_date is None:
+            out["errors"].append(f"날짜를 읽지 못한 행이 있습니다: {raw_date!r}")
+            continue
+        product_no = _cell(row, cols.get("product_no"))
+        product_name = _cell(row, cols.get("product_name"))
+        query = _cell(row, cols.get("query"))
+        if not product_no or not query:
+            out["errors"].append(f"채널상품번호 또는 검색어가 비어 있습니다: 날짜={stat_date.isoformat()}")
+            continue
+        is_total_product = product_no == TOTAL_LABEL
+        is_total_query = query == TOTAL_LABEL
+        if is_total_product != is_total_query:
+            out["errors"].append(f"상품과 검색어 중 하나만 전체인 행은 지원하지 않습니다: 날짜={stat_date.isoformat()}")
+            continue
+        if not is_total_product and not product_no.isdigit():
+            out["errors"].append(f"채널상품번호가 숫자가 아닙니다: 날짜={stat_date.isoformat()}")
+            continue
+        row_type = ROW_TYPE_DAILY_TOTAL if is_total_product else ROW_TYPE_QUERY_DETAIL
+        key = (stat_date, row_type, product_no, query)
+        if key in seen:
+            out["errors"].append(f"같은 날짜/상품/검색어 행이 중복되었습니다: {stat_date.isoformat()}")
+            continue
+        seen.add(key)
+        rows.append(
+            {
+                "date": stat_date,
+                "row_type": row_type,
+                "channel_product_no": "" if is_total_product else product_no,
+                "channel_product_name": "" if is_total_product else product_name,
+                "search_keyword": "" if is_total_query else query,
+                **metrics,
+            }
+        )
+
+    rows.sort(key=lambda r: (r["date"], r["row_type"] != ROW_TYPE_DAILY_TOTAL, r["channel_product_no"], r["search_keyword"]))
+    out["rows"] = rows
+    totals = [r for r in rows if r["row_type"] == ROW_TYPE_DAILY_TOTAL]
+    details = [r for r in rows if r["row_type"] == ROW_TYPE_QUERY_DETAIL]
+    out["counts"]["daily_total"] = len(totals)
+    out["counts"]["query_detail"] = len(details)
+    out["totals"] = {"daily_total": _sum(totals), "query_detail": _sum(details)}
+
+    if not rows:
+        out["errors"].append("일별 상품별 검색어 행이 없습니다. 기간 합계만 있는 파일은 저장하지 않습니다.")
+        return out
+    if out["counts"]["period_total"] > 1:
+        out["errors"].append("기간 전체 합계 행이 2개 이상입니다.")
+    total_by_date = {r["date"]: r for r in totals}
+    for d in sorted({r["date"] for r in rows}):
+        total = total_by_date.get(d)
+        if total is None:
+            out["errors"].append(f"{d.isoformat()} 일별 전체 합계 행이 없습니다.")
+            continue
+        detail_sum = _sum([r for r in details if r["date"] == d])
+        for key in SUM_METRICS:
+            if not _same(detail_sum[key], float(total[key] or 0)):
+                out["errors"].append(
+                    f"{d.isoformat()} 상품별 검색어 상세 합계와 일별 전체가 다릅니다: {key} 상세합={detail_sum[key]:g} 전체={float(total[key] or 0):g}"
                 )
     return out
 

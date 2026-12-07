@@ -12,6 +12,8 @@ TABLE_TO_COLLECTION_TASKS: dict[str, tuple[str, ...]] = {
     "naver_commerce_product_order_raw": ("sales_orders",),
     "naver_commerce_product_sales_daily": ("sales_orders",),
     "naver_smartstore_purchase_keyword_daily": ("purchase_keywords",),
+    "naver_smartstore_search_query_daily": ("purchase_keywords",),
+    "naver_smartstore_search_query_product_daily": ("purchase_keywords",),
     "naver_smartstore_visit_path_daily": ("store_visit_path",),
     "naver_ad_keyword_daily": ("ads_daily",),
     "naver_ad_searchword_daily": ("ads_daily", "ads_searchword_daily"),

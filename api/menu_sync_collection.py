@@ -16,6 +16,7 @@ from db import (
     NaverSearchAdAdgroupStatusSnapshot,
     NaverSearchAdCampaignStatusSnapshot,
     NaverSmartstoreSearchQueryDaily,
+    NaverSmartstoreSearchQueryProductDaily,
     NaverGfaAdgroupInventory,
     NaverGfaCampaignInventory,
     NaverGfaCreativeDetail,
@@ -162,6 +163,14 @@ COLLECTION_SYNC_MENUS: tuple[CollectionSyncMenu, ...] = (
                 "date",
                 ("date", "store_id", "source", "row_type", "path_level1", "search_keyword"),
                 introduced_in="smartstore_search_query_v1",
+                group_fields=("store_id", "date", "source"),
+            ),
+            CollectionSyncTable(
+                "naver_smartstore_search_query_product_daily",
+                NaverSmartstoreSearchQueryProductDaily,
+                "date",
+                ("date", "store_id", "source", "row_type", "channel_product_no", "search_keyword"),
+                introduced_in="smartstore_search_query_product_v1",
                 group_fields=("store_id", "date", "source"),
             ),
             CollectionSyncTable(

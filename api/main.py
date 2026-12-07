@@ -78,6 +78,7 @@ from db import (
     ReviewReplyBodyAudit,
     NaverSmartstorePurchaseKeywordDaily,
     NaverSmartstoreSearchQueryDaily,
+    NaverSmartstoreSearchQueryProductDaily,
     SessionLocal,
     engine,
     TrackedProductRankDaily,
@@ -118,6 +119,7 @@ from db import (
     upsert_creative_organic_derived_many,
     replace_purchase_keyword_daily_from_df,
     replace_smartstore_search_query_daily_rows,
+    replace_smartstore_search_query_product_daily_rows,
     replace_store_visit_path_daily_rows,
     init_db,
     AppSetting,
@@ -149,10 +151,16 @@ from store_visit_report import (
     visit_gap_ranges,
 )
 from purchase_query_report import (
+    QUERY_BASIS_LABELS as SEARCH_QUERY_BASIS_LABELS,
+    QUERY_BASIS_PATH as SEARCH_QUERY_BASIS_PATH,
+    QUERY_BASIS_PRODUCT as SEARCH_QUERY_BASIS_PRODUCT,
+    SEARCH_QUERY_PRODUCT_SOURCE_VERSION,
     SEARCH_QUERY_SOURCE_VERSION,
     ROW_TYPE_DAILY_TOTAL as SEARCH_QUERY_ROW_TYPE_DAILY_TOTAL,
     ROW_TYPE_QUERY_DETAIL as SEARCH_QUERY_ROW_TYPE_QUERY_DETAIL,
     check_purchase_query_expected_range,
+    detect_purchase_query_basis,
+    parse_purchase_query_product_xlsx,
     parse_purchase_query_xlsx,
     search_query_cdp_url,
 )
@@ -17899,6 +17907,7 @@ def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1:
     구매 키워드 검색어 성과 수집은 신규 Query 테이블만 완료 근거로 본다.
     기존 Legacy 구매키워드/커머스 집계와 혼동하지 않고, DAILY_TOTAL과 QUERY_DETAIL이 모두 있어야 한다.
     또한 검색어/경로 기준으로 내려받지 않아 path_level1이 `전체`뿐인 날짜는 재수집 대상으로 남긴다.
+    검색어/채널상품(naver_smartstore_search_query_product_daily)은 일별 전체 행과, 상세 행 또는 방문 0이 있어야 완료다.
     """
     try:
         candidate_dates = set(_collection_date_list(d0, d1, max_days=3660))
@@ -17927,6 +17936,35 @@ def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1:
             if row_type == "QUERY_DETAIL" and str(row.get("path_level1") or "").strip() not in {"", "전체"}:
                 flags.add("QUERY_DETAIL_PATH")
         complete_dates = {d for d, flags in complete_flags.items() if {"DAILY_TOTAL", "QUERY_DETAIL", "QUERY_DETAIL_PATH"}.issubset(flags)}
+        product_rows = db.execute(
+            text(
+                """
+                select date as d, row_type, source, visit_count
+                from naver_smartstore_search_query_product_daily
+                where date between :d0 and :d1
+                """
+            ),
+            {"d0": d0, "d1": d1},
+        ).mappings().all()
+        product_flags: dict[date, set[str]] = {}
+        for row in product_rows:
+            if str(row.get("source") or "").strip() not in complete_sources:
+                continue
+            d = _collection_parse_date(row.get("d"))
+            if d is None:
+                continue
+            row_type = str(row.get("row_type") or "").strip().upper()
+            flags = product_flags.setdefault(d, set())
+            if row_type == "DAILY_TOTAL":
+                flags.add("DAILY_TOTAL")
+                if float(row.get("visit_count") or 0) == 0:
+                    flags.add("NO_VISIT")
+            elif row_type == "QUERY_DETAIL":
+                flags.add("QUERY_DETAIL")
+        product_complete = {
+            d for d, flags in product_flags.items() if "DAILY_TOTAL" in flags and ({"QUERY_DETAIL", "NO_VISIT"} & flags)
+        }
+        complete_dates &= product_complete
         return sorted(d for d in candidate_dates if d not in complete_dates)
     except Exception:
         if raise_errors:
@@ -58080,11 +58118,13 @@ def upload_purchase_keywords_query_report(
     expected_date_from: Optional[date] = Query(None, description="요청 조회 시작일"),
     expected_date_to: Optional[date] = Query(None, description="요청 조회 종료일"),
     collector_job_id: Optional[str] = Query(None, description="수집 작업 ID"),
+    expected_basis: Optional[str] = Query(None, description="path(검색어/경로) | product(검색어/채널상품). 비우면 파일 헤더로 판별"),
 ):
     """
     스마트스토어 `store-analytics/query` 검색어 성과 엑셀을 독립 테이블에 저장한다.
 
-    기존 상품별 구매키워드 API와 테이블은 변경하지 않는다.
+    검색어/경로 파일은 naver_smartstore_search_query_daily, 검색어/채널상품 파일은
+    naver_smartstore_search_query_product_daily에 저장한다. 기존 상품별 구매키워드 테이블은 변경하지 않는다.
     """
     try:
         raw = file.file.read()  # type: ignore[union-attr]
@@ -58097,7 +58137,28 @@ def upload_purchase_keywords_query_report(
         source_value = "smartstore_query_upload"
     stable_store_id = str(store_id or "default").strip() or "default"
 
-    parsed = parse_purchase_query_xlsx(raw or b"")
+    detected_basis = detect_purchase_query_basis(raw or b"")
+    wanted_basis = str(expected_basis or "").strip().lower() or None
+    if wanted_basis is not None and wanted_basis not in SEARCH_QUERY_BASIS_LABELS:
+        raise HTTPException(status_code=400, detail="expected_basis는 path 또는 product여야 합니다.")
+    if wanted_basis is not None and detected_basis is not None and detected_basis != wanted_basis:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "purchase_query_basis_mismatch",
+                "messages": [
+                    f"{SEARCH_QUERY_BASIS_LABELS[wanted_basis]} 파일을 기대했지만 {SEARCH_QUERY_BASIS_LABELS[detected_basis]} 파일입니다."
+                ],
+                "expected_basis": wanted_basis,
+                "detected_basis": detected_basis,
+                "filename": filename,
+                "file_sha256": file_sha256,
+            },
+        )
+    basis = wanted_basis or detected_basis or SEARCH_QUERY_BASIS_PATH
+    is_product = basis == SEARCH_QUERY_BASIS_PRODUCT
+
+    parsed = parse_purchase_query_product_xlsx(raw or b"") if is_product else parse_purchase_query_xlsx(raw or b"")
     if parsed["errors"]:
         raise HTTPException(
             status_code=400,
@@ -58128,11 +58189,13 @@ def upload_purchase_keywords_query_report(
                 },
             )
 
-    inserted_by_date = replace_smartstore_search_query_daily_rows(
+    replace_rows = replace_smartstore_search_query_product_daily_rows if is_product else replace_smartstore_search_query_daily_rows
+    source_version = SEARCH_QUERY_PRODUCT_SOURCE_VERSION if is_product else SEARCH_QUERY_SOURCE_VERSION
+    inserted_by_date = replace_rows(
         parsed["rows"],
         store_id=stable_store_id,
         source=source_value,
-        source_version=SEARCH_QUERY_SOURCE_VERSION,
+        source_version=source_version,
         source_file=filename or None,
         source_file_sha256=file_sha256,
         collector_job_id=collector_job_id,
@@ -58144,7 +58207,9 @@ def upload_purchase_keywords_query_report(
         "file_sha256": file_sha256,
         "store_id": stable_store_id,
         "source": source_value,
-        "source_version": SEARCH_QUERY_SOURCE_VERSION,
+        "source_version": source_version,
+        "basis": basis,
+        "target_table": NaverSmartstoreSearchQueryProductDaily.__tablename__ if is_product else NaverSmartstoreSearchQueryDaily.__tablename__,
         "dates": dates,
         "processed_dates": dates,
         "inserted_total": int(sum(inserted_by_date.values())),
@@ -58154,7 +58219,11 @@ def upload_purchase_keywords_query_report(
         "period_total": parsed.get("period_total"),
         "warnings": parsed.get("warnings", []),
         "range_check": range_check,
-        "note": "검색어 성과는 상품ID가 없는 별도 데이터입니다. 기존 상품별 구매키워드 데이터로 변환하지 않습니다.",
+        "note": (
+            "검색어/채널상품 데이터입니다. 기존 상품별 구매키워드 테이블은 수정하지 않고, 그 데이터가 없는 날짜의 구매기여도 계산에 사용합니다."
+            if is_product
+            else "검색어 성과는 상품ID가 없는 별도 데이터입니다. 기존 상품별 구매키워드 데이터로 변환하지 않습니다."
+        ),
     }
 
 
@@ -61983,7 +62052,10 @@ def list_purchase_keywords_daily(
         date_to = date_from
 
     src_in = str(source or "").strip().lower()
-    if src_in in ("smartstore_cdp", "cdp"):
+    include_query_product = src_in in ("", "auto", PURCHASE_KEYWORD_QUERY_PRODUCT_SOURCE)
+    if src_in == PURCHASE_KEYWORD_QUERY_PRODUCT_SOURCE:
+        src = PURCHASE_KEYWORD_QUERY_PRODUCT_SOURCE
+    elif src_in in ("smartstore_cdp", "cdp"):
         src = "smartstore_cdp"
     elif src_in in ("upload", "purchase_upload", "excel"):
         src = "purchase_upload"
@@ -62022,6 +62094,21 @@ def list_purchase_keywords_daily(
         except Exception:
             src = "purchase_upload"
 
+    filters = {
+        "category1": category1,
+        "category2": category2,
+        "category3": category3,
+        "category4": category4,
+        "product_id": product_id,
+        "channel_group": channel_group,
+        "channel_name": channel_name,
+        "keyword": keyword,
+    }
+    if src == PURCHASE_KEYWORD_QUERY_PRODUCT_SOURCE:
+        return _purchase_keyword_rows_from_query_product(
+            db, date_from=date_from, date_to=date_to, exclude_dates=set(), filters=filters, max_rows=offset + limit
+        )[offset : offset + limit]
+
     q = db.query(NaverSmartstorePurchaseKeywordDaily).filter(
         NaverSmartstorePurchaseKeywordDaily.date >= date_from,
         NaverSmartstorePurchaseKeywordDaily.date <= date_to,
@@ -62044,15 +62131,28 @@ def list_purchase_keywords_daily(
     if keyword:
         q = q.filter(NaverSmartstorePurchaseKeywordDaily.keyword.contains(keyword))
 
-    rows = (
-        q.order_by(
-            NaverSmartstorePurchaseKeywordDaily.date.desc(),
-            NaverSmartstorePurchaseKeywordDaily.amount.desc(),
+    query_product_rows: list[dict] = []
+    if include_query_product:
+        legacy_dates = {
+            d
+            for (d,) in db.query(NaverSmartstorePurchaseKeywordDaily.date)
+            .filter(
+                NaverSmartstorePurchaseKeywordDaily.date >= date_from,
+                NaverSmartstorePurchaseKeywordDaily.date <= date_to,
+                NaverSmartstorePurchaseKeywordDaily.source.in_(sorted(set(PURCHASE_KEYWORD_COMPLETE_SOURCES) | {src})),
+            )
+            .distinct()
+            .all()
+        }
+        query_product_rows = _purchase_keyword_rows_from_query_product(
+            db, date_from=date_from, date_to=date_to, exclude_dates=legacy_dates, filters=filters, max_rows=offset + limit
         )
-        .offset(offset)
-        .limit(limit)
-        .all()
+
+    ordered = q.order_by(
+        NaverSmartstorePurchaseKeywordDaily.date.desc(),
+        NaverSmartstorePurchaseKeywordDaily.amount.desc(),
     )
+    rows = ordered.limit(offset + limit).all() if query_product_rows else ordered.offset(offset).limit(limit).all()
 
     out: list[dict] = []
     for r in rows:
@@ -62081,7 +62181,92 @@ def list_purchase_keywords_daily(
                 "amount": _to_float(getattr(r, "amount", 0) or 0),
             }
         )
+    if query_product_rows:
+        out = sorted(out + query_product_rows, key=lambda r: (r["date"], r["amount"]), reverse=True)[offset : offset + limit]
     return out
+
+
+PURCHASE_KEYWORD_QUERY_PRODUCT_SOURCE = "smartstore_query_product"
+
+
+def _purchase_keyword_rows_from_query_product(
+    db: Session,
+    *,
+    date_from: date,
+    date_to: date,
+    exclude_dates: set,
+    filters: dict,
+    max_rows: int,
+) -> list[dict]:
+    """검색어/채널상품 데이터를 기존 구매키워드 행 형식으로 돌려준다. 카테고리는 기존 데이터의 같은 상품번호에서 가져온다."""
+    if filters.get("channel_group") or filters.get("channel_name"):
+        return []
+    q = db.query(NaverSmartstoreSearchQueryProductDaily).filter(
+        NaverSmartstoreSearchQueryProductDaily.store_id == "default",
+        NaverSmartstoreSearchQueryProductDaily.date >= date_from,
+        NaverSmartstoreSearchQueryProductDaily.date <= date_to,
+        NaverSmartstoreSearchQueryProductDaily.row_type == SEARCH_QUERY_ROW_TYPE_QUERY_DETAIL,
+        NaverSmartstoreSearchQueryProductDaily.source.in_(PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES),
+    )
+    if exclude_dates:
+        q = q.filter(NaverSmartstoreSearchQueryProductDaily.date.notin_(list(exclude_dates)))
+    if filters.get("product_id"):
+        q = q.filter(NaverSmartstoreSearchQueryProductDaily.channel_product_no == str(int(filters["product_id"])))
+    if filters.get("keyword"):
+        q = q.filter(NaverSmartstoreSearchQueryProductDaily.search_keyword.contains(filters["keyword"]))
+    rows = q.all()
+    if not rows:
+        return []
+
+    by_key: dict[tuple, dict] = {}
+    for r in rows:
+        key = (r.date, str(r.channel_product_no or ""), str(r.search_keyword or ""))
+        prev = by_key.get(key)
+        if prev is None or str(r.source) == "smartstore_query_cdp":
+            by_key[key] = r
+
+    product_ids = {int(k[1]) for k in by_key if k[1].isdigit()}
+    categories: dict[int, tuple] = {}
+    if product_ids:
+        for pid, c1, c2, c3, c4 in (
+            db.query(
+                NaverSmartstorePurchaseKeywordDaily.product_id,
+                NaverSmartstorePurchaseKeywordDaily.category1,
+                NaverSmartstorePurchaseKeywordDaily.category2,
+                NaverSmartstorePurchaseKeywordDaily.category3,
+                NaverSmartstorePurchaseKeywordDaily.category4,
+            )
+            .filter(NaverSmartstorePurchaseKeywordDaily.product_id.in_(list(product_ids)))
+            .order_by(NaverSmartstorePurchaseKeywordDaily.date.desc())
+            .all()
+        ):
+            categories.setdefault(int(pid or 0), (c1, c2, c3, c4))
+
+    out: list[dict] = []
+    for (d, pno, kw), r in by_key.items():
+        pid = int(pno) if pno.isdigit() else 0
+        c1, c2, c3, c4 = categories.get(pid, (None, None, None, None))
+        if any(filters.get(name) and filters.get(name) != value for name, value in zip(("category1", "category2", "category3", "category4"), (c1, c2, c3, c4))):
+            continue
+        out.append(
+            {
+                "date": d.isoformat(),
+                "category1": c1,
+                "category2": c2,
+                "category3": c3,
+                "category4": c4,
+                "product_name": r.channel_product_name,
+                "product_id": pid,
+                "channel_group": "",
+                "channel_name": "",
+                "keyword": kw,
+                "payments": float(r.payment_count or 0),
+                "amount": float(r.sales_amount_gross or 0),
+                "source": PURCHASE_KEYWORD_QUERY_PRODUCT_SOURCE,
+            }
+        )
+    out.sort(key=lambda x: (x["date"], x["amount"]), reverse=True)
+    return out[:max_rows]
 
 
 @app.get("/purchase/keywords/dashboard", response_model=dict)
@@ -69064,6 +69249,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.12.07-menu-sync-l2", "20261207-1900"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.12.07-query-product-m", "20261207-2200"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }
