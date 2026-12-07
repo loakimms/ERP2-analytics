@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 22:50 · Claude Code · main을 canonical/main에 맞춤
+- 상태: 완료
+- 브랜치/커밋: `main` `f9e69d5` → `eb70676` fast-forward (로컬·원격), 이 로그 커밋 후 `main`·`canonical/main` 모두 같은 커밋으로 다시 맞춤
+- 한 일: 사용자 지시로 `main`을 `canonical/main`과 같게 맞춤. `main`이 `canonical/main`의 조상이라 병합 커밋 없이 fast-forward만 사용(커밋 손실 없음, 강제 푸시 없음). 원격 `main`도 `36246aa` → `eb70676`
+- 변경 파일: 이 로그만
+- 검증: 푸시 전 Cursor 미푸시 4커밋(`1f6ceaa`~`eb70676`) 점검(20MB 초과 파일·비밀값 패턴·민감 파일명 없음), 푸시 후 `main` = `canonical/main` = `origin/main` = `origin/canonical/main` 확인
+- 묻지 않고 진행한 결정: Cursor가 만든 미푸시 4커밋을 함께 원격에 푸시(사용자 지시 "main도 맞춰줘" 범위로 판단)
+- 남은 문제 / 다음 작업: 앞으로 `main`을 계속 `canonical/main`과 같게 유지할지(매 통합 후 fast-forward), `main`을 공식 통합 브랜치로 바꿀지 규칙 결정 필요. 현재 규칙상 공식 통합 브랜치는 `canonical/main`
+
 ## 2026-12-07 22:40 · Cursor · Block M 추가 수정: 수집 메뉴에 검색어/채널상품 기준 표시
 - 상태: 완료 (로컬 승격까지. 이 폴더 수정 담당 해제)
 - 브랜치/커밋: `block-m2-collection-menu` `ebaef18` → `canonical/main` fast-forward, Registry·이 로그는 다음 커밋 (원격 미푸시)
