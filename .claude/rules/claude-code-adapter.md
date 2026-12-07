@@ -44,6 +44,12 @@
 - 커밋·푸시는 `.claude/rules/autonomy-and-approval.md` 2절에 따라 묻지 않고 진행한다(강제 푸시 제외).
 - 다른 Block의 미커밋 변경이 있는 폴더에서는 브랜치를 전환하지 않는다. 필요하면 임시 인덱스 커밋이나 별도 worktree를 쓴다.
 
+## 7. Cursor 병행 운용 (2026-12-07 추가)
+
+- Cursor를 계속 함께 쓴다. 1절 표의 "`.cursor/rules/` — Phase 1~2 동안 그대로 SoT"는 Cursor를 쓰는 동안 계속 유효하다(규칙 원본 이동 취소).
+- 두 도구가 같이 봐야 하는 규칙은 `.cursor/rules/*.mdc`에 추가하고 `CLAUDE.md` import 목록에도 한 줄 추가한다. Claude Code 전용 규칙만 `.claude/rules/*.md`에 둔다.
+- 작업 내역 공유는 `docs/agent-worklog/WORKLOG.md`(`.cursor/rules/agent-worklog.mdc`)로 한다.
+
 ## Archived
 
 ### 6. 커밋 (2026-12-07 최초판, 같은 날 사용자 지시로 개정)

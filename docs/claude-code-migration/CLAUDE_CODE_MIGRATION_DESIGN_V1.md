@@ -240,3 +240,27 @@ Phase 1·2는 운영 자산을 건드리지 않으므로 Block 승인 예외(1~9
 2. Cursor 병행 기간: 언제까지 Cursor를 함께 쓸지 (Phase 3 시점)
 3. `.agents/skills/` 사본의 사용처 (다른 에이전트 도구에서 쓰는지)
 4. 1.4의 오래된 규칙 값을 원본에서도 정정할지
+
+---
+
+## 8. 진행 기록 및 Phase 3 수정 (2026-12-07 추가)
+
+| Phase | 결과 | 커밋 |
+|---|---|---|
+| 1. 병행 도입 | 완료 | `e4eb219` |
+| 2. 안전장치·편의 | 완료 (Hook 단위 시험 47건 PASS) | `5229ad4` |
+| 자율 진행 규칙 | 사용자 지시로 추가 (`.claude/rules/autonomy-and-approval.md`) | `7217c16`, `45c11fb` |
+| 통합 | `canonical/main`에 병합 (`main`은 2026-10-27 이후 정지 상태라 대상에서 제외) | `17b77d7` |
+| 3. 수정안 | 아래 | 이 절과 같은 커밋 |
+
+### Phase 3 수정 사유
+
+사용자가 Cursor를 계속 함께 쓰기로 했다("커서에서 우리가 작업한 사항들을 같이 확인할 수 있도록"). 원래 Phase 3(규칙 원본을 `.claude/rules`로 이동, `.cursor/rules`는 stub)은 Cursor 규칙을 깨뜨리므로 **취소**한다.
+
+### Phase 3 수정안 (두 도구 공존)
+
+1. 공용 규칙 원본은 계속 `.cursor/rules/*.mdc`. Claude Code는 `CLAUDE.md`의 `@` import로 읽는다.
+2. Claude Code 전용 규칙은 `.claude/rules/*.md`. Claude Code가 자동 로드하므로 `CLAUDE.md`에서 import하지 않는다 (공식 문서: `.claude/rules`의 `.md`는 자동 로드, import와 중복 제거 없음).
+3. 공용 작업 로그 `docs/agent-worklog/WORKLOG.md` + 공용 규칙 `.cursor/rules/agent-worklog.mdc`(두 도구 모두 로드). 작업 시작 시 최신 5개 항목 읽기, 종료 시 항목 추가.
+4. `.cursor/skills`, `.agents/skills`, `.cursorignore`는 Cursor·다른 도구 사용을 위해 유지한다.
+5. 3.6 "SoT 이전"과 6절의 "Phase 3에서 `paths:` 검토"는 Cursor 사용 중단이 결정될 때 다시 검토한다.
