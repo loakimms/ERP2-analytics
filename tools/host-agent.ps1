@@ -71,8 +71,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.07-update-lifecycle-k"
-$AgentManageNo = "20261207-1700"
+$AgentVersion = "2026.12.07-menu-sync-l2"
+$AgentManageNo = "20261207-1900"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -242,7 +242,7 @@ function Get-RequestOrigin($ctx) {
 	try { return [string]($ctx.Request.Headers["Origin"] ?? "") } catch { return "" }
 }
 
-function Send-Json($ctx, [int]$code, $obj) {
+function Send-Json($ctx, [int]$code, $obj, [int]$Depth = 2) {
 	try { $ctx.Response.StatusCode = $code } catch {}
 	try { $ctx.Response.ContentType = "application/json; charset=utf-8" } catch {}
 	# CORS/PNA: 허용된 Origin(NAS 웹 192.168.* 등)에만 응답을 연다.
@@ -254,7 +254,7 @@ function Send-Json($ctx, [int]$code, $obj) {
 	try { $ctx.Response.Headers.Add("Access-Control-Allow-Headers", "*") } catch {}
 	try { $ctx.Response.Headers.Add("Access-Control-Allow-Methods", "GET,POST,OPTIONS") } catch {}
 	try { $ctx.Response.Headers.Add("Access-Control-Allow-Private-Network", "true") } catch {}
-	$bytes = [Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress))
+	$bytes = [Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Compress -Depth $Depth))
 	try { $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length) } catch {}
 	try { $ctx.Response.OutputStream.Close() } catch {}
 }
@@ -610,38 +610,44 @@ function Try-ParseJsonFromText([string]$Text) {
 	return $null
 }
 
-function Invoke-PwshScriptCapture([string]$ScriptPath, [string[]]$ArgumentList) {
+function Invoke-PwshScriptCapture([string]$ScriptPath, [string[]]$ArgumentList, [hashtable]$Credentials = @{}) {
 	$psArgs = @(
 		"-NoProfile",
 		"-ExecutionPolicy", "Bypass",
 		"-File", $ScriptPath
 	) + @($ArgumentList)
-	$runDir = Join-Path (Get-HostAgentStateRoot) "menu-sync-runs"
-	if (-not (Test-Path -LiteralPath $runDir)) { New-Item -ItemType Directory -Force -Path $runDir | Out-Null }
-	$stem = "run-" + [guid]::NewGuid().ToString("N")
-	$outPath = Join-Path $runDir ($stem + ".out.txt")
-	$errPath = Join-Path $runDir ($stem + ".err.txt")
+	$psi = New-Object System.Diagnostics.ProcessStartInfo
+	$psi.FileName = (Resolve-PowerShellExe)
+	$psi.Arguments = (ConvertTo-ProcessArgumentLine $psArgs)
+	$psi.UseShellExecute = $false
+	$psi.CreateNoWindow = $true
+	$psi.RedirectStandardInput = $true
+	$psi.RedirectStandardOutput = $true
+	$psi.RedirectStandardError = $true
+	$psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+	$psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+	$psi.WorkingDirectory = $repoRoot
+	$proc = [System.Diagnostics.Process]::Start($psi)
+	$null = $proc.Handle
+	$outTask = $proc.StandardOutput.ReadToEndAsync()
+	$errTask = $proc.StandardError.ReadToEndAsync()
+	# Login tokens go to the child through its stdin pipe only: never on a command line, in a file, or in the environment.
 	try {
-		$proc = Start-Process -FilePath (Resolve-PowerShellExe) -ArgumentList (ConvertTo-ProcessArgumentLine $psArgs) -RedirectStandardOutput $outPath -RedirectStandardError $errPath -NoNewWindow -PassThru
-		$null = $proc.Handle
-		Register-MenuSyncChildProcess -ProcessId $proc.Id
-		if ($null -ne $script:MenuSyncRunContext) {
-			while (-not $proc.HasExited) { Invoke-MenuSyncBusyPump 200 }
-		}
-		$proc.WaitForExit()
-		$exitCode = $proc.ExitCode
-		if ($null -ne $script:MenuSyncRunContext) { $script:MenuSyncRunContext["childExitCode"] = $exitCode }
-		$parts = @()
-		foreach ($p in @($outPath, $errPath)) {
-			if (Test-Path -LiteralPath $p) {
-				$text = [string](Get-Content -LiteralPath $p -Raw -Encoding UTF8)
-				if (-not [string]::IsNullOrWhiteSpace($text)) { $parts += $text.TrimEnd() }
-			}
-		}
-		$output = $parts -join [Environment]::NewLine
-	} finally {
-		foreach ($p in @($outPath, $errPath)) { try { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } catch {} }
+		$proc.StandardInput.WriteLine((@{} + $Credentials | ConvertTo-Json -Compress))
+	} catch {}
+	try { $proc.StandardInput.Close() } catch {}
+	Register-MenuSyncChildProcess -ProcessId $proc.Id
+	if ($null -ne $script:MenuSyncRunContext) {
+		while (-not $proc.HasExited) { Invoke-MenuSyncBusyPump 200 }
 	}
+	$proc.WaitForExit()
+	$exitCode = $proc.ExitCode
+	if ($null -ne $script:MenuSyncRunContext) { $script:MenuSyncRunContext["childExitCode"] = $exitCode }
+	$parts = @()
+	foreach ($text in @($outTask.GetAwaiter().GetResult(), $errTask.GetAwaiter().GetResult())) {
+		if (-not [string]::IsNullOrWhiteSpace($text)) { $parts += ([string]$text).TrimEnd() }
+	}
+	$output = $parts -join [Environment]::NewLine
 	return @{
 		exitCode = $exitCode
 		output = (Limit-Text $output)
@@ -1129,7 +1135,7 @@ function Invoke-MenuSyncGuardedRequest($ctx, [string]$Action, [scriptblock]$Hand
 		$replay = @{}
 		foreach ($entry in $last.response.GetEnumerator()) { $replay[$entry.Key] = $entry.Value }
 		$replay["replayed"] = $true
-		Send-Json $ctx ([int]$last.statusCode) $replay
+		Send-Json $ctx ([int]$last.statusCode) $replay -Depth 12
 		return
 	}
 	$lock = Enter-HostAgentLifecycleLock 0
@@ -1141,6 +1147,8 @@ function Invoke-MenuSyncGuardedRequest($ctx, [string]$Action, [scriptblock]$Hand
 	$runId = [guid]::NewGuid().ToString("N")
 	$statusCode = 500
 	$response = $null
+	$retentionRemoved = @()
+	try { $retentionRemoved = @(Invoke-MenuSyncBundleRetention) } catch {}
 	try {
 		$gate = Get-CollectorMenuSyncGate
 		if (-not $gate.allowed) {
@@ -1201,18 +1209,75 @@ function Invoke-MenuSyncGuardedRequest($ctx, [string]$Action, [scriptblock]$Hand
 		Exit-HostAgentLifecycleLock $lock
 	}
 	if (-not ($response -is [hashtable])) { $response = @{ ok = ($statusCode -eq 200); action = $Action; result = $response } }
+	try {
+		$cleanup = Complete-MenuSyncBundles -Action $Action -StatusCode $statusCode -Response $response
+		$cleanup["retentionRemoved"] = $retentionRemoved.Count
+		$response["bundleCleanup"] = $cleanup
+	} catch {}
 	$response["runId"] = $runId
 	if ($requestId) { $response["requestId"] = $requestId }
 	$finishedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 	$script:MenuSyncLastResponse = @{ requestId = $requestId; statusCode = $statusCode; response = $response }
 	$script:MenuSyncLastSummary = @{ action = $Action; runId = $runId; requestId = $requestId; ok = ($statusCode -eq 200 -and $response["ok"] -ne $false); statusCode = $statusCode; error = [string]($response["error"] ?? ""); resultKnown = ($response["resultKnown"] -ne $false); finishedAtUnixMs = $finishedAt }
-	Send-Json $ctx $statusCode $response
+	# Default ConvertTo-Json depth (2) turns the per-direction import results into strings the screen cannot read.
+	Send-Json $ctx $statusCode $response -Depth 12
 }
 
 function Get-DefaultMenuSyncBundlePath([string]$BundleFileName) {
 	$fileName = [string]($BundleFileName ?? "")
 	if ([string]::IsNullOrWhiteSpace($fileName)) { return "" }
 	return (Join-Path (Join-Path $repoRoot "artifacts\\menu-sync") $fileName)
+}
+
+# Bundles contain synced business data (review text included). A bundle this agent created and imported
+# successfully is removed right away; failed or unknown runs keep theirs for investigation until retention.
+$MenuSyncBundleRetentionDays = 7
+$MenuSyncSelfImportActions = @("menu-sync-push", "menu-sync-db-reconcile", "menu-sync-tracking-gap-push")
+
+function Get-MenuSyncArtifactsDir {
+	return (Join-Path $repoRoot "artifacts\menu-sync")
+}
+
+function Remove-MenuSyncBundleFile([string]$Path) {
+	if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+	try {
+		$full = [System.IO.Path]::GetFullPath($Path)
+		$dir = [System.IO.Path]::GetFullPath((Get-MenuSyncArtifactsDir)).TrimEnd('\') + '\'
+	} catch { return $false }
+	if (-not $full.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+	if (-not $full.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+	if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $false }
+	try { Remove-Item -LiteralPath $full -Force -ErrorAction Stop; return $true } catch { return $false }
+}
+
+function Invoke-MenuSyncBundleRetention {
+	$dir = Get-MenuSyncArtifactsDir
+	$removed = @()
+	if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return $removed }
+	$cutoff = (Get-Date).AddDays(-$MenuSyncBundleRetentionDays)
+	foreach ($file in @(Get-ChildItem -LiteralPath $dir -Filter "menu_sync_*.zip" -File -ErrorAction SilentlyContinue)) {
+		if ($file.LastWriteTime -ge $cutoff) { continue }
+		if (Remove-MenuSyncBundleFile $file.FullName) { $removed += $file.Name }
+	}
+	return $removed
+}
+
+function Complete-MenuSyncBundles([string]$Action, [int]$StatusCode, $Response) {
+	$keys = @("bundlePath", "local_to_nas_bundlePath", "nas_to_local_bundlePath")
+	$paths = @()
+	foreach ($key in $keys) {
+		$value = [string]($Response[$key] ?? "")
+		if ($value -and $paths -notcontains $value) { $paths += $value }
+	}
+	if ($Action -notin $MenuSyncSelfImportActions) {
+		return @{ policy = "kept_user_bundle"; removed = 0; kept = $paths.Count }
+	}
+	if ($StatusCode -ne 200 -or $Response["ok"] -eq $false) {
+		return @{ policy = "kept_for_investigation"; removed = 0; kept = $paths.Count; retentionDays = $MenuSyncBundleRetentionDays }
+	}
+	$removed = 0
+	foreach ($path in $paths) { if (Remove-MenuSyncBundleFile $path) { $removed++ } }
+	return @{ policy = "removed_after_import"; removed = $removed; kept = ($paths.Count - $removed) }
 }
 
 function New-MenuSyncScriptResponse([string]$Action, $Result, [string]$FallbackBundlePath = "") {
@@ -1251,14 +1316,13 @@ function Invoke-MenuSyncExport([hashtable]$Body) {
 	)
 	$args += @("-OutDir", "artifacts\menu-sync")
 	if ($bundleFileName) { $args += @("-BundleFileName", $bundleFileName) }
-	if ($bearerToken) { $args += @("-BearerToken", $bearerToken) }
 	if ($dateFrom) { $args += @("-DateFrom", $dateFrom) }
 	if ($dateTo) { $args += @("-DateTo", $dateTo) }
 	if ($targetDates.Count -gt 0) {
 		$args += @("-TargetDatesJson", ($targetDates | ConvertTo-Json -Compress))
 	}
 
-	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncExportScript -ArgumentList $args
+	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncExportScript -ArgumentList $args -Credentials @{ bearerToken = $bearerToken }
 	if (($result.exitCode ?? 1) -ne 0) {
 		throw ("menu_sync_export_failed: " + [string]($result.output ?? "exit=$($result.exitCode)"))
 	}
@@ -1285,15 +1349,13 @@ function Invoke-MenuSyncPush([hashtable]$Body) {
 	)
 	$args += @("-OutDir", "artifacts\menu-sync")
 	if ($bundleFileName) { $args += @("-BundleFileName", $bundleFileName) }
-	if ($localBearerToken) { $args += @("-LocalBearerToken", $localBearerToken) }
-	if ($nasBearerToken) { $args += @("-NasBearerToken", $nasBearerToken) }
 	if ($dateFrom) { $args += @("-DateFrom", $dateFrom) }
 	if ($dateTo) { $args += @("-DateTo", $dateTo) }
 	if ($targetDates.Count -gt 0) {
 		$args += @("-TargetDatesJson", ($targetDates | ConvertTo-Json -Compress))
 	}
 
-	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncPushScript -ArgumentList $args
+	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncPushScript -ArgumentList $args -Credentials @{ localBearerToken = $localBearerToken; nasBearerToken = $nasBearerToken }
 	if (($result.exitCode ?? 1) -ne 0) {
 		throw ("menu_sync_push_failed: " + [string]($result.output ?? "exit=$($result.exitCode)"))
 	}
@@ -1314,9 +1376,8 @@ function Invoke-MenuSyncImport([hashtable]$Body) {
 		"-BundlePath", $bundlePath,
 		"-NasApiBaseUrl", $nasApiBaseUrl
 	)
-	if ($bearerToken) { $args += @("-BearerToken", $bearerToken) }
 
-	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncImportScript -ArgumentList $args
+	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncImportScript -ArgumentList $args -Credentials @{ bearerToken = $bearerToken }
 	if (($result.exitCode ?? 1) -ne 0) {
 		throw ("menu_sync_import_failed: " + [string]($result.output ?? "exit=$($result.exitCode)"))
 	}
@@ -1341,15 +1402,13 @@ function Invoke-MenuSyncReconcile([hashtable]$Body) {
 		"-MenuIdsJson", ($menuIds | ConvertTo-Json -Compress),
 		"-OutDir", "artifacts\menu-sync"
 	)
-	if ($localBearerToken) { $args += @("-LocalBearerToken", $localBearerToken) }
-	if ($nasBearerToken) { $args += @("-NasBearerToken", $nasBearerToken) }
 	if ($dateFrom) { $args += @("-DateFrom", $dateFrom) }
 	if ($dateTo) { $args += @("-DateTo", $dateTo) }
 	if ($targetDates.Count -gt 0) {
 		$args += @("-TargetDatesJson", ($targetDates | ConvertTo-Json -Compress))
 	}
 
-	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncReconcileScript -ArgumentList $args
+	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncReconcileScript -ArgumentList $args -Credentials @{ localBearerToken = $localBearerToken; nasBearerToken = $nasBearerToken }
 	if (($result.exitCode ?? 1) -ne 0) {
 		throw ("menu_sync_reconcile_failed: " + [string]($result.output ?? "exit=$($result.exitCode)"))
 	}
@@ -1370,10 +1429,8 @@ function Invoke-MenuSyncTrackingGapAnalyze([hashtable]$Body) {
 	)
 	if ($dateFrom) { $args += @("-DateFrom", $dateFrom) }
 	if ($dateTo) { $args += @("-DateTo", $dateTo) }
-	if ($localBearerToken) { $args += @("-LocalBearerToken", $localBearerToken) }
-	if ($nasBearerToken) { $args += @("-NasBearerToken", $nasBearerToken) }
 
-	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncTrackingGapAnalyzeScript -ArgumentList $args
+	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncTrackingGapAnalyzeScript -ArgumentList $args -Credentials @{ localBearerToken = $localBearerToken; nasBearerToken = $nasBearerToken }
 	if (($result.exitCode ?? 1) -ne 0) {
 		throw ("menu_sync_tracking_gap_analyze_failed: " + [string]($result.output ?? "exit=$($result.exitCode)"))
 	}
@@ -1396,10 +1453,8 @@ function Invoke-MenuSyncTrackingGapPush([hashtable]$Body) {
 	if ($dateFrom) { $args += @("-DateFrom", $dateFrom) }
 	if ($dateTo) { $args += @("-DateTo", $dateTo) }
 	if ($bundleFileName) { $args += @("-BundleFileName", $bundleFileName) }
-	if ($localBearerToken) { $args += @("-LocalBearerToken", $localBearerToken) }
-	if ($nasBearerToken) { $args += @("-NasBearerToken", $nasBearerToken) }
 
-	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncTrackingGapPushScript -ArgumentList $args
+	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncTrackingGapPushScript -ArgumentList $args -Credentials @{ localBearerToken = $localBearerToken; nasBearerToken = $nasBearerToken }
 	if (($result.exitCode ?? 1) -ne 0) {
 		throw ("menu_sync_tracking_gap_push_failed: " + [string]($result.output ?? "exit=$($result.exitCode)"))
 	}

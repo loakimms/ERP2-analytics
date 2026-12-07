@@ -5,14 +5,13 @@
 .EXAMPLE
   pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\menu-sync-nas-import.ps1 `
     -BundlePath .\artifacts\menu-sync\menu_sync_review_qna.zip `
-    -NasApiBaseUrl http://192.168.0.50:6188/api `
-    -BearerToken '<ops_admin token>'
+    -NasApiBaseUrl http://192.168.0.50:6188/api
+  로그인 토큰은 인자로 받지 않는다. 표준 입력 첫 줄의 JSON {"bearerToken":"..."} 으로만 받는다.
 #>
 param(
   [Parameter(Mandatory = $true)]
   [string] $BundlePath,
-  [string] $NasApiBaseUrl = 'http://192.168.0.50:6188/api',
-  [string] $BearerToken = ''
+  [string] $NasApiBaseUrl = 'http://192.168.0.50:6188/api'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,25 +29,17 @@ function Try-ParseJsonText([string] $text) {
   }
 }
 
-function Split-HttpStatusPayload([string] $text) {
-  $raw = [string]($text ?? '')
-  $marker = '__HTTP_STATUS__:'
-  $idx = $raw.LastIndexOf($marker)
-  if ($idx -lt 0) {
-    return @{
-      body = $raw.Trim()
-      statusCode = 0
-    }
-  }
-  $body = $raw.Substring(0, $idx).Trim()
-  $statusText = $raw.Substring($idx + $marker.Length).Trim()
-  $statusCode = 0
-  try { $statusCode = [int]$statusText } catch { $statusCode = 0 }
-  return @{
-    body = $body
-    statusCode = $statusCode
-  }
+function Read-MenuSyncCredentials {
+  if (-not [Console]::IsInputRedirected) { return @{} }
+  $line = [Console]::In.ReadLine()
+  if ([string]::IsNullOrWhiteSpace($line)) { return @{} }
+  try { $parsed = $line | ConvertFrom-Json -AsHashtable } catch { return @{} }
+  if ($parsed -is [hashtable]) { return $parsed }
+  return @{}
 }
+
+$credentials = Read-MenuSyncCredentials
+$BearerToken = [string]($credentials['bearerToken'] ?? '')
 
 if (-not (Test-Path -LiteralPath $BundlePath)) {
   throw "Bundle not found: $BundlePath"
@@ -56,19 +47,32 @@ if (-not (Test-Path -LiteralPath $BundlePath)) {
 
 $bundleFullPath = (Resolve-Path -LiteralPath $BundlePath).Path
 $url = ($NasApiBaseUrl.TrimEnd('/')) + '/menu-sync/import'
-$curlArgs = @('-sS', '-X', 'POST', '-w', "`n__HTTP_STATUS__:%{http_code}")
-if ($BearerToken) {
-  $curlArgs += @('-H', "Authorization: Bearer $BearerToken")
-}
-$curlArgs += @('-F', "file=@${bundleFullPath};type=application/zip", $url)
 
 Write-Info "Import bundle -> $url"
-$responseText = (& curl.exe @curlArgs 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
-$http = Split-HttpStatusPayload $responseText
-$responseBody = [string]($http.body ?? '')
-$httpStatus = [int]($http.statusCode ?? 0)
-if ($LASTEXITCODE -ne 0) {
-  throw "curl import failed (exit=$LASTEXITCODE) body=$responseBody"
+# The upload runs in-process so the Authorization header never appears on a child command line (curl -H).
+$client = [System.Net.Http.HttpClient]::new()
+$client.Timeout = [TimeSpan]::FromMinutes(30)
+$stream = [System.IO.File]::OpenRead($bundleFullPath)
+try {
+  $form = [System.Net.Http.MultipartFormDataContent]::new()
+  $fileContent = [System.Net.Http.StreamContent]::new($stream)
+  $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse('application/zip')
+  $form.Add($fileContent, 'file', [System.IO.Path]::GetFileName($bundleFullPath))
+  $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $url)
+  $request.Content = $form
+  if ($BearerToken) {
+    $request.Headers.Authorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $BearerToken)
+  }
+  try {
+    $response = $client.SendAsync($request).GetAwaiter().GetResult()
+  } catch {
+    throw "import request failed: $($_.Exception.GetBaseException().Message)"
+  }
+  $responseBody = [string]$response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+  $httpStatus = [int]$response.StatusCode
+} finally {
+  $stream.Dispose()
+  $client.Dispose()
 }
 if ($httpStatus -lt 200 -or $httpStatus -ge 300) {
   throw "http_status=$httpStatus body=$responseBody"

@@ -205,6 +205,10 @@ def _attach_source_row_counts(
         source_row_count = source_count_by_file.get(table.file_name)
         if source_row_count is None:
             source_row_count = source_count_by_name.get(table.table_name)
+        excluded_row_count = None
+        if source_row_count is not None and not table.blocked_reason and not table.skipped_reason and table.inserted_row_count is not None:
+            written = int(table.inserted_row_count or 0) + int(table.updated_row_count or 0) + int(table.unchanged_row_count or 0)
+            excluded_row_count = max(0, int(source_row_count) - written)
         summarized.append(
             MenuSyncTableSummary(
                 table_name=table.table_name,
@@ -215,6 +219,11 @@ def _attach_source_row_counts(
                 skipped_reason=table.skipped_reason,
                 conflict_group_count=table.conflict_group_count,
                 conflict_groups=table.conflict_groups,
+                inserted_row_count=table.inserted_row_count,
+                updated_row_count=table.updated_row_count,
+                unchanged_row_count=table.unchanged_row_count,
+                deleted_row_count=table.deleted_row_count,
+                excluded_row_count=excluded_row_count,
             )
         )
     return summarized

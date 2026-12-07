@@ -360,11 +360,23 @@ def import_collection_sync_bundle(
                     row_count=row_count,
                     conflict_group_count=len(conflicts),
                     conflict_groups=conflicts[:_CONFLICT_GROUP_SAMPLE_LIMIT] or None,
+                    inserted_row_count=row_count,
+                    updated_row_count=0,
+                    deleted_row_count=0,
                 )
             )
             continue
         row_count = _insert_missing_rows(db, table.model, rows, key_fields, date_table=table)
-        summaries.append(MenuSyncTableSummary(table_name=table.table_name, file_name=file_name, row_count=row_count))
+        summaries.append(
+            MenuSyncTableSummary(
+                table_name=table.table_name,
+                file_name=file_name,
+                row_count=row_count,
+                inserted_row_count=row_count,
+                updated_row_count=0,
+                deleted_row_count=0,
+            )
+        )
     db.commit()
     return summaries
 

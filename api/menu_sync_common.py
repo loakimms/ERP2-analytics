@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -48,6 +48,25 @@ def coerce_value(column: Any, value: Any) -> Any:
     return value
 
 
+def new_import_stats() -> dict[str, int]:
+    return {"inserted": 0, "updated": 0, "unchanged": 0, "deleted": 0}
+
+
+def _same_stored_value(current: Any, incoming: Any) -> bool:
+    if isinstance(current, datetime) and isinstance(incoming, datetime):
+        if current.tzinfo is not None:
+            current = current.astimezone(timezone.utc).replace(tzinfo=None)
+        if incoming.tzinfo is not None:
+            incoming = incoming.astimezone(timezone.utc).replace(tzinfo=None)
+        return current == incoming
+    if isinstance(current, (int, float, Decimal)) and not isinstance(current, bool) and isinstance(incoming, (int, float, Decimal)) and not isinstance(incoming, bool):
+        try:
+            return Decimal(str(current)) == Decimal(str(incoming))
+        except Exception:
+            return current == incoming
+    return current == incoming
+
+
 def upsert_rows(
     db: Session,
     model: Any,
@@ -55,6 +74,7 @@ def upsert_rows(
     key_fields: tuple[str, ...],
     *,
     ignore_columns: set[str] | None = None,
+    stats: dict[str, int] | None = None,
 ) -> int:
     count = 0
     columns = list(model.__table__.columns)
@@ -64,17 +84,24 @@ def upsert_rows(
         for key in key_fields:
             query = query.filter(getattr(model, key) == item.get(key))
         row = query.one_or_none()
-        if row is None:
+        is_new = row is None
+        if is_new:
             init_values = {}
             for key in key_fields:
                 column = model.__table__.columns[key]
                 init_values[key] = coerce_value(column, item.get(key))
             row = model(**init_values)
             db.add(row)
+        changed = False
         for column in columns:
             if column.name in ignored or column.name not in item:
                 continue
-            setattr(row, column.name, coerce_value(column, item.get(column.name)))
+            value = coerce_value(column, item.get(column.name))
+            if not is_new and not changed and not _same_stored_value(getattr(row, column.name), value):
+                changed = True
+            setattr(row, column.name, value)
+        if stats is not None:
+            stats["inserted" if is_new else "updated" if changed else "unchanged"] += 1
         count += 1
     return count
 
@@ -86,6 +113,7 @@ def replace_rows_by_scope(
     *,
     scope_field: str,
     scope_values: list[str] | None = None,
+    stats: dict[str, int] | None = None,
 ) -> int:
     values = sorted(
         {
@@ -97,7 +125,9 @@ def replace_rows_by_scope(
     if scope_values:
         values = sorted({*values, *[str(item or "").strip() for item in scope_values if str(item or "").strip()]})
     if values:
-        db.query(model).filter(getattr(model, scope_field).in_(values)).delete(synchronize_session=False)
+        deleted = db.query(model).filter(getattr(model, scope_field).in_(values)).delete(synchronize_session=False)
+        if stats is not None:
+            stats["deleted"] += int(deleted or 0)
     columns = list(model.__table__.columns)
     auto_names = {
         column.name
@@ -113,4 +143,6 @@ def replace_rows_by_scope(
             payload[column.name] = coerce_value(column, item.get(column.name))
         db.add(model(**payload))
         count += 1
+    if stats is not None:
+        stats["inserted"] += count
     return count

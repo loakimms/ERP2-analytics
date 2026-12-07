@@ -7,17 +7,14 @@
     -LocalApiBaseUrl http://localhost:5189 `
     -NasApiBaseUrl http://192.168.0.50:6188/api `
     -DateFrom 2026-01-01 `
-    -DateTo 2026-12-31 `
-    -LocalBearerToken '<ops_admin token>' `
-    -NasBearerToken '<ops_admin token>'
+    -DateTo 2026-12-31
+  로그인 토큰은 인자로 받지 않는다. 표준 입력 첫 줄의 JSON {"localBearerToken":"...","nasBearerToken":"..."} 으로만 받는다.
 #>
 param(
   [string] $LocalApiBaseUrl = 'http://localhost:5189',
   [string] $NasApiBaseUrl = 'http://192.168.0.50:6188/api',
   [string] $DateFrom = '',
   [string] $DateTo = '',
-  [string] $LocalBearerToken = '',
-  [string] $NasBearerToken = '',
   [string] $MenuId = 'product_tracking'
 )
 
@@ -25,6 +22,19 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Write-Info([string] $msg) { Write-Host ("[INFO] " + $msg) -ForegroundColor Cyan }
+
+function Read-MenuSyncCredentials {
+  if (-not [Console]::IsInputRedirected) { return @{} }
+  $line = [Console]::In.ReadLine()
+  if ([string]::IsNullOrWhiteSpace($line)) { return @{} }
+  try { $parsed = $line | ConvertFrom-Json -AsHashtable } catch { return @{} }
+  if ($parsed -is [hashtable]) { return $parsed }
+  return @{}
+}
+
+$credentials = Read-MenuSyncCredentials
+$LocalBearerToken = [string]($credentials['localBearerToken'] ?? '')
+$NasBearerToken = [string]($credentials['nasBearerToken'] ?? '')
 
 function Invoke-Inventory([string] $BaseUrl, [string] $BearerToken) {
   $url = ($BaseUrl.TrimEnd('/')) + '/menu-sync/inventory'

@@ -5,8 +5,8 @@
 .EXAMPLE
   pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\menu-sync-local-export.ps1 `
     -LocalApiBaseUrl http://localhost:5189 `
-    -MenuIds @('review_qna') `
-    -BearerToken '<ops_admin token>'
+    -MenuIds @('review_qna')
+  로그인 토큰은 인자로 받지 않는다. 표준 입력 첫 줄의 JSON {"bearerToken":"..."} 으로만 받는다.
 #>
 param(
   [string] $LocalApiBaseUrl = 'http://localhost:5189',
@@ -14,7 +14,6 @@ param(
   [string] $MenuIdsJson = '',
   [string] $BundleFileName = '',
   [string] $OutDir = 'artifacts\menu-sync',
-  [string] $BearerToken = '',
   [string] $DateFrom = '',
   [string] $DateTo = '',
   [string[]] $TargetDates = @(),
@@ -25,6 +24,18 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Write-Info([string] $msg) { Write-Host ("[INFO] " + $msg) -ForegroundColor Cyan }
+
+function Read-MenuSyncCredentials {
+  if (-not [Console]::IsInputRedirected) { return @{} }
+  $line = [Console]::In.ReadLine()
+  if ([string]::IsNullOrWhiteSpace($line)) { return @{} }
+  try { $parsed = $line | ConvertFrom-Json -AsHashtable } catch { return @{} }
+  if ($parsed -is [hashtable]) { return $parsed }
+  return @{}
+}
+
+$credentials = Read-MenuSyncCredentials
+$BearerToken = [string]($credentials['bearerToken'] ?? '')
 
 function Resolve-StringArray([string[]] $Values, [string] $JsonText) {
   if (-not [string]::IsNullOrWhiteSpace($JsonText)) {

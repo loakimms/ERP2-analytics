@@ -23,8 +23,27 @@ type MenuSyncTableSummary = {
 	row_count: number;
 	source_row_count?: number | null;
 	skipped_reason?: string | null;
+	blocked_reason?: string | null;
 	conflict_group_count?: number | null;
 	conflict_groups?: string[] | null;
+	inserted_row_count?: number | null;
+	updated_row_count?: number | null;
+	unchanged_row_count?: number | null;
+	deleted_row_count?: number | null;
+	excluded_row_count?: number | null;
+};
+
+type MenuSyncCounts = {
+	source: number;
+	processed: number;
+	inserted: number;
+	updated: number;
+	unchanged: number;
+	deleted: number;
+	excluded: number;
+	blocked: number;
+	skipped: number;
+	failed: number;
 };
 
 type MenuSyncManifest = {
@@ -87,12 +106,14 @@ type HostMenuSyncResponse = {
 	};
 	nas_import_response?: {
 		imported_tables?: MenuSyncTableSummary[];
+		counts?: MenuSyncCounts;
 	};
 	nas_export_response?: {
 		imported_tables?: MenuSyncTableSummary[];
 	};
 	local_import_response?: {
 		imported_tables?: MenuSyncTableSummary[];
+		counts?: MenuSyncCounts;
 	};
 };
 
@@ -126,18 +147,76 @@ function stringifyUnknown(value: unknown): string | null {
 	}
 }
 
+function optionalCount(value: unknown): number | undefined {
+	return value == null ? undefined : Number(value || 0);
+}
+
 function normalizeTableSummary(value: unknown): MenuSyncTableSummary | null {
+	if (typeof value === 'string') {
+		try {
+			return normalizeTableSummary(JSON.parse(value));
+		} catch {
+			return null;
+		}
+	}
 	if (!value || typeof value !== 'object') return null;
 	const row = value as Record<string, unknown>;
 	return {
 		table_name: String(row.table_name || '').trim(),
 		file_name: String(row.file_name || '').trim(),
 		row_count: Number(row.row_count || 0),
-		source_row_count: row.source_row_count == null ? undefined : Number(row.source_row_count || 0),
+		source_row_count: optionalCount(row.source_row_count),
 		skipped_reason: row.skipped_reason == null ? undefined : String(row.skipped_reason),
-		conflict_group_count: row.conflict_group_count == null ? undefined : Number(row.conflict_group_count || 0),
+		blocked_reason: row.blocked_reason == null ? undefined : String(row.blocked_reason),
+		conflict_group_count: optionalCount(row.conflict_group_count),
 		conflict_groups: Array.isArray(row.conflict_groups) ? row.conflict_groups.map((item) => String(item)) : undefined,
+		inserted_row_count: optionalCount(row.inserted_row_count),
+		updated_row_count: optionalCount(row.updated_row_count),
+		unchanged_row_count: optionalCount(row.unchanged_row_count),
+		deleted_row_count: optionalCount(row.deleted_row_count),
+		excluded_row_count: optionalCount(row.excluded_row_count),
 	};
+}
+
+function emptyMenuSyncCounts(): MenuSyncCounts {
+	return { source: 0, processed: 0, inserted: 0, updated: 0, unchanged: 0, deleted: 0, excluded: 0, blocked: 0, skipped: 0, failed: 0 };
+}
+
+function countsFromTables(tables: MenuSyncTableSummary[]): MenuSyncCounts {
+	const counts = emptyMenuSyncCounts();
+	for (const table of tables) {
+		const source = Number(table.source_row_count || 0);
+		counts.source += source;
+		if (table.blocked_reason) {
+			counts.blocked += source;
+			continue;
+		}
+		if (table.skipped_reason) {
+			counts.skipped += source;
+			continue;
+		}
+		counts.processed += Number(table.row_count || 0);
+		counts.inserted += Number(table.inserted_row_count ?? table.row_count ?? 0);
+		counts.updated += Number(table.updated_row_count || 0);
+		counts.unchanged += Number(table.unchanged_row_count || 0);
+		counts.deleted += Number(table.deleted_row_count || 0);
+		counts.excluded += Number(table.excluded_row_count || 0);
+	}
+	return counts;
+}
+
+function normalizeMenuSyncCounts(value: unknown, tables: MenuSyncTableSummary[]): MenuSyncCounts {
+	if (!value || typeof value !== 'object') return countsFromTables(tables);
+	const row = value as Record<string, unknown>;
+	const counts = emptyMenuSyncCounts();
+	for (const key of Object.keys(counts) as Array<keyof MenuSyncCounts>) counts[key] = Number(row[key] || 0);
+	return counts;
+}
+
+function addMenuSyncCounts(left: MenuSyncCounts, right: MenuSyncCounts): MenuSyncCounts {
+	const out = emptyMenuSyncCounts();
+	for (const key of Object.keys(out) as Array<keyof MenuSyncCounts>) out[key] = left[key] + right[key];
+	return out;
 }
 
 function normalizeTableSummaryList(value: unknown): MenuSyncTableSummary[] {
@@ -148,12 +227,18 @@ function normalizeTableSummaryList(value: unknown): MenuSyncTableSummary[] {
 function normalizeHostMenuSyncResponse(value: unknown): HostMenuSyncResponse {
 	const row = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 	const nestedResponse = (key: string) => {
-		const value0 = row[key];
-		return value0 && typeof value0 === 'object'
-			? {
-					imported_tables: normalizeTableSummaryList((value0 as Record<string, unknown>).imported_tables),
-				}
-			: undefined;
+		let value0 = row[key];
+		if (typeof value0 === 'string') {
+			try {
+				value0 = JSON.parse(value0);
+			} catch {
+				value0 = undefined;
+			}
+		}
+		if (!value0 || typeof value0 !== 'object') return undefined;
+		const nested = value0 as Record<string, unknown>;
+		const tables = normalizeTableSummaryList(nested.imported_tables);
+		return { imported_tables: tables, counts: normalizeMenuSyncCounts(nested.counts, tables) };
 	};
 	return {
 		ok: typeof row.ok === 'boolean' ? row.ok : undefined,
@@ -330,8 +415,10 @@ function importedTablesFromHostResult(result: HostMenuSyncResponse | null): Menu
 	return [];
 }
 
-function sumImportedRows(tables: MenuSyncTableSummary[]): number {
-	return tables.reduce((sum, table) => sum + Number(table.row_count || 0), 0);
+function reconcileDirectionCounts(result: HostMenuSyncResponse | null, target: 'nas' | 'local'): MenuSyncCounts {
+	const response = target === 'nas' ? result?.nas_import_response : result?.local_import_response;
+	if (!response) return emptyMenuSyncCounts();
+	return response.counts || countsFromTables(response.imported_tables || []);
 }
 
 function normalizeImportErrorMessage(status?: number, detail?: string | null): string {
@@ -378,17 +465,41 @@ function formatImportTableSummary(table: MenuSyncTableSummary): string {
 	if (table.skipped_reason) {
 		return `${table.table_name} 건너뜀 (${table.skipped_reason}: 보낸 쪽 버전이 이 데이터를 지원하지 않음)`;
 	}
-	const inserted = Number(table.row_count || 0);
+	if (table.blocked_reason) {
+		return `${table.table_name} 전송 차단 ${Number(table.source_row_count || 0).toLocaleString()}건 (받는 쪽 운영 데이터 보호)`;
+	}
+	const inserted = Number(table.inserted_row_count ?? table.row_count ?? 0);
 	const source = table.source_row_count;
 	const conflicts = Number(table.conflict_group_count || 0);
 	const conflictText =
 		conflicts > 0
 			? ` / 값이 달라 보류한 묶음 ${conflicts}개 (${(table.conflict_groups || []).slice(0, 3).join(', ')}${conflicts > 3 ? ' 외' : ''})`
 			: '';
-	if (typeof source === 'number') {
-		return `${table.table_name} 추가 ${inserted}건 / 번들 ${source}건${conflictText}`;
-	}
-	return `${table.table_name} ${inserted}건${conflictText}`;
+	const parts = [`추가 ${inserted.toLocaleString()}건`];
+	if (Number(table.updated_row_count || 0) > 0) parts.push(`수정 ${Number(table.updated_row_count).toLocaleString()}건`);
+	if (Number(table.deleted_row_count || 0) > 0) parts.push(`삭제 ${Number(table.deleted_row_count).toLocaleString()}건`);
+	if (Number(table.unchanged_row_count || 0) > 0) parts.push(`변경 없음 ${Number(table.unchanged_row_count).toLocaleString()}건`);
+	if (Number(table.excluded_row_count || 0) > 0) parts.push(`제외 ${Number(table.excluded_row_count).toLocaleString()}건`);
+	if (typeof source === 'number') parts.push(`번들 ${source.toLocaleString()}건`);
+	return `${table.table_name} ${parts.join(' / ')}${conflictText}`;
+}
+
+function formatMenuSyncCounts(counts: MenuSyncCounts): string {
+	const parts = [
+		`신규 추가 ${counts.inserted.toLocaleString()}건`,
+		`수정 ${counts.updated.toLocaleString()}건`,
+		`삭제 ${counts.deleted.toLocaleString()}건`,
+		`변경 없음 ${counts.unchanged.toLocaleString()}건`,
+		`제외(이미 있음·보호·충돌) ${counts.excluded.toLocaleString()}건`,
+	];
+	if (counts.blocked > 0) parts.push(`전송 차단 ${counts.blocked.toLocaleString()}건`);
+	if (counts.skipped > 0) parts.push(`건너뜀 ${counts.skipped.toLocaleString()}건`);
+	if (counts.failed > 0) parts.push(`실패 ${counts.failed.toLocaleString()}건`);
+	return parts.join(' / ');
+}
+
+function hasMenuSyncChanges(counts: MenuSyncCounts): boolean {
+	return counts.inserted + counts.updated + counts.deleted > 0;
 }
 
 function todayDateInputValue(): string {
@@ -828,11 +939,13 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 			const nasToLocal = String((data as any).nas_to_local_bundlePath || '').trim();
 			setHostImportBundleName(localToNas || nasToLocal || String(data.bundlePath || '').trim());
 			notifyCollectionDataChanged('menu_sync_reconcile');
-			const totalRows = sumImportedRows(importedTablesFromHostResult(data));
+			const toNas = reconcileDirectionCounts(data, 'nas');
+			const toLocal = reconcileDirectionCounts(data, 'local');
+			const total = addMenuSyncCounts(toNas, toLocal);
 			setMessage(
-				totalRows > 0
-					? `로컬 DB와 NAS DB 양방향 맞춤을 완료했습니다. 반영 ${totalRows.toLocaleString()}건`
-					: '로컬 DB와 NAS DB 양방향 맞춤을 완료했습니다. 동기화할 누락 항목은 없었습니다.',
+				hasMenuSyncChanges(total)
+					? `로컬 DB와 NAS DB 양방향 맞춤을 완료했습니다. 로컬 신규 추가 ${toLocal.inserted.toLocaleString()}건 · NAS 신규 추가 ${toNas.inserted.toLocaleString()}건 (수정 ${total.updated.toLocaleString()}건 · 삭제 ${total.deleted.toLocaleString()}건)`
+					: '로컬 DB와 NAS DB 양방향 맞춤을 완료했습니다. 새로 추가하거나 수정한 데이터는 없었습니다.',
 			);
 		} catch (requestError: any) {
 			setHostResult({
@@ -970,7 +1083,9 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 	const isReconcileResult = hostResult?.action === 'menu-sync-db-reconcile';
 	const reconcileLocalToNasTables = hostResult?.nas_import_response?.imported_tables || [];
 	const reconcileNasToLocalTables = hostResult?.local_import_response?.imported_tables || [];
-	const reconcileTotalRows = sumImportedRows(hostImportedTables);
+	const reconcileToNasCounts = reconcileDirectionCounts(hostResult, 'nas');
+	const reconcileToLocalCounts = reconcileDirectionCounts(hostResult, 'local');
+	const reconcileTotalCounts = addMenuSyncCounts(reconcileToNasCounts, reconcileToLocalCounts);
 
 	return (
 		<div style={{ maxWidth: 980, margin: '0 auto' }}>
@@ -1243,11 +1358,21 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 									<div>{'로컬 -> NAS 번들'}: {hostResult.local_to_nas_bundlePath || '-'}</div>
 									<div>{'NAS -> 로컬 번들'}: {hostResult.nas_to_local_bundlePath || '-'}</div>
 									<div style={{ marginTop: 6 }}>
-										<strong>총 반영:</strong> {reconcileTotalRows.toLocaleString()}건
-										{reconcileTotalRows === 0 ? ' (동기화할 누락 항목 없음)' : ''}
+										<strong>{'로컬 -> NAS (NAS DB 반영):'}</strong> {formatMenuSyncCounts(reconcileToNasCounts)}
+									</div>
+									<div>
+										<strong>{'NAS -> 로컬 (로컬 DB 반영):'}</strong> {formatMenuSyncCounts(reconcileToLocalCounts)}
+									</div>
+									<div>
+										<strong>전체 처리 행 수:</strong> {reconcileTotalCounts.processed.toLocaleString()}건 / <strong>실제 신규 추가:</strong>{' '}
+										{reconcileTotalCounts.inserted.toLocaleString()}건
+										{hasMenuSyncChanges(reconcileTotalCounts) ? '' : ' (새로 반영한 데이터 없음)'}
 									</div>
 									<div>
 										<strong>동기화 상태:</strong> {syncStatusOf(hostImportedTables)}
+									</div>
+									<div className="card-caption" style={{ marginTop: 4 }}>
+										동기화 완료는 수집 완료가 아닙니다. 각 수집 작업의 완료 여부와 자동 재수집은 수집 메뉴에서 실제 DB 데이터 기준으로 판단합니다.
 									</div>
 								</div>
 							) : null}

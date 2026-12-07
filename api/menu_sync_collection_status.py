@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-import json
-import uuid
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from db import CollectionJobEvent, CollectionJobRun
 from schemas import MenuSyncManifest, MenuSyncTableSummary
 
 
@@ -33,39 +30,15 @@ TABLE_TO_COLLECTION_TASKS: dict[str, tuple[str, ...]] = {
     "commerce_qna_raw": ("qna_collect",),
 }
 
-TASK_SOURCE_TYPES: dict[str, str] = {
-    "sales_orders": "server_api",
-    "purchase_keywords": "host_cdp",
-    "store_visit_path": "host_cdp",
-    "ads_daily": "server_api",
-    "ads_searchword_daily": "host_cdp",
-    "ads_creative_report_daily": "host_cdp",
-    "gfa_performance_daily": "host_cdp",
-    "gfa_campaign_inventory": "host_cdp",
-    "gfa_adgroup_inventory": "host_cdp",
-    "gfa_creative_detail": "host_cdp",
-    "rank_openapi": "host_cdp",
-    "page_metrics_cdp": "host_cdp",
-    "review_daily_backfill": "server_batch",
-    "product_index_daily": "server_batch",
-    "ad_rank_diagnosis_cdp": "host_cdp",
-    "reviews_collect": "host_cdp",
-    "review_reply_backfill": "host_cdp",
-    "qna_collect": "server_api",
-}
+# Run mode of the synthetic collection_job_run rows older releases wrote after a menu sync import.
+# Those rows are a sync trace, not a collector result, and must not count as collection success.
+MENU_SYNC_RUN_MODE = "menu_sync"
 
 
-def _json_dumps(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
-
-
-def _source_row_count(summary: MenuSyncTableSummary) -> int:
-    try:
-        if summary.source_row_count is not None:
-            return max(0, int(summary.source_row_count or 0))
-        return max(0, int(summary.row_count or 0))
-    except Exception:
-        return 0
+def _written_row_count(summary: MenuSyncTableSummary) -> int:
+    if summary.inserted_row_count is not None:
+        return max(0, int(summary.inserted_row_count or 0)) + max(0, int(summary.updated_row_count or 0))
+    return max(0, int(summary.row_count or 0))
 
 
 def _manifest_target_range(manifest: MenuSyncManifest) -> tuple[date, date]:
@@ -89,101 +62,31 @@ def reconcile_collection_jobs_after_menu_sync_import(
     imported_tables: list[MenuSyncTableSummary],
 ) -> list[dict]:
     """
-    Menu sync restores fact rows directly, but the collection hub is driven by
-    collection_job_run. Record a synthetic success so the collection UI reflects
-    imported data immediately instead of showing stale cancelled/empty jobs.
+    Report which collection tasks received rows from a menu sync import.
+
+    Menu sync completion is not collection completion: no collection_job_run is written, so
+    partial / waiting / auto-retry states stay with the collector. Date coverage in the
+    collection hub is computed from the stored rows, so synced rows still show up there.
     """
-    task_tables: dict[str, list[MenuSyncTableSummary]] = {}
+    del db
+    task_tables: dict[str, dict[str, int]] = {}
     for summary in imported_tables:
-        source_rows = _source_row_count(summary)
-        if source_rows <= 0:
+        written = _written_row_count(summary)
+        if written <= 0:
             continue
         for task_id in TABLE_TO_COLLECTION_TASKS.get(summary.table_name, ()):
-            task_tables.setdefault(task_id, []).append(summary)
-
+            task_tables.setdefault(task_id, {})[summary.table_name] = written
     if not task_tables:
         return []
-
     date_from, date_to = _manifest_target_range(manifest)
-    now = datetime.utcnow()
-    reconciled: list[dict] = []
-    for task_id, summaries in sorted(task_tables.items()):
-        rows_written = sum(_source_row_count(item) for item in summaries)
-        if rows_written <= 0:
-            continue
-        rows_by_table = {
-            item.table_name: sum(_source_row_count(summary) for summary in summaries if summary.table_name == item.table_name)
-            for item in summaries
+    return [
+        {
+            "task_id": task_id,
+            "collection_status": "unchanged",
+            "rows_written": sum(rows_by_table.values()),
+            "rows_by_table": rows_by_table,
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
         }
-        job = CollectionJobRun(
-            job_id=str(uuid.uuid4()),
-            task_id=task_id,
-            run_mode="menu_sync",
-            source_type=TASK_SOURCE_TYPES.get(task_id, "manual_import"),
-            status="SUCCESS",
-            target_date=date_to,
-            date_from=date_from,
-            date_to=date_to,
-            rows_written=rows_written,
-            detail_json=_json_dumps(
-                {
-                    "menu_sync_import": True,
-                    "menus": manifest.menus,
-                    "source_generated_at": manifest.generated_at.isoformat() if manifest.generated_at else None,
-                    "source_image_tag": manifest.source_image_tag,
-                    "source_api_version": manifest.source_api_version,
-                    "db_persistence": {
-                        "date_from": date_from.isoformat(),
-                        "date_to": date_to.isoformat(),
-                        "required_date_count": max(0, (date_to - date_from).days + 1),
-                        "checked_tables": sorted(rows_by_table.keys()),
-                        "rows_total": rows_written,
-                        "rows_by_table": rows_by_table,
-                        "empty_tables": [],
-                        "missing_tables": [],
-                        "empty_dates_by_table": {},
-                        "missing_dates_by_table": {},
-                        "missing_date_count": 0,
-                        "completion_verified": True,
-                        "verification_status": "complete",
-                        "verification_reason": "menu_sync_import",
-                    },
-                    "tables": [
-                        {
-                            "table_name": item.table_name,
-                            "file_name": item.file_name,
-                            "imported_row_count": item.row_count,
-                            "source_row_count": item.source_row_count,
-                        }
-                        for item in summaries
-                    ],
-                }
-            ),
-            started_at=now,
-            finished_at=now,
-        )
-        db.add(job)
-        db.add(
-            CollectionJobEvent(
-                event_id=str(uuid.uuid4()),
-                job_id=job.job_id,
-                task_id=task_id,
-                level="INFO",
-                status="SUCCESS",
-                message="menu sync import reflected in collection status",
-                detail_json=_json_dumps({"rows_written": rows_written, "date_from": date_from, "date_to": date_to}),
-                created_at=now,
-            )
-        )
-        reconciled.append(
-            {
-                "task_id": task_id,
-                "job_id": job.job_id,
-                "rows_written": rows_written,
-                "date_from": date_from.isoformat(),
-                "date_to": date_to.isoformat(),
-            }
-        )
-
-    db.commit()
-    return reconciled
+        for task_id, rows_by_table in sorted(task_tables.items())
+    ]

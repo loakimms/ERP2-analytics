@@ -1,5 +1,5 @@
-export const REQUIRED_HOST_AGENT_VERSION = '2026.12.07-update-lifecycle-k';
-export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261207-1700';
+export const REQUIRED_HOST_AGENT_VERSION = '2026.12.07-menu-sync-l2';
+export const REQUIRED_HOST_AGENT_MANAGE_NO = '20261207-1900';
 
 // Mirrors the server-owned COLLECTOR_AGENT_RELEASE_CAPABILITIES table; the server check is authoritative.
 // Releases are matched exactly; manage numbers are never compared by size.
@@ -44,6 +44,7 @@ export const VISIT_PATH_CAPABLE_AGENT_RELEASES: ReadonlyArray<{ version: string;
 	{ version: '2026.12.05-gdf-review-recovery', manageNo: '20261205-2345' },
 	{ version: '2026.12.06-togle-no-data-recheck', manageNo: '20261206-2300' },
 	{ version: '2026.12.07-update-lifecycle-k', manageNo: '20261207-1700' },
+	{ version: '2026.12.07-menu-sync-l2', manageNo: '20261207-1900' },
 ];
 
 // Update decisions only: an Agent newer than this screen's required release must not be asked to self-update

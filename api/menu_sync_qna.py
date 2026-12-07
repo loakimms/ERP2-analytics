@@ -15,7 +15,7 @@ from db import (
     CommerceQnaRaw,
     CommerceQnaSubmitLog,
 )
-from menu_sync_common import order_by_query, replace_rows_by_scope, serialize_rows, upsert_rows
+from menu_sync_common import new_import_stats, order_by_query, replace_rows_by_scope, serialize_rows, upsert_rows
 from schemas import MenuSyncMenuSummary, MenuSyncTableSummary
 
 
@@ -114,6 +114,7 @@ def import_review_qna_bundle(db: Session, entries: dict[str, bytes]) -> list[Men
     for table_name, model, key_fields in _EXPORT_TABLES:
         file_name = f"{_FILE_PREFIX}/{table_name}.json"
         rows = decoded[file_name]
+        stats = new_import_stats()
         if table_name == "commerce_qna_analysis_keyword":
             row_count = replace_rows_by_scope(
                 db,
@@ -121,6 +122,7 @@ def import_review_qna_bundle(db: Session, entries: dict[str, bytes]) -> list[Men
                 rows,
                 scope_field="qna_key",
                 scope_values=sorted(analysis_qna_keys),
+                stats=stats,
             )
         elif table_name == "commerce_qna_analysis_issue_tag":
             row_count = replace_rows_by_scope(
@@ -129,14 +131,19 @@ def import_review_qna_bundle(db: Session, entries: dict[str, bytes]) -> list[Men
                 rows,
                 scope_field="qna_key",
                 scope_values=sorted(analysis_qna_keys),
+                stats=stats,
             )
         else:
-            row_count = upsert_rows(db, model, rows, key_fields)
+            row_count = upsert_rows(db, model, rows, key_fields, stats=stats)
         summaries.append(
             MenuSyncTableSummary(
                 table_name=table_name,
                 file_name=file_name,
                 row_count=row_count,
+                inserted_row_count=stats["inserted"],
+                updated_row_count=stats["updated"],
+                unchanged_row_count=stats["unchanged"],
+                deleted_row_count=stats["deleted"],
             )
         )
     db.commit()

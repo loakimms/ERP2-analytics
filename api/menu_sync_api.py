@@ -54,6 +54,26 @@ def _read_zip_entries(raw: bytes) -> dict[str, bytes]:
         raise ValueError(f"invalid_zip:{exc}") from exc
 
 
+def _import_counts(imported_tables: list) -> dict[str, int]:
+    counts = {"source": 0, "processed": 0, "inserted": 0, "updated": 0, "unchanged": 0, "deleted": 0, "excluded": 0, "blocked": 0, "skipped": 0, "failed": 0}
+    for table in imported_tables:
+        source = int(table.source_row_count or 0)
+        counts["source"] += source
+        if table.blocked_reason:
+            counts["blocked"] += source
+            continue
+        if table.skipped_reason:
+            counts["skipped"] += source
+            continue
+        counts["processed"] += int(table.row_count or 0)
+        counts["inserted"] += int(table.inserted_row_count if table.inserted_row_count is not None else table.row_count or 0)
+        counts["updated"] += int(table.updated_row_count or 0)
+        counts["unchanged"] += int(table.unchanged_row_count or 0)
+        counts["deleted"] += int(table.deleted_row_count or 0)
+        counts["excluded"] += int(table.excluded_row_count or 0)
+    return counts
+
+
 def register_menu_sync_routes(app, *, get_db_dep, after_import: Callable[[list], list[str]] | None = None) -> None:
     @app.get("/menu-sync/menus", response_model=MenuSyncMenusResponse)
     def menu_sync_menus(request: Request):
@@ -153,6 +173,14 @@ def register_menu_sync_routes(app, *, get_db_dep, after_import: Callable[[list],
                 + f" source_image_tag={manifest.source_image_tag or '-'}"
                 + f" source_api_version={manifest.source_api_version or '-'}"
             )
+        counts = _import_counts(imported_tables)
+        print(
+            "[menu-sync] import "
+            + sync_status
+            + f" menus={','.join(manifest.menus)}"
+            + "".join(f" {key}={value}" for key, value in counts.items())
+            + " collection_status=unchanged"
+        )
         derived_tasks: list[str] = []
         if after_import is not None:
             try:
@@ -168,6 +196,8 @@ def register_menu_sync_routes(app, *, get_db_dep, after_import: Callable[[list],
                     "generated_at": manifest.generated_at.isoformat(),
                     "menus": manifest.menus,
                     "collection_reconciled": collection_reconciled,
+                    "collection_status_policy": "unchanged_by_menu_sync",
+                    "counts": counts,
                     "derived_tasks_started": derived_tasks,
                     "protected_skipped": protected_skipped,
                     "sync_status": sync_status,
@@ -180,4 +210,5 @@ def register_menu_sync_routes(app, *, get_db_dep, after_import: Callable[[list],
             skipped_datasets=[item["table_name"] for item in skipped_datasets],
             source_image_tag=manifest.source_image_tag,
             source_api_version=manifest.source_api_version,
+            counts=counts,
         )

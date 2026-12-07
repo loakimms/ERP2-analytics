@@ -163,7 +163,7 @@ describe('MenuSyncView host ops', () => {
 		expect(body.nasBearerToken).toBe('test-firebase-token');
 		expect(await screen.findByText(/최근 호스트 실행 상태:/)).toBeTruthy();
 		expect(screen.getByText(/성공/)).toBeTruthy();
-		expect(screen.getByText(/commerce_qna_raw 추가 1172건 \/ 번들 1172건/)).toBeTruthy();
+		expect(screen.getByText(/commerce_qna_raw 추가 1,172건 \/ 번들 1,172건/)).toBeTruthy();
 		expect(screen.getByText(/\{"raw":"push-complete"\}/)).toBeTruthy();
 		expect((screen.getByLabelText('호스트 import 번들 경로 또는 파일명') as HTMLInputElement).value).toBe(
 			'D:\\dev\\ERP2-analytics\\artifacts\\menu-sync\\menu_sync_review_qna.zip',

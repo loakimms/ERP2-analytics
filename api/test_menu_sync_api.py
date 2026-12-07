@@ -4,7 +4,7 @@ import os
 import unittest
 import zipfile
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 
@@ -670,7 +670,7 @@ class TestMenuSyncApi(unittest.TestCase):
             meta = db.query(TrackedProductMeta).one()
             self.assertEqual(meta.title, "NAS 기존 메타")
 
-    def test_menu_sync_import_reflects_product_tracking_in_collection_status(self) -> None:
+    def test_menu_sync_import_does_not_mark_collection_complete(self) -> None:
         res = self.client.post(
             "/menu-sync/export",
             headers=self._auth_headers(),
@@ -679,27 +679,93 @@ class TestMenuSyncApi(unittest.TestCase):
         self.assertEqual(res.status_code, 200, msg=res.text)
 
         self._clear_tracking_tables()
+        with SessionLocal() as db:
+            jobs_before = db.query(CollectionJobRun).count()
         res_import = self._import_bundle(bytes(res.content))
         self.assertEqual(res_import.status_code, 200, msg=res_import.text)
         detail = json.loads(res_import.json()["detail"])
-        reconciled_task_ids = {item["task_id"] for item in detail["collection_reconciled"]}
-        self.assertIn("rank_openapi", reconciled_task_ids)
-        self.assertIn("page_metrics_cdp", reconciled_task_ids)
+        self.assertEqual(detail["collection_status_policy"], "unchanged_by_menu_sync")
+        reconciled = {item["task_id"]: item for item in detail["collection_reconciled"]}
+        self.assertIn("rank_openapi", reconciled)
+        self.assertIn("page_metrics_cdp", reconciled)
+        self.assertEqual(reconciled["rank_openapi"]["collection_status"], "unchanged")
+        self.assertEqual(reconciled["rank_openapi"]["rows_written"], 2)
+
+        with SessionLocal() as db:
+            self.assertEqual(db.query(CollectionJobRun).count(), jobs_before)
+            self.assertEqual(db.query(CollectionJobRun).filter(CollectionJobRun.run_mode == "menu_sync").count(), 0)
 
         res_tasks = self.client.get("/collection/tasks", headers=self._auth_headers())
         self.assertEqual(res_tasks.status_code, 200, msg=res_tasks.text)
         tasks = {item["task_id"]: item for item in res_tasks.json()["tasks"]}
-        rank_job = tasks["rank_openapi"]["latest_job"]
-        page_job = tasks["page_metrics_cdp"]["latest_job"]
-        self.assertEqual(rank_job["status"], "SUCCESS")
-        self.assertEqual(rank_job["run_mode"], "menu_sync")
-        self.assertEqual(rank_job["date_from"], "2026-01-02")
-        self.assertEqual(rank_job["date_to"], "2026-01-03")
-        self.assertTrue(rank_job["detail"]["db_persistence"]["completion_verified"])
-        self.assertEqual(rank_job["detail"]["db_persistence"]["verification_reason"], "menu_sync_import")
-        self.assertEqual(page_job["status"], "SUCCESS")
-        self.assertEqual(page_job["run_mode"], "menu_sync")
-        self.assertTrue(page_job["detail"]["db_persistence"]["completion_verified"])
+        for task_id in ("rank_openapi", "page_metrics_cdp"):
+            latest = tasks[task_id]["latest_job"]
+            self.assertTrue(latest is None or latest["run_mode"] != "menu_sync")
+
+    def test_legacy_menu_sync_trace_is_not_collection_success(self) -> None:
+        now = datetime.utcnow()
+        with SessionLocal() as db:
+            db.add(
+                CollectionJobRun(
+                    job_id="legacy-collector-partial",
+                    task_id="rank_openapi",
+                    run_mode="schedule",
+                    source_type="host_cdp",
+                    status="PARTIAL",
+                    target_date=now.date(),
+                    date_from=now.date(),
+                    date_to=now.date(),
+                    rows_written=10,
+                    started_at=now - timedelta(minutes=30),
+                    finished_at=now - timedelta(minutes=29),
+                )
+            )
+            db.add(
+                CollectionJobRun(
+                    job_id="legacy-menu-sync-trace",
+                    task_id="rank_openapi",
+                    run_mode="menu_sync",
+                    source_type="host_cdp",
+                    status="SUCCESS",
+                    target_date=now.date(),
+                    date_from=now.date() - timedelta(days=30),
+                    date_to=now.date(),
+                    rows_written=42098,
+                    started_at=now - timedelta(minutes=5),
+                    finished_at=now - timedelta(minutes=5),
+                )
+            )
+            db.commit()
+
+        res_tasks = self.client.get("/collection/tasks", headers=self._auth_headers())
+        self.assertEqual(res_tasks.status_code, 200, msg=res_tasks.text)
+        rank = {item["task_id"]: item for item in res_tasks.json()["tasks"]}["rank_openapi"]
+        self.assertEqual(rank["latest_job"]["job_id"], "legacy-collector-partial")
+        self.assertEqual(rank["latest_job"]["status"], "PARTIAL")
+        self.assertIsNone(rank["latest_success_job"])
+
+    def test_review_reply_import_counts_inserted_updated_unchanged(self) -> None:
+        res = self.client.post(
+            "/menu-sync/export",
+            headers=self._auth_headers(),
+            json={"menu_ids": ["review_reply"]},
+        )
+        self.assertEqual(res.status_code, 200, msg=res.text)
+        bundle = bytes(res.content)
+
+        res_import = self._import_bundle(bundle)
+        self.assertEqual(res_import.status_code, 200, msg=res_import.text)
+        body = res_import.json()
+        raw = {item["table_name"]: item for item in body["imported_tables"]}["naver_review_raw"]
+        self.assertEqual(raw["inserted_row_count"], 0)
+        self.assertEqual(raw["updated_row_count"], 0)
+        self.assertEqual(raw["unchanged_row_count"], raw["source_row_count"])
+        self.assertEqual(raw["excluded_row_count"], 0)
+        counts = body["counts"]
+        self.assertEqual(counts["inserted"], 0)
+        self.assertEqual(counts["updated"], 0)
+        self.assertEqual(counts["deleted"], 0)
+        self.assertGreaterEqual(counts["processed"], raw["source_row_count"])
 
     def test_menu_sync_export_includes_manifest_and_qna_files(self) -> None:
         bundle_bytes = self._export_bundle_bytes()

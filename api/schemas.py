@@ -1507,6 +1507,11 @@ class MenuSyncTableSummary(BaseModel):
     skipped_reason: str | None = None
     conflict_group_count: int | None = None
     conflict_groups: list[str] | None = None
+    inserted_row_count: int | None = None
+    updated_row_count: int | None = None
+    unchanged_row_count: int | None = None
+    deleted_row_count: int | None = None
+    excluded_row_count: int | None = None
 
 
 class MenuSyncMenuSummary(BaseModel):
@@ -1546,6 +1551,7 @@ class MenuSyncImportResponse(BaseModel):
     skipped_datasets: list[str] = Field(default_factory=list)
     source_image_tag: str | None = None
     source_api_version: str | None = None
+    counts: dict[str, int] = Field(default_factory=dict)
 
 
 class MenuSyncInventoryRequest(BaseModel):

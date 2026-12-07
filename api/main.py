@@ -340,6 +340,7 @@ from a1_automation_batch import A1BatchRunRequest, A1BatchRunResponse, run_a1_ba
 from a1_trace_api import register_a1_trace_routes
 from a1_trace_store import canonical_json_dumps, create_edge, create_node, create_run, upsert_blob
 from menu_sync_api import register_menu_sync_routes
+from menu_sync_collection_status import MENU_SYNC_RUN_MODE
 from qna_api import register_qna_routes, sync_qna_data
 from content_center_api import register_content_center_routes
 from review_reply_integrity import (
@@ -16673,6 +16674,11 @@ def _collection_task_config(db: Session, task_id: str) -> CollectionTaskConfig:
     return row
 
 
+def _collection_not_menu_sync_trace():
+    # 이전 버전 메뉴 동기화가 남긴 run_mode=menu_sync 기록은 수집 결과가 아니다. 수집 완료·재수집 판단에서 제외한다.
+    return or_(CollectionJobRun.run_mode.is_(None), CollectionJobRun.run_mode != MENU_SYNC_RUN_MODE)
+
+
 def _collection_serialize_job(row: CollectionJobRun | None) -> dict | None:
     if row is None:
         return None
@@ -16738,6 +16744,7 @@ def _collection_serialize_task(db: Session, task_id: str, include_pending: bool 
         db.query(CollectionJobRun)
         .filter(CollectionJobRun.task_id == task_id)
         .filter(CollectionJobRun.started_at >= today_start_utc)
+        .filter(_collection_not_menu_sync_trace())
         .order_by(CollectionJobRun.started_at.desc())
         .first()
     )
@@ -16754,6 +16761,7 @@ def _collection_serialize_task(db: Session, task_id: str, include_pending: bool 
         .filter(CollectionJobRun.task_id == task_id)
         .filter(CollectionJobRun.started_at >= today_start_utc)
         .filter(CollectionJobRun.status == "SUCCESS")
+        .filter(_collection_not_menu_sync_trace())
         .order_by(CollectionJobRun.finished_at.desc().nullslast(), CollectionJobRun.started_at.desc())
         .first()
     )
@@ -22677,6 +22685,7 @@ def _collection_auto_retry_tick_task(task_id: str, now_utc: datetime) -> list[di
             .filter(CollectionJobRun.task_id == task_id)
             .filter(CollectionJobRun.started_at > cand.started_at)
             .filter(CollectionJobRun.status == "SUCCESS")
+            .filter(_collection_not_menu_sync_trace())
             .first()
         )
         if later_success is not None:
@@ -57996,6 +58005,7 @@ def store_visit_path_analysis(
         db.query(CollectionJobRun)
         .filter(CollectionJobRun.task_id == "store_visit_path")
         .filter(CollectionJobRun.status == "SUCCESS")
+        .filter(_collection_not_menu_sync_trace())
         .order_by(CollectionJobRun.finished_at.desc().nullslast(), CollectionJobRun.started_at.desc())
         .first()
     )
@@ -63373,6 +63383,7 @@ def _rank_openapi_failed_dates(db: Session, *, date_from: date, date_to: date) -
                 CollectionJobRun.target_date >= date_from,
                 CollectionJobRun.target_date <= date_to,
                 CollectionJobRun.status.in_(["SUCCESS", "FAILED", "PARTIAL", "CANCELLED"]),
+                _collection_not_menu_sync_trace(),
             )
             .order_by(CollectionJobRun.started_at.asc())
             .all()
@@ -69050,6 +69061,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
     ("2026.12.07-update-lifecycle-k", "20261207-1700"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
+    ("2026.12.07-menu-sync-l2", "20261207-1900"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
 }

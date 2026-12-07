@@ -331,13 +331,23 @@ def import_product_tracking_bundle(db: Session, entries: dict[str, bytes]) -> li
         file_name = f"{_FILE_PREFIX}/{table_name}.json"
         rows = decoded[file_name]
         row_count = _insert_missing_reference_rows(db, model, rows, key_fields, ignore_columns=ignored)
-        summaries.append(MenuSyncTableSummary(table_name=table_name, file_name=file_name, row_count=row_count))
+        summaries.append(
+            MenuSyncTableSummary(
+                table_name=table_name, file_name=file_name, row_count=row_count,
+                inserted_row_count=row_count, updated_row_count=0, deleted_row_count=0,
+            )
+        )
 
     for table_name, model, key_fields in _DATE_TABLES:
         file_name = f"{_FILE_PREFIX}/{table_name}.json"
         rows = decoded[file_name]
         row_count = _insert_missing_rows(db, model, rows, key_fields)
-        summaries.append(MenuSyncTableSummary(table_name=table_name, file_name=file_name, row_count=row_count))
+        summaries.append(
+            MenuSyncTableSummary(
+                table_name=table_name, file_name=file_name, row_count=row_count,
+                inserted_row_count=row_count, updated_row_count=0, deleted_row_count=0,
+            )
+        )
 
     db.commit()
     return summaries

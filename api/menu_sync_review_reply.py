@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from db import NaverReviewRaw, NaverReviewReplyRaw, ReviewReplyDraft, ReviewReplyFeedbackKnowledge
-from menu_sync_common import order_by_query, serialize_rows, upsert_rows
+from menu_sync_common import new_import_stats, order_by_query, serialize_rows, upsert_rows
 from review_reply_integrity import is_valid_reply_body
 from schemas import MenuSyncMenuSummary, MenuSyncTableSummary
 
@@ -56,7 +56,7 @@ def export_review_reply_bundle(db: Session) -> tuple[MenuSyncMenuSummary, dict[s
     )
 
 
-def _insert_missing_by_id(db: Session, model: Any, rows: list[dict[str, Any]], id_field: str) -> int:
+def _insert_missing_by_id(db: Session, model: Any, rows: list[dict[str, Any]], id_field: str, stats: dict[str, int] | None = None) -> int:
     incoming = {str(item.get(id_field) or "").strip(): item for item in rows if str(item.get(id_field) or "").strip()}
     if not incoming:
         return 0
@@ -66,7 +66,7 @@ def _insert_missing_by_id(db: Session, model: Any, rows: list[dict[str, Any]], i
     for start in range(0, len(ids), 500):
         existing.update(str(value or "").strip() for (value,) in db.query(id_column).filter(id_column.in_(ids[start : start + 500])).all())
     missing = [incoming[key] for key in ids if key not in existing]
-    return upsert_rows(db, model, missing, (id_field,)) if missing else 0
+    return upsert_rows(db, model, missing, (id_field,), stats=stats) if missing else 0
 
 
 def _keep_receiving_reply_state(db: Session, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -93,7 +93,7 @@ def _keep_receiving_reply_state(db: Session, rows: list[dict[str, Any]]) -> list
     return out
 
 
-def _merge_reply_rows(db: Session, rows: list[dict[str, Any]]) -> int:
+def _merge_reply_rows(db: Session, rows: list[dict[str, Any]], stats: dict[str, int] | None = None) -> int:
     incoming = {str(item.get("review_key") or "").strip(): item for item in rows if str(item.get("review_key") or "").strip()}
     if not incoming:
         return 0
@@ -112,7 +112,7 @@ def _merge_reply_rows(db: Session, rows: list[dict[str, Any]]) -> int:
         if key not in existing
         or (not is_valid_reply_body(existing[key]) and is_valid_reply_body(incoming[key].get("reply_text")))
     ]
-    return upsert_rows(db, NaverReviewReplyRaw, to_write, ("review_key",)) if to_write else 0
+    return upsert_rows(db, NaverReviewReplyRaw, to_write, ("review_key",), stats=stats) if to_write else 0
 
 
 def import_review_reply_bundle(db: Session, entries: dict[str, bytes]) -> list[MenuSyncTableSummary]:
@@ -150,47 +150,38 @@ def import_review_reply_bundle(db: Session, entries: dict[str, bytes]) -> list[M
 
     # A bundle can be older than the receiving DB: confirmed/terminal reply states and
     # existing reply rows on the receiving side are never downgraded or deleted.
-    raw_rows = _keep_receiving_reply_state(db, decoded[raw_file])
-    raw_count = upsert_rows(db, NaverReviewRaw, raw_rows, ("review_key",))
-    summaries.append(
-        MenuSyncTableSummary(
-            table_name="naver_review_raw",
-            file_name=raw_file,
-            row_count=raw_count,
+    def summary(table_name: str, file_name: str, row_count: int, stats: dict[str, int]) -> MenuSyncTableSummary:
+        return MenuSyncTableSummary(
+            table_name=table_name,
+            file_name=file_name,
+            row_count=row_count,
+            inserted_row_count=stats["inserted"],
+            updated_row_count=stats["updated"],
+            unchanged_row_count=stats["unchanged"],
+            deleted_row_count=stats["deleted"],
         )
-    )
+
+    raw_rows = _keep_receiving_reply_state(db, decoded[raw_file])
+    raw_stats = new_import_stats()
+    raw_count = upsert_rows(db, NaverReviewRaw, raw_rows, ("review_key",), stats=raw_stats)
+    summaries.append(summary("naver_review_raw", raw_file, raw_count, raw_stats))
 
     reply_rows = decoded[reply_file]
-    reply_count = _merge_reply_rows(db, reply_rows)
-    summaries.append(
-        MenuSyncTableSummary(
-            table_name="naver_review_reply_raw",
-            file_name=reply_file,
-            row_count=reply_count,
-        )
-    )
+    reply_stats = new_import_stats()
+    reply_count = _merge_reply_rows(db, reply_rows, reply_stats)
+    summaries.append(summary("naver_review_reply_raw", reply_file, reply_count, reply_stats))
 
     # Review reply drafts are operational data. A bundle can be older than the
     # receiving DB, so existing drafts are never overwritten; only unseen ids are added.
     draft_rows = decoded[draft_file]
-    draft_count = _insert_missing_by_id(db, ReviewReplyDraft, draft_rows, "draft_id")
-    summaries.append(
-        MenuSyncTableSummary(
-            table_name="review_reply_draft",
-            file_name=draft_file,
-            row_count=draft_count,
-        )
-    )
+    draft_stats = new_import_stats()
+    draft_count = _insert_missing_by_id(db, ReviewReplyDraft, draft_rows, "draft_id", draft_stats)
+    summaries.append(summary("review_reply_draft", draft_file, draft_count, draft_stats))
 
     knowledge_rows = decoded[knowledge_file]
-    knowledge_count = _insert_missing_by_id(db, ReviewReplyFeedbackKnowledge, knowledge_rows, "knowledge_id")
-    summaries.append(
-        MenuSyncTableSummary(
-            table_name="review_reply_feedback_knowledge",
-            file_name=knowledge_file,
-            row_count=knowledge_count,
-        )
-    )
+    knowledge_stats = new_import_stats()
+    knowledge_count = _insert_missing_by_id(db, ReviewReplyFeedbackKnowledge, knowledge_rows, "knowledge_id", knowledge_stats)
+    summaries.append(summary("review_reply_feedback_knowledge", knowledge_file, knowledge_count, knowledge_stats))
 
     db.commit()
     return summaries

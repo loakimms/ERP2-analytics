@@ -6,6 +6,8 @@
   - 로컬 API에서 선택 메뉴 번들을 export 후 NAS API에 import
   - NAS API에서 같은 메뉴 번들을 export 후 로컬 API에 import
   - import는 서버의 메뉴별 정책(insert-missing/upsert)에 따르며, 기본 목적은 양쪽 누락분 보강이다.
+  - 로그인 토큰은 인자로 받지 않는다. 표준 입력 첫 줄의 JSON {"localBearerToken":"...","nasBearerToken":"..."} 으로 받고,
+    하위 스크립트에도 표준 입력으로만 넘긴다.
 #>
 param(
   [string] $LocalApiBaseUrl = 'http://localhost:5189',
@@ -13,8 +15,6 @@ param(
   [string[]] $MenuIds = @('review_qna'),
   [string] $MenuIdsJson = '',
   [string] $OutDir = 'artifacts\menu-sync',
-  [string] $LocalBearerToken = '',
-  [string] $NasBearerToken = '',
   [string] $DateFrom = '',
   [string] $DateTo = '',
   [string[]] $TargetDates = @(),
@@ -25,6 +25,19 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Write-Info([string] $msg) { Write-Host ("[INFO] " + $msg) -ForegroundColor Cyan }
+
+function Read-MenuSyncCredentials {
+  if (-not [Console]::IsInputRedirected) { return @{} }
+  $line = [Console]::In.ReadLine()
+  if ([string]::IsNullOrWhiteSpace($line)) { return @{} }
+  try { $parsed = $line | ConvertFrom-Json -AsHashtable } catch { return @{} }
+  if ($parsed -is [hashtable]) { return $parsed }
+  return @{}
+}
+
+$credentials = Read-MenuSyncCredentials
+$LocalBearerToken = [string]($credentials['localBearerToken'] ?? '')
+$NasBearerToken = [string]($credentials['nasBearerToken'] ?? '')
 
 function Resolve-StringArray([string[]] $Values, [string] $JsonText) {
   if (-not [string]::IsNullOrWhiteSpace($JsonText)) {
@@ -67,13 +80,13 @@ function Export-Bundle([string] $ApiBaseUrl, [string] $BearerToken, [string] $Bu
     '-OutDir', $OutDir,
     '-BundleFileName', $BundleFileName
   )
-  if ($BearerToken) { $args += @('-BearerToken', $BearerToken) }
   if ($DateFrom) { $args += @('-DateFrom', $DateFrom) }
   if ($DateTo) { $args += @('-DateTo', $DateTo) }
   if ($resolvedTargetDates -and $resolvedTargetDates.Count -gt 0) {
     $args += @('-TargetDatesJson', ($resolvedTargetDates | ConvertTo-Json -Compress))
   }
-  $output = (& pwsh @args 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+  $credJson = @{ bearerToken = $BearerToken } | ConvertTo-Json -Compress
+  $output = ($credJson | & pwsh @args 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
   if ($LASTEXITCODE -ne 0) { throw "Export failed (exit=$LASTEXITCODE): $output" }
   $parsed = Try-ParseJsonFromOutput $output
   if (-not ($parsed -is [hashtable])) { throw 'Export returned no JSON result.' }
@@ -88,8 +101,8 @@ function Import-Bundle([string] $ApiBaseUrl, [string] $BearerToken, [string] $Bu
     '-BundlePath', $BundlePath,
     '-NasApiBaseUrl', $ApiBaseUrl
   )
-  if ($BearerToken) { $args += @('-BearerToken', $BearerToken) }
-  $output = (& pwsh @args 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+  $credJson = @{ bearerToken = $BearerToken } | ConvertTo-Json -Compress
+  $output = ($credJson | & pwsh @args 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
   if ($LASTEXITCODE -ne 0) { throw "Import failed (exit=$LASTEXITCODE): $output" }
   $parsed = Try-ParseJsonFromOutput $output
   if (-not ($parsed -is [hashtable])) { throw 'Import returned no JSON result.' }

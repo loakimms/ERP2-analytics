@@ -11,9 +11,8 @@
   pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\menu-sync-nas-push.ps1 `
     -LocalApiBaseUrl http://localhost:5189 `
     -NasApiBaseUrl http://192.168.0.50:6188/api `
-    -MenuIds @('review_qna') `
-    -LocalBearerToken '<ops_admin token>' `
-    -NasBearerToken '<ops_admin token>'
+    -MenuIds @('review_qna')
+  로그인 토큰은 인자로 받지 않는다. 표준 입력 첫 줄의 JSON {"localBearerToken":"...","nasBearerToken":"..."} 으로만 받는다.
 #>
 param(
   [string] $LocalApiBaseUrl = 'http://localhost:5189',
@@ -22,8 +21,6 @@ param(
   [string] $MenuIdsJson = '',
   [string] $BundleFileName = '',
   [string] $OutDir = 'artifacts\menu-sync',
-  [string] $LocalBearerToken = '',
-  [string] $NasBearerToken = '',
   [string] $DateFrom = '',
   [string] $DateTo = '',
   [string[]] $TargetDates = @(),
@@ -34,6 +31,19 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Write-Info([string] $msg) { Write-Host ("[INFO] " + $msg) -ForegroundColor Cyan }
+
+function Read-MenuSyncCredentials {
+  if (-not [Console]::IsInputRedirected) { return @{} }
+  $line = [Console]::In.ReadLine()
+  if ([string]::IsNullOrWhiteSpace($line)) { return @{} }
+  try { $parsed = $line | ConvertFrom-Json -AsHashtable } catch { return @{} }
+  if ($parsed -is [hashtable]) { return $parsed }
+  return @{}
+}
+
+$credentials = Read-MenuSyncCredentials
+$LocalBearerToken = [string]($credentials['localBearerToken'] ?? '')
+$NasBearerToken = [string]($credentials['nasBearerToken'] ?? '')
 
 function Resolve-StringArray([string[]] $Values, [string] $JsonText) {
   if (-not [string]::IsNullOrWhiteSpace($JsonText)) {
@@ -102,13 +112,13 @@ $exportArgs = @(
 )
 $exportArgs += @('-OutDir', $OutDir)
 if ($BundleFileName) { $exportArgs += @('-BundleFileName', $BundleFileName) }
-if ($LocalBearerToken) { $exportArgs += @('-BearerToken', $LocalBearerToken) }
 if ($DateFrom) { $exportArgs += @('-DateFrom', $DateFrom) }
 if ($DateTo) { $exportArgs += @('-DateTo', $DateTo) }
 if ($resolvedTargetDates -and $resolvedTargetDates.Count -gt 0) {
   $exportArgs += @('-TargetDatesJson', ($resolvedTargetDates | ConvertTo-Json -Compress))
 }
-$exportOutput = (& pwsh @exportArgs 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+$exportCred = @{ bearerToken = $LocalBearerToken } | ConvertTo-Json -Compress
+$exportOutput = ($exportCred | & pwsh @exportArgs 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0) {
   throw "Export script failed (exit=$LASTEXITCODE): $exportOutput"
 }
@@ -129,8 +139,8 @@ $importArgs = @(
   '-BundlePath', $bundlePath,
   '-NasApiBaseUrl', $NasApiBaseUrl
 )
-if ($NasBearerToken) { $importArgs += @('-BearerToken', $NasBearerToken) }
-$importOutput = (& pwsh @importArgs 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
+$importCred = @{ bearerToken = $NasBearerToken } | ConvertTo-Json -Compress
+$importOutput = ($importCred | & pwsh @importArgs 2>&1 | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0) {
   throw "NAS import script failed (exit=$LASTEXITCODE): $importOutput"
 }
