@@ -152,6 +152,71 @@ class PurchaseQueryProductApiTest(unittest.TestCase):
         ).json()
         self.assertEqual([r["product_id"] for r in category], [1000000001])
 
+    def test_collection_menu_reports_each_basis_separately(self) -> None:
+        import main
+        from db import NaverSmartstoreSearchQueryDaily, NaverSmartstoreSearchQueryProductDaily, SessionLocal
+
+        path_table = "naver_smartstore_search_query_daily"
+        product_table = "naver_smartstore_search_query_product_daily"
+        self.assertEqual(main.COLLECTION_TASK_REGISTRY["purchase_keywords"]["target_tables"], [path_table, product_table])
+        self.assertEqual(main.COLLECTION_TABLE_DATE_COLUMNS[product_table], "date")
+
+        target = main._purchase_search_query_latest_collectable_date()
+        expected_count = (target - main._purchase_search_query_scan_start(target)).days + 1
+        with SessionLocal() as db:
+            for row_type, level1, keyword in [("DAILY_TOTAL", "전체", "전체"), ("QUERY_DETAIL", "네이버 검색", "키워드1")]:
+                db.add(
+                    NaverSmartstoreSearchQueryDaily(
+                        date=target,
+                        row_type=row_type,
+                        path_level1=level1,
+                        search_keyword=keyword,
+                        source="smartstore_query_cdp",
+                        visit_count=3,
+                        payment_count=0,
+                        sales_amount_gross=0,
+                    )
+                )
+            db.commit()
+            pending = main._collection_pending_summary(db, "purchase_keywords")
+            persisted = main._collection_persistence_summary(db, "purchase_keywords", target, target)
+
+        self.assertEqual(pending["missing_date_count"], expected_count)
+        self.assertNotIn(target.isoformat(), pending["missing_dates_by_table"][path_table])
+        self.assertIn(target.isoformat(), pending["missing_dates_by_table"][product_table])
+        self.assertEqual(persisted["checked_tables"], [path_table, product_table])
+        self.assertEqual(persisted["rows_by_table"][path_table], 2)
+        self.assertEqual(persisted["empty_dates_by_table"], {product_table: [target.isoformat()]})
+
+        with SessionLocal() as db:
+            db.add(
+                NaverSmartstoreSearchQueryProductDaily(
+                    store_id="default",
+                    date=target,
+                    row_type="DAILY_TOTAL",
+                    channel_product_no="",
+                    search_keyword="",
+                    source="smartstore_query_cdp",
+                    visit_count=0,
+                    payment_count=0,
+                    sales_amount_gross=0,
+                )
+            )
+            db.commit()
+            pending = main._collection_pending_summary(db, "purchase_keywords")
+            persisted = main._collection_persistence_summary(db, "purchase_keywords", target, target)
+
+        self.assertEqual(pending["missing_date_count"], expected_count - 1)
+        for table in (path_table, product_table):
+            self.assertNotIn(target.isoformat(), pending["missing_dates_by_table"].get(table, []))
+        self.assertEqual(persisted["empty_dates_by_table"], {})
+
+        coverage = self.client.get("/collection/tasks?include_pending=false").json()["coverage"]["purchase"]
+        self.assertEqual(
+            [c["table"] for c in coverage],
+            ["naver_smartstore_purchase_keyword_daily", path_table, product_table],
+        )
+
     def test_pending_requires_product_rows_after_path_rows(self) -> None:
         import main
         from db import SessionLocal

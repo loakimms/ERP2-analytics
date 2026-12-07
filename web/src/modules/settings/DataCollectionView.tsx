@@ -103,6 +103,7 @@ type CollectionTask = {
 		date_to?: string | null;
 		missing_date_count?: number | null;
 		missing_segments?: Array<[string, string]> | string[][] | null;
+		missing_dates_by_table?: Record<string, string[] | null> | null;
 		confirmed_empty_date_count?: number | null;
 		confirmed_empty_segments?: Array<[string, string]> | string[][] | null;
 		no_data_dates?: string[] | null;
@@ -934,6 +935,43 @@ function formatSavedByDate(job?: CollectionJob | null): string | null {
 	return `${first} ~ ${last} · ${entries.length}일 · ${total.toLocaleString()}건`;
 }
 
+const PURCHASE_QUERY_BASIS_TABLES: Array<[string, string]> = [
+	['naver_smartstore_search_query_daily', '검색어/경로'],
+	['naver_smartstore_search_query_product_daily', '검색어/채널상품'],
+];
+
+const COLLECTION_TABLE_LABELS: Record<string, string> = {
+	...Object.fromEntries(PURCHASE_QUERY_BASIS_TABLES),
+	naver_smartstore_purchase_keyword_daily: '상품별 구매 키워드(이전 수집)',
+};
+
+function collectionTableLabel(table: string): string {
+	return COLLECTION_TABLE_LABELS[table] || table;
+}
+
+function formatPurchaseQueryBasisPending(task?: CollectionTask | null): string | null {
+	if (task?.task_id !== 'purchase_keywords') return null;
+	const byTable = task.pending_collection?.missing_dates_by_table;
+	if (!task.pending_collection?.has_pending || !byTable || typeof byTable !== 'object') return null;
+	const parts = PURCHASE_QUERY_BASIS_TABLES.map(([table, label]) => {
+		const n = Array.isArray(byTable[table]) ? (byTable[table] as string[]).length : 0;
+		return `${label} ${n > 0 ? `${n.toLocaleString()}일` : '완료'}`;
+	});
+	return parts.join(' · ');
+}
+
+function formatPurchaseQueryBasisRows(task?: CollectionTask | null, job?: CollectionJob | null): string | null {
+	if (task?.task_id !== 'purchase_keywords') return null;
+	const rows = job?.detail?.db_persistence?.rows_by_table;
+	if (!rows || typeof rows !== 'object') return null;
+	return PURCHASE_QUERY_BASIS_TABLES.map(([table, label]) => {
+		const value = (rows as Record<string, unknown>)[table];
+		if (value === undefined || value === null) return `${label} 확인 전`;
+		const n = Number(value || 0);
+		return `${label} ${n > 0 ? `${n.toLocaleString()}건` : '미저장'}`;
+	}).join(' · ');
+}
+
 function formatPendingCollection(task?: CollectionTask | null): string | null {
 	const pending = task?.pending_collection;
 	const collectionStatus = String(pending?.collection_status || '').trim().toLowerCase();
@@ -1117,7 +1155,7 @@ function persistenceMissingSummary(detail: any): string {
 		return parts.join(' · ');
 	}
 	if (missingDateCount > 0) parts.push(`누락 일자 ${missingDateCount.toLocaleString()}건`);
-	if (missingTables.length > 0) parts.push(`누락 테이블 ${missingTables.join(', ')}`);
+	if (missingTables.length > 0) parts.push(`누락 테이블 ${missingTables.map((t: string) => collectionTableLabel(String(t))).join(', ')}`);
 	return parts.join(' · ');
 }
 
@@ -2740,7 +2778,13 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const progressDisplayPrefix = reviewReplyDailyProgress ? reviewReplyDailyStageLabel(reviewReplyDailyProgress) : combinedOrganicRankProgressCount && liveProgressCount ? '수집진행' : savedRankProgressCount ? '수집완료' : isRetryProgress ? '이어받기 대상' : '수집현황';
 		const collectorDateRange = formatCollectorDateRange(progress?.collectorJob || latestCollector);
 		const savedDateSummary = formatSavedByDate(latest);
-		const pendingCollectionSummary = formatPendingCollection(task);
+		const purchaseQueryBasisRows = formatPurchaseQueryBasisRows(task, latest);
+		const purchaseQueryBasisPending = formatPurchaseQueryBasisPending(task);
+		const basePendingCollectionSummary = formatPendingCollection(task);
+		const pendingCollectionSummary =
+			basePendingCollectionSummary && purchaseQueryBasisPending
+				? `${basePendingCollectionSummary} (${purchaseQueryBasisPending})`
+				: basePendingCollectionSummary;
 		const confirmedEmptyCollectionSummary = formatConfirmedEmptyCollection(task);
 		const hasCollectionStatusError = String(task.pending_collection?.collection_status || '').trim().toLowerCase() === 'error';
 		const nonOperatingCollectionNote = formatNonOperatingCollectionNote(task);
@@ -2811,6 +2855,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			isRetryProgress,
 			collectorDateRange,
 			savedDateSummary,
+			purchaseQueryBasisRows,
 			pendingCollectionSummary,
 			confirmedEmptyCollectionSummary,
 			hasCollectionStatusError,
@@ -3084,6 +3129,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 							isRetryProgress,
 							collectorDateRange,
 							savedDateSummary,
+							purchaseQueryBasisRows,
 							pendingCollectionSummary,
 							confirmedEmptyCollectionSummary,
 							hasCollectionStatusError,
@@ -3385,7 +3431,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 												<span style={{ fontSize: 12, color: '#86efac', fontWeight: 900 }}>누락 날짜만 수집(고정)</span>
 											</div>
 											<div style={{ fontSize: 12, color: rangeProblem ? '#fcd34d' : '#94a3b8', lineHeight: 1.5 }}>
-												{rangeProblem || '기존 검색어 성과가 완료 저장된 날짜는 다시 수집하지 않습니다. 스마트스토어 화면에서 아직 비활성일 수 있는 최근 날짜는 제외합니다.'}
+												{rangeProblem || '검색어/경로와 검색어/채널상품 두 기준을 함께 받습니다. 두 기준이 모두 저장된 날짜는 다시 수집하지 않습니다. 스마트스토어 화면에서 아직 비활성일 수 있는 최근 날짜는 제외합니다.'}
 											</div>
 										</div>
 									);
@@ -3570,6 +3616,11 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 										) : null}
 										{collectorDateRange ? <div style={{ color: '#93c5fd' }}>수집 대상 날짜: {collectorDateRange}</div> : null}
 										{savedDateSummary ? <div style={{ color: '#86efac' }}>저장 완료 날짜: {savedDateSummary}</div> : null}
+										{purchaseQueryBasisRows ? (
+											<div data-testid="purchase-query-basis-rows" style={{ color: '#86efac' }}>
+												기준별 저장: {purchaseQueryBasisRows}
+											</div>
+										) : null}
 										{pendingCollectionSummary ? (
 											<div style={{ color: hasCollectionStatusError ? '#fca5a5' : '#fcd34d' }}>
 												{hasCollectionStatusError ? '수집현황 오류' : '추가 수집 필요 날짜'}: {pendingCollectionSummary}
@@ -3634,7 +3685,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 							<div style={{ display: 'grid', gap: 4 }}>
 								{(rows || []).map((r) => (
 									<div key={`${domain}-${r.table}`} style={{ fontSize: 12, color: TEXT_SECONDARY }}>
-										{r.table}: {r.rows.toLocaleString()}건 · {r.min_date || '-'} ~ {r.max_date || '-'}
+										{COLLECTION_TABLE_LABELS[r.table] ? `${COLLECTION_TABLE_LABELS[r.table]} (${r.table})` : r.table}: {r.rows.toLocaleString()}건 · {r.min_date || '-'} ~ {r.max_date || '-'}
 										{r.error ? ` · ${r.error}` : ''}
 									</div>
 								))}

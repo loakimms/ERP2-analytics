@@ -299,13 +299,14 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
         from db import SessionLocal
 
         with SessionLocal() as db:
-            with patch("main._collection_purchase_keyword_missing_source_dates", side_effect=RuntimeError("boom")):
+            with patch("main._collection_purchase_keyword_missing_by_table", side_effect=RuntimeError("boom")):
                 pending = main._collection_pending_summary(db, "purchase_keywords")
 
         self.assertTrue(pending["has_pending"])
         self.assertEqual(pending["missing_date_count"], 0)
         self.assertEqual(pending["collection_status"], "error")
         self.assertIn("naver_smartstore_search_query_daily", pending["collection_errors"])
+        self.assertIn("naver_smartstore_search_query_product_daily", pending["collection_errors"])
 
     def test_purchase_keyword_run_rejects_dates_after_latest_collectable(self) -> None:
         import main

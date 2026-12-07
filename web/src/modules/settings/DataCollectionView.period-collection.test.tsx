@@ -35,20 +35,35 @@ const baseTask = {
 	latest_success_job: null,
 };
 
-function mockCollectionApis() {
+const purchaseLatestJob = {
+	job_id: 'cj_purchase_latest',
+	task_id: 'purchase_keywords',
+	status: 'PARTIAL',
+	date_from: '2026-11-09',
+	date_to: '2026-11-10',
+	detail: {
+		db_persistence: {
+			rows_by_table: { naver_smartstore_search_query_daily: 12, naver_smartstore_search_query_product_daily: 0 },
+		},
+	},
+};
+
+function mockCollectionApis(opts: { purchaseLatestJob?: boolean } = {}) {
 	const tasks = [
 		{
 			...baseTask,
 			task_id: 'purchase_keywords',
 			label: '구매 키워드',
-			target_tables: ['naver_smartstore_search_query_daily'],
+			target_tables: ['naver_smartstore_search_query_daily', 'naver_smartstore_search_query_product_daily'],
 			pending_collection: {
 				date_from: '2026-11-09',
 				date_to: '2026-11-10',
 				missing_date_count: 2,
 				missing_segments: [['2026-11-09', '2026-11-10']],
+				missing_dates_by_table: { naver_smartstore_search_query_product_daily: ['2026-11-09', '2026-11-10'] },
 				has_pending: true,
 			},
+			latest_job: opts.purchaseLatestJob ? purchaseLatestJob : null,
 		},
 		{
 			...baseTask,
@@ -139,6 +154,22 @@ describe('DataCollectionView period collection contracts', () => {
 			date_from: '2026-11-09',
 			date_to: '2026-11-10',
 		});
+	});
+
+	it('구매키워드 카드는 검색어/경로·검색어/채널상품 기준별 저장 건수와 누락 날짜를 나눠 보여 준다', async () => {
+		mockCollectionApis({ purchaseLatestJob: true });
+		render(
+			<MemoryRouter>
+				<DataCollectionView apiBaseUrl="http://localhost:5189" />
+			</MemoryRouter>,
+		);
+
+		await waitFor(() => expect(screen.getAllByTestId('collection-task-card').length).toBeGreaterThan(0));
+		const card = screen.getAllByTestId('collection-task-card').find((one) => one.getAttribute('data-task-id') === 'purchase_keywords') as HTMLElement;
+		expect(card).toBeTruthy();
+		expect(within(card).getByTestId('purchase-query-basis-rows').textContent).toBe('기준별 저장: 검색어/경로 12건 · 검색어/채널상품 미저장');
+		expect(card.textContent).toContain('(검색어/경로 완료 · 검색어/채널상품 2일)');
+		expect(card.textContent).toContain('검색어/경로와 검색어/채널상품 두 기준을 함께 받습니다.');
 	});
 
 	it('구매키워드 기간 수집 시작 후 Collector 진행 중에는 사용자가 선택한 기간을 유지한다', async () => {

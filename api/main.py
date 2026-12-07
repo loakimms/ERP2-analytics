@@ -16193,10 +16193,10 @@ COLLECTION_TASK_REGISTRY: dict[str, dict] = {
         "domain": "purchase",
         "source_type": "host_cdp",
         "provider": "smartstore_center_cdp",
-        "target_tables": ["naver_smartstore_search_query_daily"],
+        "target_tables": ["naver_smartstore_search_query_daily", "naver_smartstore_search_query_product_daily"],
         "default_schedule_time": "05:20",
         "freshness_days": 1,
-        "description": "Host Agent/CDP로 스마트스토어 판매분석의 구매 키워드 원본 화면을 수집합니다. 스마트스토어 정산 반영 이후 실행합니다.",
+        "description": "Host Agent/CDP로 스마트스토어 판매분석 검색어 성과를 검색어/경로·검색어/채널상품 두 기준으로 수집합니다. 두 기준이 모두 저장돼야 완료입니다. 스마트스토어 정산 반영 이후 실행합니다.",
         "runnable": True,
     },
     "store_visit_path": {
@@ -16455,6 +16455,7 @@ COLLECTION_TABLE_DATE_COLUMNS: dict[str, str] = {
     "naver_commerce_product_sales_daily": "date",
     "naver_smartstore_purchase_keyword_daily": "date",
     "naver_smartstore_search_query_daily": "date",
+    "naver_smartstore_search_query_product_daily": "date",
     "naver_smartstore_visit_path_daily": "date",
     "naver_ad_keyword_daily": "date",
     "naver_ad_searchword_daily": "date",
@@ -17519,7 +17520,7 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
         source_filter = _collection_table_source_filter(task_id, table)
         source_filters = (
             PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES
-            if task_id == "purchase_keywords" and table == "naver_smartstore_search_query_daily"
+            if task_id == "purchase_keywords" and table in PURCHASE_SEARCH_QUERY_TABLES
             else PURCHASE_KEYWORD_COMPLETE_SOURCES
             if task_id == "purchase_keywords" and table == "naver_smartstore_purchase_keyword_daily"
             else ADS_SEARCHWORD_COMPLETE_SOURCES
@@ -17534,8 +17535,8 @@ def _collection_pending_summary(db: Session, task_id: str) -> dict:
             if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily":
                 gfa_missing_units_by_date = _collection_gfa_performance_missing_units(db, d0, target, require_payload=True)
                 missing = sorted(gfa_missing_units_by_date.keys())
-            elif task_id == "purchase_keywords" and table == "naver_smartstore_search_query_daily":
-                missing = _collection_purchase_keyword_missing_source_dates(db, d0, target, raise_errors=True)
+            elif task_id == "purchase_keywords" and table in PURCHASE_SEARCH_QUERY_TABLES:
+                missing = _collection_purchase_keyword_missing_by_table(db, d0, target, raise_errors=True).get(table, [])
             else:
                 missing = _collection_table_missing_dates(
                     db,
@@ -17889,6 +17890,9 @@ PURCHASE_KEYWORD_COMPLETE_SOURCES = ("smartstore_cdp", "purchase_upload")
 PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES = ("smartstore_query_cdp", "smartstore_query_upload")
 PURCHASE_SEARCH_QUERY_COLLECTION_LAG_DAYS = 2
 PURCHASE_SEARCH_QUERY_COLLECTION_START_DATE = date(2026, 10, 30)
+PURCHASE_SEARCH_QUERY_PATH_TABLE = "naver_smartstore_search_query_daily"
+PURCHASE_SEARCH_QUERY_PRODUCT_TABLE = "naver_smartstore_search_query_product_daily"
+PURCHASE_SEARCH_QUERY_TABLES = (PURCHASE_SEARCH_QUERY_PATH_TABLE, PURCHASE_SEARCH_QUERY_PRODUCT_TABLE)
 ADS_SEARCHWORD_COMPLETE_SOURCES = ("ui_csv_upload",)
 ADS_CREATIVE_COMPLETE_SOURCES = ("searchad_api", "creative_upload")
 
@@ -17908,7 +17912,14 @@ def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1:
     기존 Legacy 구매키워드/커머스 집계와 혼동하지 않고, DAILY_TOTAL과 QUERY_DETAIL이 모두 있어야 한다.
     또한 검색어/경로 기준으로 내려받지 않아 path_level1이 `전체`뿐인 날짜는 재수집 대상으로 남긴다.
     검색어/채널상품(naver_smartstore_search_query_product_daily)은 일별 전체 행과, 상세 행 또는 방문 0이 있어야 완료다.
+    두 기준 중 하나라도 빠진 날짜를 돌려준다.
     """
+    by_table = _collection_purchase_keyword_missing_by_table(db, d0, d1, raise_errors=raise_errors)
+    return sorted(set().union(*by_table.values())) if by_table else []
+
+
+def _collection_purchase_keyword_missing_by_table(db: Session, d0: date, d1: date, *, raise_errors: bool = False) -> dict[str, list[date]]:
+    """검색어/경로·검색어/채널상품 기준별 미완료 날짜. 키는 각 기준의 저장 테이블 이름이다."""
     try:
         candidate_dates = set(_collection_date_list(d0, d1, max_days=3660))
         keyword_rows = db.execute(
@@ -17964,12 +17975,14 @@ def _collection_purchase_keyword_missing_source_dates(db: Session, d0: date, d1:
         product_complete = {
             d for d, flags in product_flags.items() if "DAILY_TOTAL" in flags and ({"QUERY_DETAIL", "NO_VISIT"} & flags)
         }
-        complete_dates &= product_complete
-        return sorted(d for d in candidate_dates if d not in complete_dates)
+        return {
+            PURCHASE_SEARCH_QUERY_PATH_TABLE: sorted(d for d in candidate_dates if d not in complete_dates),
+            PURCHASE_SEARCH_QUERY_PRODUCT_TABLE: sorted(d for d in candidate_dates if d not in product_complete),
+        }
     except Exception:
         if raise_errors:
             raise
-        return []
+        return {}
 
 
 def _collection_review_daily_missing_source_dates(db: Session, d0: date, d1: date) -> list[date]:
@@ -18037,6 +18050,7 @@ def _collection_missing_default_payload(db: Session, task_id: str, payload: Coll
         if missing_dates:
             start = max(min(missing_dates), scan_start)
             return payload.model_copy(update={"date": None, "date_from": start, "date_to": target})
+        return payload
     if task_id == "review_daily_backfill":
         scan_start = target - timedelta(days=364)
         missing_dates = _collection_review_daily_missing_source_dates(db, scan_start, target)
@@ -18110,7 +18124,7 @@ def _collection_persistence_summary(db: Session, task_id: str, d0: date, d1: dat
         source_filter = _collection_table_source_filter(task_id, table)
         source_filters = (
             PURCHASE_SEARCH_QUERY_COMPLETE_SOURCES
-            if task_id == "purchase_keywords" and table == "naver_smartstore_search_query_daily"
+            if task_id == "purchase_keywords" and table in PURCHASE_SEARCH_QUERY_TABLES
             else PURCHASE_KEYWORD_COMPLETE_SOURCES
             if task_id == "purchase_keywords" and table == "naver_smartstore_purchase_keyword_daily"
             else ADS_SEARCHWORD_COMPLETE_SOURCES
@@ -18125,8 +18139,8 @@ def _collection_persistence_summary(db: Session, task_id: str, d0: date, d1: dat
         missing = (
             []
             if table in COLLECTION_EVENT_TABLES
-            else _collection_purchase_keyword_missing_source_dates(db, d0, d1, raise_errors=True)
-            if task_id == "purchase_keywords" and table == "naver_smartstore_search_query_daily"
+            else _collection_purchase_keyword_missing_by_table(db, d0, d1, raise_errors=True).get(table, [])
+            if task_id == "purchase_keywords" and table in PURCHASE_SEARCH_QUERY_TABLES
             else _collection_gfa_performance_missing_dates(db, d0, d1)
             if task_id == "gfa_performance_daily" and table == "naver_gfa_performance_daily"
             else _collection_table_missing_dates(db, table, d0, d1, source=source_filter, sources=source_filters)
@@ -22078,7 +22092,11 @@ def collection_tasks(
                 _collection_table_coverage(db, "ad_rank_diagnosis_daily"),
             ],
             "sales": [_collection_table_coverage(db, "naver_commerce_product_sales_daily")],
-            "purchase": [_collection_table_coverage(db, "naver_smartstore_purchase_keyword_daily")],
+            "purchase": [
+                _collection_table_coverage(db, "naver_smartstore_purchase_keyword_daily"),
+                _collection_table_coverage(db, "naver_smartstore_search_query_daily"),
+                _collection_table_coverage(db, "naver_smartstore_search_query_product_daily"),
+            ],
             "reviews": [_collection_table_coverage(db, "naver_product_review_daily"), _collection_table_coverage(db, "naver_review_raw", "review_written_at")],
             "qna": [_collection_table_coverage(db, "commerce_qna_raw", "inquiry_registered_at")],
         }
