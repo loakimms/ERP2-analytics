@@ -31,7 +31,17 @@
                                                          ],
                            "sujata":  "독립 개발 Block. 브랜치·Cursor 대화·변경·검증 범위 분리, 코드·원본 데이터·DB 볼륨·미반영 작업 보호, 격리 환경은 이 관리대장에 등록 후 종료 시 통합·정리",
                            "nasDeployment_20261207":  {
-                                                          "status":  "DEPLOYED_HOST_AGENT_PENDING_USER_ACTION",
+                                                          "status":  "NAS_VERIFIED",
+                                                          "finalVerification_20261207":  {
+                                                                                             "hostAgentWorker":  "사용자 화면 확인: NAS 수집 PC Host Agent·Worker 20261206-2300, 대기·정상, 마지막 갱신 16:04:33",
+                                                                                             "deviceIdKept":  "PASS: NAS api 기록상 업데이트 전(15:56~16:03, 46회)·후(16:04~16:12, 51회) 작업 조회의 기기 식별값 해시가 동일한 1개",
+                                                                                             "postUpdateCollection":  "PASS: 16:08:23 화면에서 요청된 광고 상품 순위 미완료분 재수집(retry_incomplete)을 업데이트된 Worker가 인수, 16:09:04 SUCCESS 저장 14, DB 확인 complete 2688/2688 셀·실패 0·누락 0",
+                                                                                             "adRankPartialCause":  "12-07 06:00 예약 실행 PARTIAL: 검색 단위 382/384, 실패 2 (이전 이미지 173803에서 실행)",
+                                                                                             "blockHAutoRetryOnNas":  "PENDING: 06:00 부분 수집은 자동 재수집 기능이 없는 이전 이미지에서 발생해 자동 재수집 기록 없음. 16:08 화면 요청 재수집으로 먼저 완료되어 NAS 자동 재수집은 미관찰. 자연 발생 시 확인(강제 장애 금지)",
+                                                                                             "nasOther1":  "배치 분류의 리뷰 답글 자동 초안(review_reply_daily_draft) 추정: 예약 OFF, 마지막 실행 11-23 SUCCESS, 오늘 성공 없음 -> 화면 규칙상 기타",
+                                                                                             "localReviewDraftNotCollected":  "로컬 review_reply_daily_draft 예약 OFF(schedule_enabled=false), 마지막 실행 11-14 manual SUCCESS. 오류 아님, 정책상 꺼둔 항목",
+                                                                                             "verifiedAt":  "2026-12-07T16:15:00+09:00"
+                                                                                         },
                                                           "deployedAt":  "2026-12-07T15:56:14+09:00",
                                                           "path":  "LOCAL VERIFIED 동일 이미지 (-LocalRelease, PowerShell 7, 신규 빌드 없음)",
                                                           "fromTag":  "analytics_20261203_173803",
@@ -62,7 +72,7 @@
                                                                            "nas_candidate_assembly":  "NOT_APPLICABLE: lineage=nas 후보 전제의 비상 경로 시험, 이번 일반 경로와 무관"
                                                                        },
                                                           "hostAgentUpdate":  {
-                                                                                  "status":  "PENDING_USER_ACTION",
+                                                                                  "status":  "PASS (사용자 화면 확인 2026-12-07 16:04, 화면 업데이트·Worker 수동 시작 1회)",
                                                                                   "reason":  "NAS 서버는 Worker 버전을 메모리에만 보관하고 조회 경로가 없어 NAS 쪽에서 확인 불가. 수집 PC 화면에서 업데이트·확인 필요",
                                                                                   "firstSwitchNote":  "D1(20261203-1330) → 20261206-2300 첫 전환은 Worker 수동 시작 1회 필요 (Block K 조사)",
                                                                                   "koreanPathNote":  "수집 PC 사용자 폴더에 한글이 있으면 예약 업데이트가 exit 64로 실패할 수 있음(Block K). 화면 업데이트로 진행"
