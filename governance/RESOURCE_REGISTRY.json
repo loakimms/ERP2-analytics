@@ -614,6 +614,10 @@
                                                    "localVerdict":  "Block M·M2 로컬 단계 PASS (사용자 Review 인정)",
                                                    "productionBaseline":  "운영 이미지 analytics_20261207_223820, 목표 Host Agent 2026.12.07-query-product-m / 20261207-2200, 구매 키워드 수집 카드 1개, 수집 기준 검색어/경로·검색어/채널상품",
                                                    "nasDeployTarget":  "analytics_20261207_223820 한 번만 배포. 215341을 중간에 배포하지 않음. 신규 빌드 없이 같은 이미지",
+                                                   "screenCheckScope":  "로컬 내 상품 추적 구매기여도는 등록 상품 7개 중 2개(#1·#5) 실제 확인. 전체 상품 화면 확인 완료로 기록하지 않음",
+                                                   "channelProductPendingDisplay":  "실제 수집 전 '검색어/채널상품 확인 전' 표시는 정상 상태로 인정. 표시를 채우려고 기존 수집 기록을 수정하지 않음",
+                                                   "dataRangeNote":  "로컬 보유 범위: 이전 상품별 구매 자료 2025-10-01~2026-10-29(20,901행), 검색어/경로 2026-10-30~12-05(449행), 검색어/채널상품 2026-06-10~12-06(14,945행). 보유 범위이며 모든 기준의 일별 완전성을 뜻하지 않음",
+                                                   "workerProtection":  "개발 PC Worker는 '다른 서버' 연결·대기 상태. 연결 서버·deviceId 임의 변경 금지, 회사 내부망에서 담당 서버·deviceId·프로세스·중복 Worker 여부만 확인",
                                                    "supersededBy":  "finalLocalRelease20261207 (사용자 지시로 최종 통합 표준 재빌드 실행, NAS 배포 대상은 231324로 변경)"
                                                },
                        "finalLocalRelease20261207":  {
@@ -637,10 +641,6 @@
                                                    "notRepeated":  "상품 #5 등 나머지 상품 화면, 실제 수집 실행은 이번에 반복하지 않음(소스 동일)",
                                                    "evidence":  "runtime _backups\\final_local_release_20261207 (조립 스크립트, 재빌드 로그, 시험 로그 2종, 정리 계획, 승격 전 lock·기준점 사본)",
                                                    "cleanup":  "시험 컨테이너 --rm·라벨 erp2.block=final-local-release-20261207 잔여 0, 작업 폴더 _backups\\final_release_cand_work 삭제(증거 이동). analytics_lifecycle_cleanup DryRun: 11-26·11-27 이미지 2세트와 lock 사본 14개가 보존 기간 밖이나 이번 작업 자원이 아니고 되돌릴 수 없어 미삭제(HOLD, 후속 정리 Block에서 판단)"
-                                                   "screenCheckScope":  "로컬 내 상품 추적 구매기여도는 등록 상품 7개 중 2개(#1·#5) 실제 확인. 전체 상품 화면 확인 완료로 기록하지 않음",
-                                                   "channelProductPendingDisplay":  "실제 수집 전 '검색어/채널상품 확인 전' 표시는 정상 상태로 인정. 표시를 채우려고 기존 수집 기록을 수정하지 않음",
-                                                   "dataRangeNote":  "로컬 보유 범위: 이전 상품별 구매 자료 2025-10-01~2026-10-29(20,901행), 검색어/경로 2026-10-30~12-05(449행), 검색어/채널상품 2026-06-10~12-06(14,945행). 보유 범위이며 모든 기준의 일별 완전성을 뜻하지 않음",
-                                                   "workerProtection":  "개발 PC Worker는 '다른 서버' 연결·대기 상태. 연결 서버·deviceId 임의 변경 금지, 회사 내부망에서 담당 서버·deviceId·프로세스·중복 Worker 여부만 확인"
                                                },
                        "registeredAt":  "2026-12-07T22:10:00+09:00",
                        "cause":  "기존 상품별 구매 키워드 표(naver_smartstore_purchase_keyword_daily)가 2026-10-29에서 끝나고, 10-30 이후 수집은 검색어/경로 기준(상품 정보 없음)이라 최근 30일 상품별 구매 기여도가 비어 있음",
