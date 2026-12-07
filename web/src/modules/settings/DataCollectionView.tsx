@@ -78,6 +78,18 @@ type ReviewReplyAutomationConfig = {
 const REVIEW_REPLY_STYLE_LEVELS = [1, 2, 3, 4, 5];
 const REVIEW_REPLY_TARGET_RATINGS = [5, 4, 3, 2, 1];
 
+type PurchaseQueryBasisSourceStat = { rows?: number | null; min_date?: string | null; max_date?: string | null };
+
+type PurchaseQueryBasisStatus = {
+	table: string;
+	rows?: number | null;
+	min_date?: string | null;
+	max_date?: string | null;
+	auto?: PurchaseQueryBasisSourceStat | null;
+	upload?: PurchaseQueryBasisSourceStat | null;
+	error?: string | null;
+};
+
 type CollectionTask = {
 	task_id: string;
 	label: string;
@@ -98,6 +110,7 @@ type CollectionTask = {
 	latest_job?: CollectionJob | null;
 	latest_success_job?: CollectionJob | null;
 	auto_retry?: CollectionAutoRetry | null;
+	purchase_query_basis?: PurchaseQueryBasisStatus[] | null;
 	pending_collection?: {
 		date_from?: string | null;
 		date_to?: string | null;
@@ -970,6 +983,56 @@ function formatPurchaseQueryBasisRows(task?: CollectionTask | null, job?: Collec
 		const n = Number(value || 0);
 		return `${label} ${n > 0 ? `${n.toLocaleString()}건` : '미저장'}`;
 	}).join(' · ');
+}
+
+type PurchaseQueryBasisView = {
+	table: string;
+	label: string;
+	tone: BadgeTone;
+	state: string;
+	auto: string;
+	upload: string | null;
+	stored: string;
+	missing: string;
+};
+
+function formatYmdRange(min?: string | null, max?: string | null): string {
+	if (!min && !max) return '-';
+	if (min === max) return String(min || max);
+	return `${min || '-'} ~ ${max || '-'}`;
+}
+
+function purchaseQueryBasisViews(task?: CollectionTask | null): PurchaseQueryBasisView[] {
+	if (task?.task_id !== 'purchase_keywords') return [];
+	const stats = new Map((task.purchase_query_basis || []).map((s) => [s.table, s]));
+	const pending = task.pending_collection;
+	const byTable = pending?.has_pending && pending.missing_dates_by_table && typeof pending.missing_dates_by_table === 'object' ? pending.missing_dates_by_table : {};
+	return PURCHASE_QUERY_BASIS_TABLES.map(([table, label]) => {
+		const s = stats.get(table);
+		const missingDates = Array.isArray(byTable[table]) ? ([...(byTable[table] as string[])].sort()) : [];
+		const autoRows = Number(s?.auto?.rows || 0);
+		const uploadRows = Number(s?.upload?.rows || 0);
+		const storedRows = Number(s?.rows || 0);
+		const auto = autoRows > 0 ? `최근 기준일 ${s?.auto?.max_date || '-'} · ${autoRows.toLocaleString()}건` : '아직 자동 수집 기록 없음';
+		const upload = uploadRows > 0 ? `${uploadRows.toLocaleString()}건 · ${formatYmdRange(s?.upload?.min_date, s?.upload?.max_date)}` : null;
+		const stored = s ? (storedRows > 0 ? `${storedRows.toLocaleString()}건 · ${formatYmdRange(s.min_date, s.max_date)}` : '자료 없음') : '확인 전';
+		const missing = missingDates.length
+			? `${missingDates.length.toLocaleString()}일 (${formatYmdRange(missingDates[0], missingDates[missingDates.length - 1])})`
+			: pending ? '없음' : '확인 전';
+		let tone: BadgeTone = 'ok';
+		let state = '자동 수집 정상';
+		if (!s || s.error) {
+			tone = s?.error ? 'danger' : 'muted';
+			state = s?.error ? '확인 오류' : '확인 전';
+		} else if (missingDates.length) {
+			tone = 'warn';
+			state = `미수집 ${missingDates.length.toLocaleString()}일`;
+		} else if (autoRows <= 0) {
+			tone = 'info';
+			state = '자동 수집 확인 전';
+		}
+		return { table, label, tone, state, auto, upload, stored, missing };
+	});
 }
 
 function formatPendingCollection(task?: CollectionTask | null): string | null {
@@ -3386,6 +3449,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 											: purchaseQueryRange.to > maxYmd
 											? `구매키워드 검색어 성과는 ${maxYmd}까지 수집할 수 있습니다.`
 											: null;
+									const basisViews = purchaseQueryBasisViews(task);
 									return (
 										<div
 											data-testid="purchase-query-collect-panel"
@@ -3397,6 +3461,36 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 												border: '1px solid rgba(148, 163, 184, 0.25)',
 											}}
 										>
+											{basisViews.length ? (
+												<div data-testid="purchase-query-basis-status" style={{ display: 'grid', gap: 6 }}>
+													{basisViews.map((b) => (
+														<div
+															key={b.table}
+															data-testid="purchase-query-basis-line"
+															data-basis-table={b.table}
+															style={{
+																display: 'flex',
+																gap: 10,
+																alignItems: 'center',
+																flexWrap: 'wrap',
+																fontSize: 12,
+																lineHeight: 1.5,
+																padding: '6px 10px',
+																borderRadius: 8,
+																background: 'rgba(15, 23, 42, 0.55)',
+																border: SUBTLE_BORDER,
+															}}
+														>
+															<span style={{ minWidth: 108, fontSize: 13, fontWeight: 900, color: '#f8fafc' }}>{b.label}</span>
+															<span style={badgeStyle(b.tone)}>{b.state}</span>
+															<span style={{ color: '#cbd5e1' }}>자동 수집: {b.auto}</span>
+															{b.upload ? <span style={{ color: '#cbd5e1' }}>엑셀·수동 업로드: {b.upload}</span> : null}
+															<span style={{ color: TEXT_SECONDARY }}>DB 보유: {b.stored}</span>
+															<span style={{ color: b.missing.startsWith('없음') ? TEXT_SECONDARY : '#fcd34d' }}>미수집: {b.missing}</span>
+														</div>
+													))}
+												</div>
+											) : null}
 											<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>
 												<span style={{ minWidth: 72 }}>수집 기간</span>
 												<input

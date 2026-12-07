@@ -16801,6 +16801,7 @@ def _collection_serialize_task(db: Session, task_id: str, include_pending: bool 
         "latest_success_job": latest_success_job,
         "auto_retry": _collection_auto_retry_summary(db, task_id),
         "pending_collection": _collection_pending_summary(db, task_id) if include_pending else None,
+        "purchase_query_basis": _collection_purchase_query_basis_status(db) if task_id == "purchase_keywords" else None,
         "automation_config": (
             _review_reply_automation_config_view(_collection_json_loads(cfg.config_json))
             if task_id == "review_reply_daily_draft"
@@ -17895,6 +17896,41 @@ PURCHASE_SEARCH_QUERY_PRODUCT_TABLE = "naver_smartstore_search_query_product_dai
 PURCHASE_SEARCH_QUERY_TABLES = (PURCHASE_SEARCH_QUERY_PATH_TABLE, PURCHASE_SEARCH_QUERY_PRODUCT_TABLE)
 ADS_SEARCHWORD_COMPLETE_SOURCES = ("ui_csv_upload",)
 ADS_CREATIVE_COMPLETE_SOURCES = ("searchad_api", "creative_upload")
+
+
+def _collection_purchase_query_basis_status(db: Session) -> list[dict]:
+    # 자동 수집(Host Agent, smartstore_query_cdp)과 파일 업로드(smartstore_query_upload)를 섞어 세지 않는다.
+    out: list[dict] = []
+    for table in PURCHASE_SEARCH_QUERY_TABLES:
+        item: dict = {"table": table, "rows": 0, "min_date": None, "max_date": None, "auto": None, "upload": None}
+        try:
+            rows = db.execute(
+                text(f"select source, count(*) as n, min(date) as min_date, max(date) as max_date from {table} group by source")
+            ).mappings().all()
+        except Exception as exc:
+            item["error"] = f"{type(exc).__name__}: {exc}"
+            out.append(item)
+            continue
+        for row in rows:
+            source = str(row.get("source") or "")
+            n = int(row.get("n") or 0)
+            lo = _collection_parse_date(row.get("min_date"))
+            hi = _collection_parse_date(row.get("max_date"))
+            item["rows"] += n
+            if lo and (item["min_date"] is None or lo.isoformat() < item["min_date"]):
+                item["min_date"] = lo.isoformat()
+            if hi and (item["max_date"] is None or hi.isoformat() > item["max_date"]):
+                item["max_date"] = hi.isoformat()
+            key = "auto" if source == "smartstore_query_cdp" else "upload"
+            prev = item[key] or {"rows": 0, "min_date": None, "max_date": None}
+            prev["rows"] += n
+            if lo and (prev["min_date"] is None or lo.isoformat() < prev["min_date"]):
+                prev["min_date"] = lo.isoformat()
+            if hi and (prev["max_date"] is None or hi.isoformat() > prev["max_date"]):
+                prev["max_date"] = hi.isoformat()
+            item[key] = prev
+        out.append(item)
+    return out
 
 
 def _purchase_search_query_latest_collectable_date() -> date:

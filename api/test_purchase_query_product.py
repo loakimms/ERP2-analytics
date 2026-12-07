@@ -229,6 +229,36 @@ class PurchaseQueryProductApiTest(unittest.TestCase):
         with SessionLocal() as s:
             self.assertEqual(main._collection_purchase_keyword_missing_source_dates(s, day, day, raise_errors=True), [])
 
+    def test_basis_status_separates_auto_collection_from_file_upload(self) -> None:
+        path_table = "naver_smartstore_search_query_daily"
+        product_table = "naver_smartstore_search_query_product_daily"
+
+        before = self.client.get("/collection/tasks?include_pending=false&include_coverage=false").json()["tasks"]
+        empty = next(t for t in before if t["task_id"] == "purchase_keywords")["purchase_query_basis"]
+        self.assertEqual([b["table"] for b in empty], [path_table, product_table])
+        self.assertTrue(all(b["rows"] == 0 and b["auto"] is None and b["upload"] is None for b in empty))
+
+        self.assertEqual(self._upload(SAMPLE_ROWS, basis="path", date_from="2026-11-09", date_to="2026-11-09").status_code, 200)
+        res = self.client.post(
+            "/purchase/keywords/query/upload?source=smartstore_query_upload&expected_basis=product&expected_date_from=2026-11-09&expected_date_to=2026-11-10",
+            files={"file": ("query_test.xlsx", _xlsx(PRODUCT_ROWS), XLSX_MIME)},
+        )
+        self.assertEqual(res.status_code, 200, msg=res.text)
+
+        tasks = self.client.get("/collection/tasks?include_pending=false&include_coverage=false").json()["tasks"]
+        by_table = {b["table"]: b for b in next(t for t in tasks if t["task_id"] == "purchase_keywords")["purchase_query_basis"]}
+        path = by_table[path_table]
+        self.assertGreater(path["auto"]["rows"], 0)
+        self.assertEqual(path["auto"]["max_date"], "2026-11-09")
+        self.assertIsNone(path["upload"])
+        self.assertEqual(path["rows"], path["auto"]["rows"])
+
+        product = by_table[product_table]
+        self.assertIsNone(product["auto"])
+        self.assertEqual(product["upload"], {"rows": 7, "min_date": "2026-11-09", "max_date": "2026-11-10"})
+        self.assertEqual((product["rows"], product["min_date"], product["max_date"]), (7, "2026-11-09", "2026-11-10"))
+        self.assertTrue(all(t.get("purchase_query_basis") is None for t in tasks if t["task_id"] != "purchase_keywords"))
+
 
 if __name__ == "__main__":
     unittest.main()
