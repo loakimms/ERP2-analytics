@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-07T18:00:00+09:00",
+    "updatedAt":  "2026-12-07T20:20:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -84,9 +84,10 @@
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261207_164211",
-                    "previousImageTag":  "analytics_20261206_220226",
+                    "currentImageTag":  "analytics_20261207_200417",
+                    "previousImageTag":  "analytics_20261207_164211",
                     "nasReferencedTags":  [
+                                              "analytics_20261207_164211",
                                               "analytics_20261206_220226",
                                               "analytics_20261206_010528",
                                               "analytics_20261203_173803",
@@ -94,7 +95,7 @@
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "d42bd9f",
+                    "currentImageGitSha":  "df362bb",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
@@ -122,7 +123,8 @@
                                             "analytics_20261206_010528",
                                             "analytics_20261206_202900",
                                             "analytics_20261206_220226",
-                                            "analytics_20261207_164211"
+                                            "analytics_20261207_164211",
+                                            "analytics_20261207_200417"
                                         ]
                            },
     "blocks":  [
@@ -548,6 +550,57 @@
                                                     "status":  "RECORDED_EXCEPTION"
                                                 }
                                             ]
+                   },
+                   {
+                       "block":  "Block L2",
+                       "title":  "메뉴 동기화 보안·데이터 정합성 개선",
+                       "status":  "INTEGRATED",
+                       "statusNote":  "로컬 운영 승격 완료. NAS 배포·실제 동기화 검증은 회사 내부망 접속 후 진행(PENDING)",
+                       "registeredAt":  "2026-12-07T20:20:00+09:00",
+                       "order":  "Block L 후속(L2) → 다음 Block E",
+                       "policy":  "메뉴 동기화 정책 ON 유지(사용자 지시, NAS는 회사 내부망 전용). .cursor/rules/analytics-operating-environment.mdc에 운영 환경 전제 기록",
+                       "source":  {
+                                      "branch":  "block-l2-menu-sync (canonical/main에 fast-forward 통합)",
+                                      "commit":  "df362bb",
+                                      "hostAgent":  "2026.12.07-menu-sync-l2 / 20261207-1900"
+                                  },
+                       "changes":  [
+                                       "P0 동기화가 collection_job_run SUCCESS(run_mode=menu_sync)를 더 이상 만들지 않음. 수집 완료 판단은 실제 수집 기록·DB 행 기준 유지",
+                                       "P0 기존 menu_sync 기록(로컬 409·NAS 474)은 삭제·수정하지 않고 최근 작업·최근 성공·자동 재수집 취소·순위 실패일 판단에서 제외",
+                                       "P1 표별 신규 추가·수정·변경 없음·삭제·제외·전송 차단 실제 건수 집계, 응답 counts 추가, 화면 방향별 표시",
+                                       "P1 화면 반영 항목 없음 오표시 원인(Host Agent 응답 JSON 깊이 2) 수정 - 메뉴 동기화 응답만 깊이 12",
+                                       "P1 하위 스크립트 로그인 토큰을 명령줄 대신 표준 입력(JSON 1줄)으로 전달, curl 제거(프로세스 내부 HTTP 업로드). 임시 파일 없음",
+                                       "P2 자체 반영(push·맞춤·추적 보충) 성공 시 ZIP 삭제, 실패 시 조사용 보존, 7일 지난 menu_sync_*.zip 자동 정리, 응답 bundleCleanup"
+                                   ],
+                       "impactOfPastRecords":  "12/07 동기화 SUCCESS 기록 영향(읽기 전용 확인): 자동 재수집 취소 0건(로컬·NAS), rank_openapi 12-07은 실제 05:30 정기 수집 성공. 과거 기록 DB 수정 불필요",
+                       "verification":  [
+                                            "PASS 가짜 서버 시험: 요청 4건 모두 인증 헤더 정상, 실행 중 명령줄 8회 감시 토큰 0건, 출력·오류 토큰 없음, counts 깊은 구조 보존",
+                                            "PASS npm run verify-host-agent-release (2026.12.07-menu-sync-l2 / 20261207-1900)",
+                                            "PASS npm run typecheck",
+                                            "PASS vitest: 734건 중 실패 27건은 변경 전(HEAD)과 이름까지 동일(기존 실패), 신규 실패 0 (문구 형식 1건 수정)",
+                                            "PASS API unittest 전체: 실패·오류 65건 변경 전과 동일(기존 실패), 신규 0. menu_sync 신규 시험 3건 포함",
+                                            "PASS Candidate analytics_20261207_200417: APPROVED_MODIFIED 15, UNEXPECTED 0, 커밋과 동일",
+                                            "PASS 표준 재빌드·검증·승격 exit 0, 컨테이너·/version.json·/api/version·master/candidate lock·기준점 모두 analytics_20261207_200417"
+                                        ],
+                       "preexistingTestFailures":  "web vitest 27건, api unittest 65건(failures 26, errors 39) - 변경 전부터 존재, 이번 Block 범위 밖",
+                       "cleanup":  [
+                                       "REMOVED 12/07 동기화 ZIP 2개(menu_sync_*_20261207_174815.zip, sha256 05B6A3B1…/715A9CEC…) - 동기화 직전 로컬·NAS DB 백업 보존 확인 후 이름 지정 삭제",
+                                       "REMOVED 임시 시험 폴더(%TEMP% l2_head_api, l2_head_web(링크만 해제), l2_harness)와 결과 파일",
+                                       "REMOVED 작업 폴더 _backups\\blockl2_work, _backups\\blockl2_cand_work (증거는 runtime _backups\\blockl2_local_promotion_20261207로 이동)",
+                                       "단위 시험 컨테이너는 --rm, 네트워크 없음, 라벨 erp2.project=analytics / erp2.block=L2 / erp2.purpose=unit-test"
+                                   ],
+                       "retained":  [
+                                        "runtime _backups\\blockl2_local_promotion_20261207 (조립 스크립트, 재빌드 로그, 승격 전 lock·기준점 사본) - 운영 이력",
+                                        "releases\\_candidates\\analytics_20261207_200417 - 현재 운영 기준(삭제 금지)",
+                                        "git 브랜치 block-l2-menu-sync - canonical/main 포함, Block 종료 시 -d 삭제 가능"
+                                    ],
+                       "pending":  [
+                                       "PENDING 개발 PC Host Agent 1700 → 1900 업데이트(화면) 및 /health 버전·Worker deviceId·apiBaseUrl 확인",
+                                       "PENDING NAS DB 백업 → deploy-analytics-nas.ps1 -LocalRelease -VerifyOnly → NAS 동일 이미지 배포(pwsh 7)",
+                                       "PENDING NAS PC Host Agent 1900 업데이트 확인",
+                                       "PENDING 새 백업 후 제한 범위 실제 동기화 검증(명령줄 토큰 0, 방향별 건수 = DB 차이, menu_sync 신규 기록 0, ZIP 정리, 리뷰 로컬→NAS 차단 유지, Agent·Worker 무중단)",
+                                       "PENDING Block L2 종료 기록"
+                                   ]
                    }
                ],
     "retainedArtifacts":  {
