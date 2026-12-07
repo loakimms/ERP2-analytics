@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-07T22:30:00+09:00",
+    "updatedAt":  "2026-12-07T22:45:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -84,8 +84,8 @@
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261207_215341",
-                    "previousImageTag":  "analytics_20261207_200417",
+                    "currentImageTag":  "analytics_20261207_223820",
+                    "previousImageTag":  "analytics_20261207_215341",
                     "nasReferencedTags":  [
                                               "analytics_20261207_164211",
                                               "analytics_20261206_220226",
@@ -95,7 +95,7 @@
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "0e7f741",
+                    "currentImageGitSha":  "ebaef18",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
@@ -125,7 +125,8 @@
                                             "analytics_20261206_220226",
                                             "analytics_20261207_164211",
                                             "analytics_20261207_200417",
-                                            "analytics_20261207_215341"
+                                            "analytics_20261207_215341",
+                                            "analytics_20261207_223820"
                                         ]
                            },
     "blocks":  [
@@ -597,7 +598,7 @@
                                     ],
                        "pending":  [
                                        "PENDING 개발 PC Host Agent 1700 → 최신 2200(Block M 2026.12.07-query-product-m) 업데이트(화면) 및 /health 버전·Worker deviceId·apiBaseUrl 확인",
-                                       "PENDING NAS DB 백업 → deploy-analytics-nas.ps1 -LocalRelease -VerifyOnly → NAS 동일 이미지 배포(pwsh 7). Block M 이미지 analytics_20261207_215341로 함께 배포",
+                                       "PENDING NAS DB 백업 → deploy-analytics-nas.ps1 -LocalRelease -VerifyOnly → NAS 동일 이미지 배포(pwsh 7). Block M 이미지 analytics_20261207_223820(수집 메뉴 보완 포함)으로 함께 배포",
                                        "PENDING NAS PC Host Agent 2200 업데이트 확인",
                                        "PENDING 새 백업 후 제한 범위 실제 동기화 검증(명령줄 토큰 0, 방향별 건수 = DB 차이, menu_sync 신규 기록 0, ZIP 정리, 리뷰 로컬→NAS 차단 유지, Agent·Worker 무중단)",
                                        "PENDING Block L2 종료 기록"
@@ -633,10 +634,14 @@
                                             "PASS vitest 734건: 실패 28건 = 변경 전 HEAD 28건. 엇갈린 1건(AppShell.commerce-routes)은 단독 재실행 4/4 통과(시간 초과성 흔들림)",
                                             "PASS Candidate analytics_20261207_215341: APPROVED_NEW 1, APPROVED_MODIFIED 8, UNEXPECTED 0, 커밋과 동일",
                                             "PASS 표준 재빌드·검증·승격 exit 0, 컨테이너·/version.json·/api/version·master lock·기준점 모두 analytics_20261207_215341",
+                                            "PASS 수집 메뉴 보완(ebaef18): purchase_keywords 대상 표에 검색어/채널상품 표 추가, 기준별 누락 날짜·저장 건수 표시, DB 수집 범위에 검색어 표 2개 추가. Candidate analytics_20261207_223820 APPROVED_MODIFIED 5·UNEXPECTED 0, 표준 재빌드·승격 exit 0, 증거 3종·lock·기준점 223820",
+                                            "PASS 수집 메뉴 보완 시험: API 전체 1790건 실패 목록 변경 전과 동일(신규 0), vitest 735건 신규 실패 0(설정 화면 81건 전부 통과), typecheck·verify-host-agent-release PASS",
+                                            "PASS 로컬 화면 확인(223820): 구매 키워드 카드 '기준별 저장: 검색어/경로 6건 · 검색어/채널상품 확인 전'(직전 05:20 작업은 변경 전 실행), DB 수집 범위에 표 3개 표시",
+                                            "PASS 로컬 내 상품 추적 화면: 상품 #1 키워드 표 3개(4·12·107행)와 상품 #5(1·78행) 구매기여도 전부 표시, '-' 0건. 등록 상품 7개 유지",
                                             "PASS 로컬 DB 백업 analytics_master_pre_blockm_20261207_215516.dump (pg_restore 목록 640항목)",
                                             "PASS 과거 자료 반영 3개 파일(06-10~12-06): 180일 모두 일별 전체 있음, 상세 14765행, 상품 9개, 일별 합계 불일치 0일",
                                             "PASS /purchase/keywords/daily 최근 30일(11-07~12-06) 상품 9개 모두 응답, 카테고리 채움 100%",
-                                            "PENDING 화면 확인: 로컬 내 상품 추적 등록 상품 0개라 화면 확인 불가. NAS 배포 후 NAS 화면에서 확인",
+                                            "정정: 로컬 내 상품 추적 등록 상품 0개는 로그인 전 화면이었음. 로그인 후 7개 확인, 위 항목처럼 로컬 화면 확인 완료. NAS 화면 확인은 PENDING",
                                             "PENDING Host Agent 실제 채널상품 기준 내려받기(네이버 화면 클릭) - 실제 수집 미실행"
                                         ],
                        "cleanup":  [
@@ -647,7 +652,8 @@
                        "retained":  [
                                         "runtime _backups\\blockm_local_promotion_20261207 (조립 스크립트, 재빌드 로그, 승격 전 lock·기준점 사본) - 운영 이력",
                                         "runtime _backups\\db\\analytics_master_pre_blockm_20261207_215516.dump - 과거 자료 반영 전 로컬 DB 백업",
-                                        "releases\\_candidates\\analytics_20261207_215341 - 현재 운영 기준(삭제 금지)",
+                                        "releases\\_candidates\\analytics_20261207_223820 - 현재 운영 기준(삭제 금지), analytics_20261207_215341 - 직전 운영(삭제 금지)",
+                                        "runtime _backups\\blockm2_local_promotion_20261207 (수집 메뉴 보완 조립 스크립트, 재빌드 로그, 승격 전 lock·기준점 사본) - 운영 이력",
                                         "사용자 내려받기 폴더 원본 엑셀 3개 - 사용자 소유, 변경 없음",
                                         "git 브랜치 block-m-purchase-query-product - canonical/main 포함, Block 종료 시 -d 삭제 가능"
                                     ],
@@ -658,12 +664,12 @@
                                                   ],
                        "nasTransitionOrder":  [
                                                   "05:20 예약 수집 시간대를 피해 배포(업무 시간 권장)",
-                                                  "NAS DB 백업 → -VerifyOnly → 215341 배포 직후 곧바로 엑셀 3개 NAS 업로드(expected_basis=product) → 180일·14765행·상품 9개·합계 불일치 0 확인",
+                                                  "NAS DB 백업 → -VerifyOnly → 223820 배포 직후 곧바로 엑셀 3개 NAS 업로드(expected_basis=product) → 180일·14765행·상품 9개·합계 불일치 0 확인",
                                                   "같은 날 다음 05:20 전에 NAS 수집 PC Host Agent 2200 업데이트(구버전 Agent는 채널상품 단계를 못 해 해당 날짜가 계속 미수집으로 남음)",
                                                   "수집 시스템 전체 중지는 하지 않음"
                                               ],
                        "pending":  [
-                                       "PENDING NAS 배포(Block L2와 함께, 이미지 analytics_20261207_215341)",
+                                       "PENDING NAS 배포(Block L2와 함께, 이미지 analytics_20261207_223820)",
                                        "PENDING NAS에 새 표 자료 반영: 메뉴 동기화(로컬→NAS) 또는 같은 3개 파일 NAS 업로드. NAS 예약 수집이 10-30 이후를 미완료로 보고 재수집하기 전에 처리",
                                        "PENDING 수집 PC Host Agent 2200 업데이트 후 구매 키워드 수집 1회 실제 확인(경로·채널상품 두 기준 모두 업로드)",
                                        "PENDING NAS 내 상품 추적 화면에서 구매 기여도 표시 확인",

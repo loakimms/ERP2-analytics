@@ -5,6 +5,18 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 22:40 · Cursor · Block M 추가 수정: 수집 메뉴에 검색어/채널상품 기준 표시
+- 상태: 완료 (로컬 승격까지. 이 폴더 수정 담당 해제)
+- 브랜치/커밋: `block-m2-collection-menu` `ebaef18` → `canonical/main` fast-forward, Registry·이 로그는 다음 커밋 (원격 미푸시)
+- 한 일:
+  - 사용자 지적: 수집 메뉴에 새로 수집하는 검색어/채널상품 자료가 안 보임. 원인은 purchase_keywords 대상 표(`target_tables`)에 새 표 누락, DB 수집 범위에 이전 표(~10-29)만 표시
+  - 대상 표에 `naver_smartstore_search_query_product_daily` 추가, 기준별 미수집 날짜 분리(`_collection_purchase_keyword_missing_by_table`), 카드에 "기준별 저장"·기준별 누락 일수 표시, DB 수집 범위에 검색어 표 2개 추가
+  - 표준 재빌드·승격 `analytics_20261207_223820`, 로컬 내 상품 추적 구매기여도 화면 확인
+- 변경 파일: `api/main.py`, `api/test_purchase_query_product.py`, `api/test_purchase_query_report.py`, `web/src/modules/settings/DataCollectionView.tsx`, `...period-collection.test.tsx`, `governance/RESOURCE_REGISTRY.json`
+- 검증: API 전체 신규 실패 0, vitest 신규 실패 0, typecheck·verify-host-agent-release PASS, 증거 3종 223820, 수집 메뉴·내 상품 추적 화면 확인. 시험 DB(SQLite)는 `source = any(...)`를 못 써 새 표 건수 시험은 운영 DB(Postgres)에서만 의미 있음
+- 묻지 않고 진행한 결정: 카드 1개 유지(사용자 선택), 수집 없을 때 구매 키워드는 일반 누락 검사로 넘어가지 않게 함
+- 남은 문제 / 다음 작업: NAS 배포 이미지는 223820으로 변경. 나머지 L2·M NAS 단계는 22:30 항목과 같음
+
 ## 2026-12-07 22:30 · Cursor · Block M 내 상품 추적 구매 기여도 복구 (로컬 완료, NAS 대기)
 - 상태: 진행 중 (로컬 PASS, NAS 단계는 회사 내부망에서 Block L2와 통합 배포)
 - 브랜치/커밋: `block-m-purchase-query-product` `9fd9dd9` → `canonical/main` 병합 `0e7f741`(원격 푸시됨, Claude Code 푸시에 포함), Registry `1f6ceaa`·이 항목 커밋(원격 미푸시)
