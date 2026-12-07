@@ -5,6 +5,21 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 22:30 · Cursor · Block M 내 상품 추적 구매 기여도 복구 (로컬 완료, NAS 대기)
+- 상태: 진행 중 (로컬 PASS, NAS 단계는 회사 내부망에서 Block L2와 통합 배포)
+- 브랜치/커밋: `block-m-purchase-query-product` `9fd9dd9` → `canonical/main` 병합 `0e7f741`(원격 푸시됨, Claude Code 푸시에 포함), Registry `1f6ceaa`·이 항목 커밋(원격 미푸시)
+- 한 일:
+  - 검색어/채널상품 기준 구매 검색어 새 표 `naver_smartstore_search_query_product_daily`, 업로드 기준 자동 판별, `/purchase/keywords/daily` 빈 날짜 채움, Host Agent `2026.12.07-query-product-m / 20261207-2200`
+  - 로컬 표준 재빌드·승격 `analytics_20261207_215341`, DB 백업 후 엑셀 3개(06-10~12-06) 로컬 반영: 180일·14765행·상품 9개·합계 불일치 0
+  - 사용자 Review 반영: DB 호환성·재수집 범위·한 기준 실패 동작 코드 확인, NAS 전환 순서 Registry 기록, 다중 Agent 규칙 추가
+- 변경 파일: `api/db.py`, `api/main.py`, `api/purchase_query_report.py`, `api/menu_sync_collection*.py`, `api/test_purchase_query_*.py`, `tools/host-agent.ps1`, `web/src/modules/hostAgentRelease.ts`, `web/public/nas/Install-Analytics-HostAgent.ps1`, `governance/RESOURCE_REGISTRY.json`, `.cursor/rules/multi-agent-workspace-isolation.mdc`
+- 검증: API 전체 신규 실패 0, vitest 신규 실패 0, typecheck·verify-host-agent-release PASS, 증거 3종 215341. 못 한 검증: NAS 배포·NAS 화면·실제 두 기준 자동 수집(집에서 NAS 접속 불가)
+- 묻지 않고 진행한 결정: 다른 Agent 커밋(0cf147d)과 파일 겹침 없음 확인 후 작업 폴더를 건드리지 않는 병합 커밋 생성, 기본 브랜치 전환
+- 남은 문제 / 다음 작업:
+  - 회사에서 L2·M 통합 배포: NAS 백업 → VerifyOnly → 215341 배포 직후 엑셀 3개 NAS 업로드(05:20 예약 수집 전) → 로컬·NAS Agent 2200 → 실제 수집 → NAS 화면 → L2 동기화 검증 → 종료 기록
+  - 후속 검토: 한 기준만 실패한 날짜도 다음 재수집에서 두 기준을 모두 다시 내려받음(자료 손상 없음, 중복 다운로드). 기준 단위 재수집은 별도 코드 변경 필요
+  - 이 폴더 수정 중에는 다른 Agent가 동시에 커밋·브랜치 전환하지 않도록 사용자 조율 필요(새 규칙)
+
 ## 2026-12-07 21:50 · Claude Code · canonical/main 원격 푸시
 - 상태: 완료
 - 브랜치/커밋: `canonical/main` `0e7f741` → `origin/canonical/main` 신규 생성 (원격 `main`은 그대로 `36246aa`)

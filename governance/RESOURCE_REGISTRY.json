@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-07T22:10:00+09:00",
+    "updatedAt":  "2026-12-07T22:30:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -651,6 +651,17 @@
                                         "사용자 내려받기 폴더 원본 엑셀 3개 - 사용자 소유, 변경 없음",
                                         "git 브랜치 block-m-purchase-query-product - canonical/main 포함, Block 종료 시 -d 삭제 가능"
                                     ],
+                       "reviewFindings20261207":  [
+                                                      "DB 호환성: db.py는 새 표 1개 추가만(기존 줄 삭제 0, ALTER·DROP 0). 이전 이미지(164211·200417)로 되돌려도 새 표는 무시되고 기존 표·수집 판단은 그대로(코드 확인, NAS 실제 되돌림은 미실행)",
+                                                      "재수집 범위: purchase_keywords 미수집 판단은 2026-10-30부터 최대 120일, 날짜별 URL. NAS 배포 후 엑셀 반영 전 05:20 예약 수집이 돌면 10-30 이후 약 38일을 경로·채널상품 두 기준으로 다시 내려받음. 180일 전체 재수집은 아님(10-29 이전은 기존 표로 완료 판정)",
+                                                      "한 기준만 실패: 경로 실패 시 채널상품 단계 미실행·기존 저장 자료 변경 없음. 채널상품만 실패 시 경로 자료는 저장되고 날짜는 미수집 유지 → 다음 재수집 때 경로도 다시 내려받음(같은 날짜 원자적 교체라 자료 손상은 없지만 중복 다운로드). Block H '미수집분만' 원칙을 기준 단위까지 적용하려면 후속 코드 변경 필요(이번 배포에는 미포함, 재빌드 금지 지시)"
+                                                  ],
+                       "nasTransitionOrder":  [
+                                                  "05:20 예약 수집 시간대를 피해 배포(업무 시간 권장)",
+                                                  "NAS DB 백업 → -VerifyOnly → 215341 배포 직후 곧바로 엑셀 3개 NAS 업로드(expected_basis=product) → 180일·14765행·상품 9개·합계 불일치 0 확인",
+                                                  "같은 날 다음 05:20 전에 NAS 수집 PC Host Agent 2200 업데이트(구버전 Agent는 채널상품 단계를 못 해 해당 날짜가 계속 미수집으로 남음)",
+                                                  "수집 시스템 전체 중지는 하지 않음"
+                                              ],
                        "pending":  [
                                        "PENDING NAS 배포(Block L2와 함께, 이미지 analytics_20261207_215341)",
                                        "PENDING NAS에 새 표 자료 반영: 메뉴 동기화(로컬→NAS) 또는 같은 3개 파일 NAS 업로드. NAS 예약 수집이 10-30 이후를 미완료로 보고 재수집하기 전에 처리",
