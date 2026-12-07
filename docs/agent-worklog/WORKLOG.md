@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 22:55 · Claude Code · main 동기화 규칙 추가
+- 상태: 완료
+- 브랜치/커밋: `canonical/main` 이 항목과 같은 커밋 → 규칙대로 `main` fast-forward, 두 브랜치 원격 푸시
+- 한 일: 공용 규칙 `.cursor/rules/main-branch-sync.mdc` 추가(Cursor·Claude Code 모두 적용, `CLAUDE.md` import 추가). `main`은 `canonical/main`의 거울 브랜치로, 통합·푸시 때마다 `git fetch . canonical/main:main` + `git push origin canonical/main main`으로 맞춘다. fast-forward가 안 되면 덮어쓰지 않고 `HOLD_MAIN_NOT_FAST_FORWARD`로 보고
+- 변경 파일: `.cursor/rules/main-branch-sync.mdc`, `CLAUDE.md`, 이 로그
+- 검증: 푸시 후 네 브랜치(로컬·원격 `main`, `canonical/main`) 같은 커밋 확인
+- 묻지 않고 진행한 결정: 규칙 커밋을 `canonical/main`에 직접 커밋(규칙·로그만 변경)
+- 남은 문제 / 다음 작업: Cursor 쪽에서 새 규칙이 적용되는지는 다음 Cursor 작업 시 확인
+
 ## 2026-12-07 22:50 · Claude Code · main을 canonical/main에 맞춤
 - 상태: 완료
 - 브랜치/커밋: `main` `f9e69d5` → `eb70676` fast-forward (로컬·원격), 이 로그 커밋 후 `main`·`canonical/main` 모두 같은 커밋으로 다시 맞춤

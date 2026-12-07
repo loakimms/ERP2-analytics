@@ -22,3 +22,4 @@ Claude Code 전용 규칙은 `.claude/rules/*.md`에 있고 Claude Code가 자�
 @.cursor/rules/block-approval-operation.mdc
 @.cursor/rules/multi-agent-workspace-isolation.mdc
 @.cursor/rules/agent-worklog.mdc
+@.cursor/rules/main-branch-sync.mdc
