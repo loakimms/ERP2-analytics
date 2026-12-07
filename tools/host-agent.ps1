@@ -71,8 +71,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.07-query-product-m"
-$AgentManageNo = "20261207-2200"
+$AgentVersion = "2026.12.08-query-basis-m3"
+$AgentManageNo = "20261208-0100"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -2737,6 +2737,20 @@ function Get-PurchaseSearchQueryRangeFromUrl([string]$Url) {
 	if ([string]::IsNullOrWhiteSpace([string]$out.dateFrom)) { $out.dateFrom = (Get-Date).AddDays(-1).ToString("yyyy-MM-dd") }
 	if ([string]::IsNullOrWhiteSpace([string]$out.dateTo)) { $out.dateTo = [string]$out.dateFrom }
 	return $out
+}
+
+# Returns the bases the server asked for, in fixed order (path, product), or $null when the URL carries no list (older server: collect both).
+function Get-PurchaseSearchQueryBasesFromUrl([string]$Url) {
+	if ([string]$Url -notmatch "analyticsQueryBases=([a-z,]+)") { return $null }
+	$wanted = @($Matches[1].Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+	$ordered = @(@("path", "product") | Where-Object { $wanted -contains $_ })
+	if ($ordered.Count -eq 0) { return $null }
+	return ,$ordered
+}
+
+# Failures that hit every basis on the same page (login, security check, browser/CDP loss). The next basis must not be tried after these.
+function Test-PurchaseSearchQueryCommonFailure([string]$Message) {
+	return ([string]$Message -match "login|captcha|security|human_action|cdp_port_not_open|cdp_websocket_not_found|cdp_page_not_found|user_cancelled")
 }
 
 function Get-OnlineSalesRangeFromUrl([string]$Url, [string]$Prefix) {
@@ -12911,10 +12925,21 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 			$dateFrom = [string]$range.dateFrom
 			$dateTo = [string]$range.dateTo
 			$expectedFileRange = ($dateFrom -replace '-', '') + "-" + ($dateTo -replace '-', '')
-			$productBasisSupported = $false
-			foreach ($queryBasis in @("path", "product")) {
+			$requestedBases = Get-PurchaseSearchQueryBasesFromUrl $url
+			# A server that sends the basis list already stores product files separately; only older servers need the path response check.
+			$basisListFromServer = $null -ne $requestedBases
+			$productBasisSupported = $basisListFromServer
+			$basesToRun = if ($basisListFromServer) { $requestedBases } else { @("path", "product") }
+			$stopDate = $false
+			foreach ($queryBasis in $basesToRun) {
+			if ($stopDate) { break }
 			if ($queryBasis -eq "product" -and -not $productBasisSupported) { break }
+			if ($basisListFromServer -and $queryBasis -ne $basesToRun[0] -and (Test-CollectorJobCancelled -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken)) {
+				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $null -Status "CANCELLED" -Note "user_cancelled" -BearerToken $BearerToken | Out-Null
+				return
+			}
 			$basisSucceeded = $false
+			$basisCommonFailure = $false
 			$staleFileSkips = 0
 			$attempt = 0
 			$done = $false
@@ -12961,7 +12986,8 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						$statusForReason = if ($reason -eq "login_required") { "LOGIN_REQUIRED" } else { "HUMAN_ACTION_REQUIRED" }
 						Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status $statusForReason -Note $reason -BearerToken $BearerToken | Out-Null
 						if ($reason -ne "login_required") {
-							$collectedResults.Add(@{ url = $url; ok = $false; error = $reason; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $reason; detail_error = [string](Get-MetricValue $metrics "error"); period_values = (Get-MetricValue $metrics "period_values"); stage_log = (Get-MetricValue $metrics "stage_log"); via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
+							$collectedResults.Add(@{ url = $url; ok = $false; error = $reason; metrics = @{ date_from = $dateFrom; date_to = $dateTo; basis = $queryBasis; error = $reason; detail_error = [string](Get-MetricValue $metrics "error"); period_values = (Get-MetricValue $metrics "period_values"); stage_log = (Get-MetricValue $metrics "stage_log"); via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
+							$basisCommonFailure = $true
 							$done = $true
 							break
 						}
@@ -13025,6 +13051,7 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 					}
 					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; basis = $queryBasis; error = $msg; via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
 					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("{0}: {1}" -f $queryBasis, $msg) -BearerToken $BearerToken | Out-Null
+					if (Test-PurchaseSearchQueryCommonFailure $msg) { $basisCommonFailure = $true }
 					$done = $true
 					break
 				}
@@ -13032,8 +13059,16 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 			if (-not $done) {
 				$collectedResults.Add(@{ url = $url; ok = $false; error = "login_wait_timeout"; metrics = @{ date_from = $dateFrom; date_to = $dateTo; basis = $queryBasis; error = "login_wait_timeout" } }) | Out-Null
 				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note "login_wait_timeout" -BearerToken $BearerToken | Out-Null
+				$basisCommonFailure = $true
 			}
-			if (-not $basisSucceeded) { break }
+			if (-not $basisSucceeded) {
+				# Older servers: keep the original order dependency. With a server basis list, a basis-specific error does not stop the other basis.
+				if (-not $basisListFromServer -or $basisCommonFailure) { $stopDate = $true }
+				else {
+					$purchaseSearchQueryPageReady = $false
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "RUNNING" -Note ("purchase_search_query_basis_failed_continue: {0} {1}" -f $queryBasis, $dateFrom) -BearerToken $BearerToken | Out-Null
+				}
+			}
 			}
 		}
 		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null

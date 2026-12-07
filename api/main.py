@@ -17930,7 +17930,82 @@ def _collection_purchase_query_basis_status(db: Session) -> list[dict]:
                 prev["max_date"] = hi.isoformat()
             item[key] = prev
         out.append(item)
+    # 자동 수집 범위(시작일) 이전의 미보유는 일회성 과거 자료 확보 대상이며, 매일 재수집 대상과 따로 보여 준다.
+    window_start = PURCHASE_SEARCH_QUERY_COLLECTION_START_DATE
+    compare_from = min((_collection_parse_date(i.get("min_date")) for i in out if i.get("min_date")), default=None)
+    for item in out:
+        item["basis"] = PURCHASE_SEARCH_QUERY_BASIS_BY_TABLE.get(item["table"])
+        item["window_start"] = window_start.isoformat()
+        item["before_window"] = None
+        if compare_from is None or compare_from >= window_start or item.get("error"):
+            continue
+        try:
+            held = int(
+                db.execute(
+                    text(f"select count(distinct date) from {item['table']} where date >= :d0 and date < :d1"),
+                    {"d0": compare_from, "d1": window_start},
+                ).scalar()
+                or 0
+            )
+        except Exception:
+            db.rollback()
+            continue
+        total = (window_start - compare_from).days
+        item["before_window"] = {
+            "date_from": compare_from.isoformat(),
+            "date_to": (window_start - timedelta(days=1)).isoformat(),
+            "total_days": total,
+            "held_days": held,
+            "missing_days": max(0, total - held),
+        }
+    last_run = _purchase_query_last_basis_run(db)
+    for item in out:
+        item["last_run"] = (last_run or {}).get(item.get("basis") or "") if last_run else None
     return out
+
+
+def _purchase_query_last_basis_run(db: Session) -> dict[str, dict] | None:
+    """기준마다 그 기준을 실제로 시도한 가장 최근 작업의 결과. 한 기준만 받은 작업이 다른 기준의 기록을 가리지 않는다."""
+    try:
+        jobs = (
+            db.query(CollectionJobRun)
+            .filter(CollectionJobRun.task_id == "purchase_keywords")
+            .filter(CollectionJobRun.finished_at.isnot(None))
+            .filter(CollectionJobRun.detail_json.like('%"basis_results"%'))
+            .order_by(CollectionJobRun.finished_at.desc())
+            .limit(30)
+            .all()
+        )
+    except Exception:
+        db.rollback()
+        return None
+    out: dict[str, dict] = {}
+    for job in jobs:
+        detail = _collection_json_loads(job.detail_json) or {}
+        basis_results = detail.get("basis_results") if isinstance(detail, dict) else None
+        if not isinstance(basis_results, dict):
+            continue
+        finished = _collection_as_utc(job.finished_at)
+        for basis, r in basis_results.items():
+            if basis in out or not isinstance(r, dict):
+                continue
+            succeeded = list(r.get("succeeded_dates") or [])
+            failed = list(r.get("failed_dates") or [])
+            if not succeeded and not failed:
+                continue
+            out[basis] = {
+                "job_id": job.job_id,
+                "finished_at": finished.isoformat() if finished else None,
+                "status": job.status,
+                "succeeded_days": len(succeeded),
+                "failed_days": len(failed),
+                "failed_dates": failed[:10],
+                "saved_rows": int(r.get("saved_rows") or 0),
+                "last_date": max(succeeded) if succeeded else None,
+            }
+        if len(out) >= len(PURCHASE_SEARCH_QUERY_BASIS_ORDER):
+            break
+    return out or None
 
 
 def _purchase_search_query_latest_collectable_date() -> date:
@@ -17961,7 +18036,7 @@ def _collection_purchase_keyword_missing_by_table(db: Session, d0: date, d1: dat
         keyword_rows = db.execute(
             text(
                 """
-                select date as d, row_type, source, path_level1
+                select date as d, row_type, source, path_level1, visit_count
                 from naver_smartstore_search_query_daily
                 where date between :d0 and :d1
                 """
@@ -17980,9 +18055,16 @@ def _collection_purchase_keyword_missing_by_table(db: Session, d0: date, d1: dat
             flags = complete_flags.setdefault(d, set())
             if row_type in {"DAILY_TOTAL", "QUERY_DETAIL"}:
                 flags.add(row_type)
+            if row_type == "DAILY_TOTAL" and float(row.get("visit_count") or 0) == 0:
+                flags.add("NO_VISIT")
             if row_type == "QUERY_DETAIL" and str(row.get("path_level1") or "").strip() not in {"", "전체"}:
                 flags.add("QUERY_DETAIL_PATH")
-        complete_dates = {d for d, flags in complete_flags.items() if {"DAILY_TOTAL", "QUERY_DETAIL", "QUERY_DETAIL_PATH"}.issubset(flags)}
+        # 방문 0인 날은 정상 조회된 무실적이다. 상세 행이 없다는 이유로 매일 다시 내려받지 않는다.
+        complete_dates = {
+            d
+            for d, flags in complete_flags.items()
+            if {"DAILY_TOTAL", "QUERY_DETAIL", "QUERY_DETAIL_PATH"}.issubset(flags) or {"DAILY_TOTAL", "NO_VISIT"}.issubset(flags)
+        }
         product_rows = db.execute(
             text(
                 """
@@ -19094,9 +19176,68 @@ def _collection_ads_creative_refresh_segments(date_from: date, date_to: date, *,
     return _collection_ads_missing_segments(by_date)
 
 
-def _purchase_keywords_cdp_url(target_date: date) -> str:
+PURCHASE_SEARCH_QUERY_BASIS_BY_TABLE = {
+    PURCHASE_SEARCH_QUERY_PATH_TABLE: "path",
+    PURCHASE_SEARCH_QUERY_PRODUCT_TABLE: "product",
+}
+PURCHASE_SEARCH_QUERY_BASIS_ORDER = ("path", "product")
+
+
+def _purchase_keywords_cdp_url(target_date: date, bases: list[str] | tuple[str, ...] | None = None) -> str:
     # Host Agent reads the date range from the hash query and applies/extracts the visible seller-center report.
-    return search_query_cdp_url(target_date, target_date)
+    url = search_query_cdp_url(target_date, target_date)
+    wanted = [b for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER if b in set(bases or ())]
+    if wanted:
+        # 이 값이 없는 이전 Agent는 두 기준을 모두 받으므로, 생략해도 누락은 생기지 않는다.
+        url += "&analyticsQueryBases=" + ",".join(wanted)
+    return url
+
+
+def _purchase_keywords_missing_bases_by_date(missing_by_table: dict[str, list[date]]) -> dict[date, list[str]]:
+    out: dict[date, set[str]] = {}
+    for table, dates in (missing_by_table or {}).items():
+        basis = PURCHASE_SEARCH_QUERY_BASIS_BY_TABLE.get(table)
+        if not basis:
+            continue
+        for d in dates or []:
+            out.setdefault(d, set()).add(basis)
+    return {d: [b for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER if b in bases] for d, bases in out.items()}
+
+
+def _purchase_query_basis_results(results: list) -> dict[str, dict]:
+    """Host Agent 결과를 기준별 성공 날짜·실패 날짜·저장 건수로 나눈다. 한 기준의 실패가 다른 기준 결과를 가리지 않게 한다."""
+    out: dict[str, dict] = {
+        b: {"succeeded_dates": [], "failed_dates": [], "saved_rows": 0, "no_data_dates": [], "errors": []}
+        for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER
+    }
+    for item in results or []:
+        metrics = dict(getattr(item, "metrics", None) or {})
+        basis = str(metrics.get("basis") or "").strip().lower()
+        if basis not in out:
+            continue
+        bucket = out[basis]
+        ymd = str(metrics.get("date_from") or "").strip()
+        error = str(getattr(item, "error", None) or metrics.get("error") or "").strip()
+        upload = metrics.get("upload_response") if isinstance(metrics.get("upload_response"), dict) else None
+        if not getattr(item, "ok", False) or error or upload is None:
+            if ymd and ymd not in bucket["failed_dates"]:
+                bucket["failed_dates"].append(ymd)
+            if error and error not in bucket["errors"] and len(bucket["errors"]) < 5:
+                bucket["errors"].append(error[:200])
+            continue
+        if ymd and ymd not in bucket["succeeded_dates"]:
+            bucket["succeeded_dates"].append(ymd)
+        try:
+            bucket["saved_rows"] += int(upload.get("inserted_total") or 0)
+        except Exception:
+            pass
+        if upload.get("no_data_report") is True and ymd:
+            bucket["no_data_dates"].append(ymd)
+    for bucket in out.values():
+        # 같은 날짜가 재시도 끝에 성공했으면 실패 목록에서 뺀다.
+        bucket["failed_dates"] = sorted(d for d in bucket["failed_dates"] if d not in bucket["succeeded_dates"])
+        bucket["succeeded_dates"] = sorted(bucket["succeeded_dates"])
+    return out
 
 
 def _ads_searchword_report_cdp_url(date_from: date, date_to: date) -> str:
@@ -21377,9 +21518,13 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
             }
         dates = _collection_date_list(date_from, effective_to, max_days=120)
         with SessionLocal() as db:
-            missing_set = set(_collection_purchase_keyword_missing_source_dates(db, date_from, effective_to, raise_errors=True))
-        dates = [d for d in dates if d in missing_set]
-        urls = [_purchase_keywords_cdp_url(d) for d in dates]
+            missing_bases = _purchase_keywords_missing_bases_by_date(
+                _collection_purchase_keyword_missing_by_table(db, date_from, effective_to, raise_errors=True)
+            )
+        dates = [d for d in dates if missing_bases.get(d)]
+        urls = [_purchase_keywords_cdp_url(d, missing_bases[d]) for d in dates]
+        bases_by_date = {d.isoformat(): missing_bases[d] for d in dates}
+        basis_day_counts = {b: sum(1 for d in dates if b in missing_bases[d]) for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER}
         if not urls:
             return {
                 "queued": False,
@@ -21396,11 +21541,14 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
                 date_from=date_from.isoformat(),
                 date_to=effective_to.isoformat(),
                 created_by_device_id=collector_device_id,
+                params={"bases_by_date": bases_by_date},
             )
         )
         return {
             "queued": True,
             "collector_job": job,
+            "bases_by_date": bases_by_date,
+            "basis_day_counts": basis_day_counts,
             "date_from": date_from.isoformat(),
             "date_to": effective_to.isoformat(),
             "requested_date_to": date_to.isoformat(),
@@ -22601,6 +22749,16 @@ def _collection_auto_retry_classify(task_id: str, status: str, error: str | None
         if err0.startswith("togle_"):
             return None, "investigation_required"
         return None, "not_retryable_error"
+    if task_id == "purchase_keywords" and status0 in {"PARTIAL", "FAILED"}:
+        basis_results = d.get("basis_results") if isinstance(d.get("basis_results"), dict) else {}
+        basis_errors = " | ".join(
+            str(e).lower() for b in basis_results.values() if isinstance(b, dict) for e in (b.get("errors") or [])
+        )
+        if any(tok in basis_errors for tok in COLLECTION_AUTO_RETRY_HUMAN_ACTION_TOKENS):
+            return None, "human_action_required"
+        if any(isinstance(b, dict) and b.get("failed_dates") for b in basis_results.values()):
+            # 다시 실행하면 누락 날짜·기준을 DB에서 새로 계산하므로, 이미 저장된 기준은 다시 받지 않는다.
+            return "purchase_query_basis_incomplete", "purchase_query_basis_incomplete"
     return None, "not_retryable_error"
 
 
@@ -69308,6 +69466,9 @@ COLLECTOR_AGENT_RELEASE_CAPABILITIES: dict[tuple[str, str], frozenset[str]] = {
     ("2026.12.07-query-product-m", "20261207-2200"): frozenset(
         {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
     ),
+    ("2026.12.08-query-basis-m3", "20261208-0100"): frozenset(
+        {"store_visit_path_cdp", "review_reply_auto_post_cdp", "online_sales_collection_cdp"}
+    ),
 }
 COLLECTOR_AGENT_RELEASE_SEEN_TTL_SECONDS = 30 * 60
 COLLECTOR_AGENT_RELEASES_SEEN: dict[str, dict] = {}
@@ -70728,6 +70889,7 @@ def submit_page_metrics_collector_results(
         uploaded_by_date: dict[str, int] = {}
         no_data_count = 0
         failed = 0
+        basis_results = _purchase_query_basis_results(results) if job_mode == "purchase_search_query_cdp" else None
         for item in results:
             metrics = dict(item.metrics or {})
             if (not item.ok) or metrics.get("error"):
@@ -70807,6 +70969,7 @@ def submit_page_metrics_collector_results(
                     "saved_by_date": saved_by_date,
                     "source": "smartstore_cdp",
                     "source_date_not_open": _collector_results_source_date_not_open("purchase_keywords", results),
+                    **({"basis_results": basis_results} if basis_results is not None else {}),
                 },
                 allow_empty_success=no_data_count > 0,
             )

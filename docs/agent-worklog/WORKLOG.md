@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-08 00:45 · Cursor · Block M3 구매 키워드 기준별 독립 수집
+- 상태: 진행 중 (이 폴더 수정 담당: Cursor)
+- 브랜치/커밋: `block-m3-basis-independent` (기준 `canonical/main` `9863822`)
+- 한 일: 사용자 Block M3 승인. 수집기 1개 유지, 날짜별·기준별 누락만 수집, 기준별 실패 분리·자동 재수집, 경로 무실적 완료 판정, 카드 앞면 기준별 표시 보완, Host Agent 신규 버전, 표준 재빌드·로컬 승격
+- 남은 문제 / 다음 작업: 구현 → 시험 → Candidate → 재빌드 → 브라우저 확인 → 정리 → Registry
+
 ## 2026-12-07 23:45 · Cursor · Block M2 UI 보완: 구매 키워드 카드 앞면 기준별 상태
 - 상태: 완료 (이 폴더 수정 담당 해제, NAS 단계 대기)
 - 브랜치/커밋: `block-m2-basis-card-face` `68e75bd` → `canonical/main` fast-forward, Registry·이 로그는 다음 커밋(원격 푸시 + `main` fast-forward)

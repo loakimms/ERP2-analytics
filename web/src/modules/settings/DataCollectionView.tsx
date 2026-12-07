@@ -80,13 +80,28 @@ const REVIEW_REPLY_TARGET_RATINGS = [5, 4, 3, 2, 1];
 
 type PurchaseQueryBasisSourceStat = { rows?: number | null; min_date?: string | null; max_date?: string | null };
 
+type PurchaseQueryBasisLastRun = {
+	job_id?: string | null;
+	finished_at?: string | null;
+	status?: string | null;
+	succeeded_days?: number | null;
+	failed_days?: number | null;
+	failed_dates?: string[] | null;
+	saved_rows?: number | null;
+	last_date?: string | null;
+};
+
 type PurchaseQueryBasisStatus = {
 	table: string;
+	basis?: string | null;
 	rows?: number | null;
 	min_date?: string | null;
 	max_date?: string | null;
 	auto?: PurchaseQueryBasisSourceStat | null;
 	upload?: PurchaseQueryBasisSourceStat | null;
+	window_start?: string | null;
+	before_window?: { date_from?: string | null; date_to?: string | null; total_days?: number | null; held_days?: number | null; missing_days?: number | null } | null;
+	last_run?: PurchaseQueryBasisLastRun | null;
 	error?: string | null;
 };
 
@@ -990,10 +1005,12 @@ type PurchaseQueryBasisView = {
 	label: string;
 	tone: BadgeTone;
 	state: string;
-	auto: string;
-	upload: string | null;
 	stored: string;
-	missing: string;
+	needed: string;
+	neededDays: number | null;
+	beforeWindow: string | null;
+	lastAuto: string;
+	upload: string | null;
 };
 
 function formatYmdRange(min?: string | null, max?: string | null): string {
@@ -1013,26 +1030,60 @@ function purchaseQueryBasisViews(task?: CollectionTask | null): PurchaseQueryBas
 		const autoRows = Number(s?.auto?.rows || 0);
 		const uploadRows = Number(s?.upload?.rows || 0);
 		const storedRows = Number(s?.rows || 0);
-		const auto = autoRows > 0 ? `최근 기준일 ${s?.auto?.max_date || '-'} · ${autoRows.toLocaleString()}건` : '아직 자동 수집 기록 없음';
-		const upload = uploadRows > 0 ? `${uploadRows.toLocaleString()}건 · ${formatYmdRange(s?.upload?.min_date, s?.upload?.max_date)}` : null;
-		const stored = s ? (storedRows > 0 ? `${storedRows.toLocaleString()}건 · ${formatYmdRange(s.min_date, s.max_date)}` : '자료 없음') : '확인 전';
-		const missing = missingDates.length
+		const run = s?.last_run || null;
+		const failedDays = Number(run?.failed_days || 0);
+		const stored = s ? (storedRows > 0 ? `${formatYmdRange(s.min_date, s.max_date)} · ${storedRows.toLocaleString()}건` : '자료 없음') : '확인 전';
+		const needed = missingDates.length
 			? `${missingDates.length.toLocaleString()}일 (${formatYmdRange(missingDates[0], missingDates[missingDates.length - 1])})`
-			: pending ? '없음' : '확인 전';
+			: pending ? '0일' : '확인 전';
+		const neededDays = missingDates.length ? missingDates.length : pending ? 0 : null;
+		const before = s?.before_window;
+		const beforeMissing = Number(before?.missing_days || 0);
+		const beforeWindow =
+			beforeMissing > 0
+				? `${beforeMissing.toLocaleString()}일 (${formatYmdRange(before?.date_from, before?.date_to)}, 자동 수집 범위 외)`
+				: null;
+		let lastAuto: string;
+		if (run) {
+			const parts = [
+				`${String(run.finished_at || '').slice(0, 10) || '-'} 실행`,
+				`성공 ${Number(run.succeeded_days || 0).toLocaleString()}일`,
+				`실패 ${failedDays.toLocaleString()}일`,
+				`${Number(run.saved_rows || 0).toLocaleString()}건 저장`,
+			];
+			lastAuto = parts.join(' · ');
+		} else if (autoRows > 0) {
+			lastAuto = `최근 기준일 ${s?.auto?.max_date || '-'} · 누적 ${autoRows.toLocaleString()}건`;
+		} else {
+			lastAuto = '기록 없음 (신규 자동 수집 확인 전)';
+		}
+		const upload = uploadRows > 0 ? `${uploadRows.toLocaleString()}건 · ${formatYmdRange(s?.upload?.min_date, s?.upload?.max_date)}` : null;
 		let tone: BadgeTone = 'ok';
 		let state = '자동 수집 정상';
 		if (!s || s.error) {
 			tone = s?.error ? 'danger' : 'muted';
 			state = s?.error ? '확인 오류' : '확인 전';
+		} else if (missingDates.length && failedDays > 0) {
+			tone = 'danger';
+			state = `${missingDates.length.toLocaleString()}일 미수집 · 최근 실패 ${failedDays.toLocaleString()}일`;
 		} else if (missingDates.length) {
 			tone = 'warn';
-			state = `미수집 ${missingDates.length.toLocaleString()}일`;
+			state = `${missingDates.length.toLocaleString()}일 미수집`;
+		} else if (!pending) {
+			tone = 'muted';
+			state = '미수집 확인 중';
 		} else if (autoRows <= 0) {
-			tone = 'info';
-			state = '자동 수집 확인 전';
+			// 엑셀로 채운 자료는 확보 완료로만 보여 주고, 자동 수집 성공으로 표시하지 않는다.
+			state = '자료 확보 완료';
 		}
-		return { table, label, tone, state, auto, upload, stored, missing };
+		return { table, label, tone, state, stored, needed, neededDays, beforeWindow, lastAuto, upload };
 	});
+}
+
+function formatPurchaseQueryNextTarget(views: PurchaseQueryBasisView[]): string | null {
+	if (!views.length || views.some((v) => v.neededDays === null)) return null;
+	const targets = views.filter((v) => (v.neededDays || 0) > 0).map((v) => `${v.label} ${Number(v.neededDays).toLocaleString()}일`);
+	return targets.length ? targets.join(' · ') : '없음 (두 기준 모두 확보)';
 }
 
 function formatPendingCollection(task?: CollectionTask | null): string | null {
@@ -3483,12 +3534,18 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 														>
 															<span style={{ minWidth: 108, fontSize: 13, fontWeight: 900, color: '#f8fafc' }}>{b.label}</span>
 															<span style={badgeStyle(b.tone)}>{b.state}</span>
-															<span style={{ color: '#cbd5e1' }}>자동 수집: {b.auto}</span>
+															<span style={{ color: TEXT_SECONDARY }}>DB 보유 기간: {b.stored}</span>
+															<span style={{ color: (b.neededDays || 0) > 0 ? '#fcd34d' : TEXT_SECONDARY }}>추가 수집 필요: {b.needed}</span>
+															{b.beforeWindow ? <span style={{ color: '#fca5a5' }}>이전 기간 미보유: {b.beforeWindow}</span> : null}
+															<span style={{ color: '#cbd5e1' }}>마지막 자동 수집: {b.lastAuto}</span>
 															{b.upload ? <span style={{ color: '#cbd5e1' }}>엑셀·수동 업로드: {b.upload}</span> : null}
-															<span style={{ color: TEXT_SECONDARY }}>DB 보유: {b.stored}</span>
-															<span style={{ color: b.missing.startsWith('없음') ? TEXT_SECONDARY : '#fcd34d' }}>미수집: {b.missing}</span>
 														</div>
 													))}
+													{formatPurchaseQueryNextTarget(basisViews) ? (
+														<div data-testid="purchase-query-next-target" style={{ fontSize: 12, fontWeight: 800, color: '#e5e7eb', padding: '0 4px' }}>
+															다음 수집 대상: {formatPurchaseQueryNextTarget(basisViews)}
+														</div>
+													) : null}
 												</div>
 											) : null}
 											<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, color: '#e5e7eb', fontWeight: 800 }}>

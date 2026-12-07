@@ -56,6 +56,8 @@ const purchaseQueryBasis = [
 		max_date: '2026-12-05',
 		auto: { rows: 437, min_date: '2026-10-30', max_date: '2026-12-05' },
 		upload: { rows: 12, min_date: '2026-11-09', max_date: '2026-11-09' },
+		before_window: { date_from: '2026-06-10', date_to: '2026-10-29', total_days: 142, held_days: 0, missing_days: 142 },
+		last_run: null,
 	},
 	{
 		table: 'naver_smartstore_search_query_product_daily',
@@ -64,10 +66,44 @@ const purchaseQueryBasis = [
 		max_date: '2026-12-06',
 		auto: null,
 		upload: { rows: 14945, min_date: '2026-06-10', max_date: '2026-12-06' },
+		before_window: { date_from: '2026-06-10', date_to: '2026-10-29', total_days: 142, held_days: 142, missing_days: 0 },
+		last_run: null,
 	},
 ];
 
-function mockCollectionApis(opts: { purchaseLatestJob?: boolean; purchaseBasis?: boolean; purchaseNoPending?: boolean } = {}) {
+const purchaseQueryBasisWithFailure = purchaseQueryBasis.map((s) =>
+	s.table === 'naver_smartstore_search_query_product_daily'
+		? {
+				...s,
+				last_run: {
+					job_id: 'job_m3',
+					finished_at: '2026-12-08T05:40:00+00:00',
+					status: 'PARTIAL',
+					succeeded_days: 0,
+					failed_days: 2,
+					failed_dates: ['2026-11-09', '2026-11-10'],
+					saved_rows: 0,
+					last_date: null,
+				},
+			}
+		: {
+				...s,
+				last_run: {
+					job_id: 'job_m3',
+					finished_at: '2026-12-08T05:40:00+00:00',
+					status: 'PARTIAL',
+					succeeded_days: 1,
+					failed_days: 0,
+					failed_dates: [],
+					saved_rows: 15,
+					last_date: '2026-12-06',
+				},
+			},
+);
+
+function mockCollectionApis(
+	opts: { purchaseLatestJob?: boolean; purchaseBasis?: boolean; purchaseNoPending?: boolean; purchaseBasisFailure?: boolean } = {},
+) {
 	const tasks = [
 		{
 			...baseTask,
@@ -85,7 +121,7 @@ function mockCollectionApis(opts: { purchaseLatestJob?: boolean; purchaseBasis?:
 						has_pending: true,
 					},
 			latest_job: opts.purchaseLatestJob ? purchaseLatestJob : null,
-			purchase_query_basis: opts.purchaseBasis ? purchaseQueryBasis : null,
+			purchase_query_basis: opts.purchaseBasisFailure ? purchaseQueryBasisWithFailure : opts.purchaseBasis ? purchaseQueryBasis : null,
 		},
 		{
 			...baseTask,
@@ -212,18 +248,42 @@ describe('DataCollectionView period collection contracts', () => {
 		const path = lines.find((line) => line.getAttribute('data-basis-table') === 'naver_smartstore_search_query_daily') as HTMLElement;
 		expect(path.textContent).toContain('검색어/경로');
 		expect(path.textContent).toContain('자동 수집 정상');
-		expect(path.textContent).toContain('자동 수집: 최근 기준일 2026-12-05 · 437건');
+		expect(path.textContent).toContain('DB 보유 기간: 2026-10-30 ~ 2026-12-05 · 449건');
+		expect(path.textContent).toContain('추가 수집 필요: 0일');
+		expect(path.textContent).toContain('이전 기간 미보유: 142일 (2026-06-10 ~ 2026-10-29, 자동 수집 범위 외)');
+		expect(path.textContent).toContain('마지막 자동 수집: 최근 기준일 2026-12-05 · 누적 437건');
 		expect(path.textContent).toContain('엑셀·수동 업로드: 12건 · 2026-11-09');
-		expect(path.textContent).toContain('DB 보유: 449건 · 2026-10-30 ~ 2026-12-05');
-		expect(path.textContent).toContain('미수집: 없음');
 
 		const product = lines.find((line) => line.getAttribute('data-basis-table') === 'naver_smartstore_search_query_product_daily') as HTMLElement;
 		expect(product.textContent).toContain('검색어/채널상품');
-		expect(product.textContent).toContain('자동 수집 확인 전');
-		expect(product.textContent).toContain('자동 수집: 아직 자동 수집 기록 없음');
+		expect(product.textContent).toContain('자료 확보 완료');
+		expect(product.textContent).toContain('DB 보유 기간: 2026-06-10 ~ 2026-12-06 · 14,945건');
+		expect(product.textContent).toContain('마지막 자동 수집: 기록 없음 (신규 자동 수집 확인 전)');
 		expect(product.textContent).toContain('엑셀·수동 업로드: 14,945건 · 2026-06-10 ~ 2026-12-06');
-		expect(product.textContent).toContain('DB 보유: 14,945건 · 2026-06-10 ~ 2026-12-06');
 		expect(product.textContent).not.toContain('자동 수집 정상');
+		expect(product.textContent).not.toContain('이전 기간 미보유');
+		expect(product.textContent).not.toContain('자료 없음');
+		expect(within(card).getByTestId('purchase-query-next-target').textContent).toBe('다음 수집 대상: 없음 (두 기준 모두 확보)');
+	});
+
+	it('구매키워드 카드 앞면은 최근 자동 수집에서 실패한 기준만 실패로 표시하고, 성공한 기준은 저장 건수를 보여 준다', async () => {
+		mockCollectionApis({ purchaseBasisFailure: true });
+		render(
+			<MemoryRouter>
+				<DataCollectionView apiBaseUrl="http://localhost:5189" />
+			</MemoryRouter>,
+		);
+
+		await waitFor(() => expect(screen.getAllByTestId('collection-task-card').length).toBeGreaterThan(0));
+		const card = screen.getAllByTestId('collection-task-card').find((one) => one.getAttribute('data-task-id') === 'purchase_keywords') as HTMLElement;
+		const lines = within(card).getAllByTestId('purchase-query-basis-line');
+		const path = lines.find((line) => line.getAttribute('data-basis-table') === 'naver_smartstore_search_query_daily') as HTMLElement;
+		const product = lines.find((line) => line.getAttribute('data-basis-table') === 'naver_smartstore_search_query_product_daily') as HTMLElement;
+		expect(path.textContent).toContain('자동 수집 정상');
+		expect(path.textContent).toContain('마지막 자동 수집: 2026-12-08 실행 · 성공 1일 · 실패 0일 · 15건 저장');
+		expect(product.textContent).toContain('2일 미수집 · 최근 실패 2일');
+		expect(product.textContent).toContain('마지막 자동 수집: 2026-12-08 실행 · 성공 0일 · 실패 2일 · 0건 저장');
+		expect(within(card).getByTestId('purchase-query-next-target').textContent).toBe('다음 수집 대상: 검색어/채널상품 2일');
 	});
 
 	it('구매키워드 카드 앞면 기준별 줄은 미수집 날짜를 기준별로 따로 표시한다', async () => {
@@ -239,9 +299,9 @@ describe('DataCollectionView period collection contracts', () => {
 		const lines = within(card).getAllByTestId('purchase-query-basis-line');
 		const path = lines.find((line) => line.getAttribute('data-basis-table') === 'naver_smartstore_search_query_daily') as HTMLElement;
 		const product = lines.find((line) => line.getAttribute('data-basis-table') === 'naver_smartstore_search_query_product_daily') as HTMLElement;
-		expect(path.textContent).toContain('미수집: 없음');
-		expect(product.textContent).toContain('미수집 2일');
-		expect(product.textContent).toContain('미수집: 2일 (2026-11-09 ~ 2026-11-10)');
+		expect(path.textContent).toContain('추가 수집 필요: 0일');
+		expect(product.textContent).toContain('2일 미수집');
+		expect(product.textContent).toContain('추가 수집 필요: 2일 (2026-11-09 ~ 2026-11-10)');
 	});
 
 	it('구매키워드 기간 수집 시작 후 Collector 진행 중에는 사용자가 선택한 기간을 유지한다', async () => {
