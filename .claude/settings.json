@@ -50,7 +50,6 @@
       "Read(./docker_images/**)"
     ],
     "ask": [
-      "Bash(git push*)",
       "Bash(*deploy-analytics-nas.ps1*)",
       "Bash(*analytics_promote_or_rollback.ps1*)",
       "Bash(*analytics_lifecycle_cleanup.ps1*-Apply*)",
@@ -58,7 +57,6 @@
       "Bash(docker rmi *)",
       "Bash(docker volume rm *)",
       "Bash(docker network rm *)",
-      "PowerShell(git push*)",
       "PowerShell(*deploy-analytics-nas.ps1*)",
       "PowerShell(*analytics_promote_or_rollback.ps1*)",
       "PowerShell(*analytics_lifecycle_cleanup.ps1*-Apply*)",
