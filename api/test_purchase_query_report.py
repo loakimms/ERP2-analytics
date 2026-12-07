@@ -130,18 +130,20 @@ class PurchaseQueryParseTest(unittest.TestCase):
 
 class PurchaseQueryCollectionMappingTest(unittest.TestCase):
     def setUp(self) -> None:
-        from db import NaverSmartstoreSearchQueryDaily, SessionLocal, init_db
+        from db import NaverSmartstoreSearchQueryDaily, NaverSmartstoreSearchQueryProductDaily, SessionLocal, init_db
 
         init_db()
         with SessionLocal() as db:
             db.query(NaverSmartstoreSearchQueryDaily).delete()
+            db.query(NaverSmartstoreSearchQueryProductDaily).delete()
             db.commit()
 
     def tearDown(self) -> None:
-        from db import NaverSmartstoreSearchQueryDaily, SessionLocal
+        from db import NaverSmartstoreSearchQueryDaily, NaverSmartstoreSearchQueryProductDaily, SessionLocal
 
         with SessionLocal() as db:
             db.query(NaverSmartstoreSearchQueryDaily).delete()
+            db.query(NaverSmartstoreSearchQueryProductDaily).delete()
             db.commit()
 
     def test_purchase_keywords_task_uses_search_query_contract(self) -> None:
@@ -263,6 +265,28 @@ class PurchaseQueryCollectionMappingTest(unittest.TestCase):
                     sales_amount_gross=0,
                 )
             )
+            db.commit()
+            pending = main._collection_pending_summary(db, "purchase_keywords")
+
+        self.assertTrue(pending["has_pending"])
+        self.assertEqual(pending["missing_date_count"], expected_count)
+
+        from db import NaverSmartstoreSearchQueryProductDaily
+
+        with SessionLocal() as db:
+            for row_type, product_no, keyword in [("DAILY_TOTAL", "", ""), ("QUERY_DETAIL", "4743750201", "헤나")]:
+                db.add(
+                    NaverSmartstoreSearchQueryProductDaily(
+                        date=first_day,
+                        row_type=row_type,
+                        channel_product_no=product_no,
+                        search_keyword=keyword,
+                        source="smartstore_query_cdp",
+                        visit_count=1,
+                        payment_count=0,
+                        sales_amount_gross=0,
+                    )
+                )
             db.commit()
             pending = main._collection_pending_summary(db, "purchase_keywords")
 

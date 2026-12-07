@@ -71,8 +71,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.07-menu-sync-l2"
-$AgentManageNo = "20261207-1900"
+$AgentVersion = "2026.12.07-query-product-m"
+$AgentManageNo = "20261207-2200"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -3665,14 +3665,18 @@ function Invoke-StoreVisitExcelDownload([int]$port, [string]$dateFrom, [string]$
 	Write-Output -NoEnumerate $evaluated
 }
 
-function Invoke-PurchaseSearchQueryExcelDownload([int]$port, [string]$dateFrom, [string]$dateTo) {
+function Invoke-PurchaseSearchQueryExcelDownload([int]$port, [string]$dateFrom, [string]$dateTo, [ValidateSet("path", "product")][string]$basis = "path") {
 	if ($dateFrom -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "purchase_search_query_date_from_invalid" }
 	if ($dateTo -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "purchase_search_query_date_to_invalid" }
+	$basisLabel = if ($basis -eq "product") { "검색어/채널상품" } else { "검색어/경로" }
 	$expression = @'
 (async () => {
   const dateFrom = "__DATE_FROM__";
   const dateTo = "__DATE_TO__";
   const runId = "__RUN_ID__";
+  const basisLabel = "__BASIS_LABEL__";
+  // 경로·채널상품 파일을 같은 화면에서 번갈아 만들므로, 남아 있는 다운로드 버튼은 다른 기준의 파일일 수 있다.
+  const preferNewFile = true;
   window.__purchaseSearchQueryRunId = runId;
   const sleep = (ms) => new Promise((resolve, reject) => setTimeout(() => (window.__purchaseSearchQueryRunId === runId ? resolve() : reject(new Error("purchase_search_query_run_cancelled"))), ms));
   const compact = (v) => String(v || "").replace(/\s+/g, "");
@@ -3788,9 +3792,9 @@ function Invoke-PurchaseSearchQueryExcelDownload([int]$port, [string]$dateFrom, 
   const countBasis = await clickExact("건수로보기", (el) => ancestorText(el).includes("조회기준") ? 10 : 0, 2500, doc);
   if (!countBasis) return fail({ error: "query_basis_not_found" });
   note("click:건수로보기");
-  const pathBasis = await clickExact("검색어/경로", (el) => ancestorText(el).includes("분석기준") ? 10 : 0, 4000, doc);
-  if (!pathBasis) return fail({ error: "analysis_basis_not_found" });
-  note("click:검색어/경로");
+  const pathBasis = await clickExact(basisLabel, (el) => ancestorText(el).includes("분석기준") ? 10 : 0, 4000, doc);
+  if (!pathBasis) return fail({ error: "analysis_basis_not_found", basis: basisLabel });
+  note("click:" + basisLabel);
   const searched = await clickExact("조회", (el) => ancestorText(el).includes("초기화") ? 10 : 1, 8000, doc);
   if (!searched) return fail({ error: "search_button_not_found" });
   await sleep(3500);
@@ -3808,7 +3812,7 @@ function Invoke-PurchaseSearchQueryExcelDownload([int]$port, [string]$dateFrom, 
     if (existing.length || makeButtons.length) break;
     await sleep(500);
   }
-  if (existing.length) {
+  if (existing.length && !(preferNewFile && makeButtons.length)) {
     await clickElement(existing[0]);
     note("file_download_existing:" + compact(textOf(existing[0])));
     return { ok: true, clicked: true, searched, reused_existing_file: true, date_from: dateFrom, date_to: dateTo, period_values: values, human_action_required: false, page_url: location.href, title, stage_log: stageLog, error: null, via };
@@ -3849,7 +3853,7 @@ function Invoke-PurchaseSearchQueryExcelDownload([int]$port, [string]$dateFrom, 
 })()
 '@
 	$runId = [guid]::NewGuid().ToString("N")
-	$expression = $expression.Replace("__DATE_FROM__", $dateFrom).Replace("__DATE_TO__", $dateTo).Replace("__RUN_ID__", $runId)
+	$expression = $expression.Replace("__DATE_FROM__", $dateFrom).Replace("__DATE_TO__", $dateTo).Replace("__RUN_ID__", $runId).Replace("__BASIS_LABEL__", $basisLabel)
 	$keepAwake = Start-StoreVisitTabKeepAwake -port $port
 	try {
 		$evaluated = @(Invoke-CdpEvaluate -port $port -expression $expression -timeoutMs 180000) | Select-Object -Last 1
@@ -4164,10 +4168,10 @@ function Submit-PurchaseKeywordUpload([string]$ApiBaseUrl, [string]$BearerToken,
 	}
 }
 
-function Submit-PurchaseSearchQueryUpload([string]$ApiBaseUrl, [string]$BearerToken, [string]$FilePath, [string]$DateFrom, [string]$DateTo, [string]$JobId = "") {
+function Submit-PurchaseSearchQueryUpload([string]$ApiBaseUrl, [string]$BearerToken, [string]$FilePath, [string]$DateFrom, [string]$DateTo, [string]$JobId = "", [ValidateSet("path", "product")][string]$Basis = "path") {
 	if ([string]::IsNullOrWhiteSpace($ApiBaseUrl) -or [string]::IsNullOrWhiteSpace($FilePath)) { throw "upload_required_args_missing" }
 	$headers = New-CollectorApiHeaders -BearerToken $BearerToken
-	$uri = $ApiBaseUrl.TrimEnd("/") + "/purchase/keywords/query/upload?source=smartstore_query_cdp&expected_date_from=" + [Uri]::EscapeDataString($DateFrom) + "&expected_date_to=" + [Uri]::EscapeDataString($DateTo)
+	$uri = $ApiBaseUrl.TrimEnd("/") + "/purchase/keywords/query/upload?source=smartstore_query_cdp&expected_basis=" + $Basis + "&expected_date_from=" + [Uri]::EscapeDataString($DateFrom) + "&expected_date_to=" + [Uri]::EscapeDataString($DateTo)
 	if (-not [string]::IsNullOrWhiteSpace($JobId)) { $uri += "&collector_job_id=" + [Uri]::EscapeDataString($JobId) }
 	try {
 		return Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -Form @{ file = Get-Item -LiteralPath $FilePath } -TimeoutSec 180
@@ -12907,6 +12911,10 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 			$dateFrom = [string]$range.dateFrom
 			$dateTo = [string]$range.dateTo
 			$expectedFileRange = ($dateFrom -replace '-', '') + "-" + ($dateTo -replace '-', '')
+			$productBasisSupported = $false
+			foreach ($queryBasis in @("path", "product")) {
+			if ($queryBasis -eq "product" -and -not $productBasisSupported) { break }
+			$basisSucceeded = $false
 			$staleFileSkips = 0
 			$attempt = 0
 			$done = $false
@@ -12942,7 +12950,7 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 					}
 					Invoke-CdpSetDownloadBehavior -port $CdpPort -downloadPath (Get-DownloadsDirectory)
 					$downloadStartedAt = Get-Date
-					$metricsItems = @(Invoke-PurchaseSearchQueryExcelDownload -port $CdpPort -dateFrom $dateFrom -dateTo $dateTo)
+					$metricsItems = @(Invoke-PurchaseSearchQueryExcelDownload -port $CdpPort -dateFrom $dateFrom -dateTo $dateTo -basis $queryBasis)
 					$metrics = if ($metricsItems.Count -gt 0) { $metricsItems[$metricsItems.Count - 1] } else { @{} }
 					if ($metrics -is [array] -and $metrics.Count -gt 0) { $metrics = $metrics[$metrics.Count - 1] }
 					if ($null -eq $metrics) { throw "purchase_search_query_cdp_empty_result" }
@@ -12987,10 +12995,11 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						if ($staleFileSkips -ge 3) { throw ("purchase_search_query_stale_file_repeated: " + (Split-Path -Leaf $filePath)) }
 						continue
 					}
-					$uploadResponse = Submit-PurchaseSearchQueryUpload -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -FilePath $filePath -DateFrom $dateFrom -DateTo $dateTo -JobId $jobId
+					$uploadResponse = Submit-PurchaseSearchQueryUpload -ApiBaseUrl $ApiBaseUrl -BearerToken $BearerToken -FilePath $filePath -DateFrom $dateFrom -DateTo $dateTo -JobId $jobId -Basis $queryBasis
 					$metricsOut = @{
 						date_from = $dateFrom
 						date_to = $dateTo
+						basis = $queryBasis
 						download_file = (Split-Path -Leaf $filePath)
 						reused_existing_file = [bool](Get-MetricValue $metrics "reused_existing_file")
 						stage_log = $queryStageLog
@@ -12998,8 +13007,11 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						via = "smartstore_purchase_search_query_excel_cdp"
 					}
 					$collectedResults.Add(@{ url = $url; ok = $true; metrics = $metricsOut }) | Out-Null
-					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("purchase_search_query_cdp_uploaded: {0}~{1}" -f $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "DONE" -Note ("purchase_search_query_cdp_uploaded: {0} {1}~{2}" -f $queryBasis, $dateFrom, $dateTo) -BearerToken $BearerToken | Out-Null
+					# 구버전 서버는 채널상품 파일을 경로 파일로 잘못 저장할 수 있어, 응답에 basis가 있을 때만 채널상품 단계를 진행한다.
+					if ($queryBasis -eq "path") { $productBasisSupported = -not [string]::IsNullOrWhiteSpace([string](Get-MetricValue $uploadResponse "basis")) }
 					$purchaseSearchQueryPageReady = $true
+					$basisSucceeded = $true
 					$done = $true
 				} catch {
 					$msg = $_.Exception.Message
@@ -13011,15 +13023,17 @@ function Invoke-CollectorJob([string]$ApiBaseUrl, [string]$BearerToken, [string]
 						Start-Sleep -Seconds (2 + $attempt)
 						continue
 					}
-					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = $msg; via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
-					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note $msg -BearerToken $BearerToken | Out-Null
+					$collectedResults.Add(@{ url = $url; ok = $false; error = $msg; metrics = @{ date_from = $dateFrom; date_to = $dateTo; basis = $queryBasis; error = $msg; via = "smartstore_purchase_search_query_excel_cdp" } }) | Out-Null
+					Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note ("{0}: {1}" -f $queryBasis, $msg) -BearerToken $BearerToken | Out-Null
 					$done = $true
 					break
 				}
 			}
 			if (-not $done) {
-				$collectedResults.Add(@{ url = $url; ok = $false; error = "login_wait_timeout"; metrics = @{ date_from = $dateFrom; date_to = $dateTo; error = "login_wait_timeout" } }) | Out-Null
+				$collectedResults.Add(@{ url = $url; ok = $false; error = "login_wait_timeout"; metrics = @{ date_from = $dateFrom; date_to = $dateTo; basis = $queryBasis; error = "login_wait_timeout" } }) | Out-Null
 				Send-CollectorEvent -ApiBaseUrl $ApiBaseUrl -JobId $jobId -DeviceId $DeviceId -Url $url -Status "FAILED" -Note "login_wait_timeout" -BearerToken $BearerToken | Out-Null
+			}
+			if (-not $basisSucceeded) { break }
 			}
 		}
 		Submit-CollectorResults -ApiBaseUrl $ApiBaseUrl -JobId $jobId -BearerToken $BearerToken -Results @($collectedResults.ToArray()) | Out-Null

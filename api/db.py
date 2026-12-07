@@ -2243,6 +2243,50 @@ class NaverSmartstoreSearchQueryDaily(Base):
     )
 
 
+class NaverSmartstoreSearchQueryProductDaily(Base):
+    """
+    스마트스토어 `store-analytics/query` 검색어/채널상품 기준 일별 팩트 테이블.
+
+    네이버가 조회기간 방문수 상위 100개 채널상품만 제공한다. 상세 합계가 일별 전체와
+    다르면 저장하지 않는다. 기존 상품별 구매 키워드 테이블은 수정하지 않는다.
+    """
+
+    __tablename__ = "naver_smartstore_search_query_product_daily"
+
+    store_id = Column(String, primary_key=True, default="default")
+    date = Column(Date, primary_key=True)
+    row_type = Column(String, primary_key=True, default="QUERY_DETAIL")
+    channel_product_no = Column(String, primary_key=True, default="")
+    search_keyword = Column(String, primary_key=True, default="")
+    source = Column(String, primary_key=True, default="smartstore_query_upload")
+
+    channel_product_name = Column(String, nullable=True)
+    visit_count = Column(Numeric(20, 6), nullable=False, default=0)
+    payment_count = Column(Numeric(20, 6), nullable=False, default=0)
+    conversion_rate = Column(Numeric(12, 4), nullable=True)
+    calculated_conversion_rate = Column(Numeric(12, 4), nullable=True)
+    sales_amount_gross = Column(Numeric(20, 6), nullable=False, default=0)
+    payment_unit_price = Column(Numeric(20, 6), nullable=True)
+    calculated_payment_unit_price = Column(Numeric(20, 6), nullable=True)
+
+    source_version = Column(String, nullable=False, default="smartstore_store_analytics_query_product_v1")
+    source_file = Column(String, nullable=True)
+    source_file_sha256 = Column(String, nullable=True)
+    collector_job_id = Column(String, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
+
+    __table_args__ = (
+        Index("ix_ss_search_query_product_date", "date"),
+        Index("ix_ss_search_query_product_date_type", "date", "row_type"),
+        Index("ix_ss_search_query_product_no", "channel_product_no"),
+        Index("ix_ss_search_query_product_source", "source"),
+    )
+
+
 
 class TrackedProductKeyword(Base):
     """
@@ -5620,6 +5664,73 @@ def replace_smartstore_search_query_daily_rows(
                 NaverSmartstoreSearchQueryDaily.source == stable_source,
             ).delete(synchronize_session=False)
             session.bulk_insert_mappings(NaverSmartstoreSearchQueryDaily, records)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+    return detail_by_date
+
+
+def replace_smartstore_search_query_product_daily_rows(
+    rows: list[dict],
+    *,
+    store_id: str = "default",
+    source: str = "smartstore_query_upload",
+    source_version: str = "smartstore_store_analytics_query_product_v1",
+    source_file: str | None = None,
+    source_file_sha256: str | None = None,
+    collector_job_id: str | None = None,
+) -> dict[str, int]:
+    """검색어/채널상품 행을 날짜·스토어·source 단위 스냅샷으로 원자적 교체 저장한다."""
+    stable_store_id = str(store_id or "default").strip() or "default"
+    stable_source = str(source or "smartstore_query_upload").strip() or "smartstore_query_upload"
+    grouped: dict[date, list[dict]] = {}
+    for row in rows or []:
+        d = row.get("date")
+        if isinstance(d, date):
+            grouped.setdefault(d, []).append(row)
+    if not grouped:
+        return {}
+
+    records: list[dict] = []
+    detail_by_date: dict[str, int] = {}
+    for d, items in grouped.items():
+        detail_by_date[d.isoformat()] = 0
+        for row in items:
+            row_type = str(row.get("row_type") or "QUERY_DETAIL")
+            if row_type == "QUERY_DETAIL":
+                detail_by_date[d.isoformat()] += 1
+            records.append(
+                {
+                    "store_id": stable_store_id,
+                    "date": d,
+                    "row_type": row_type,
+                    "channel_product_no": str(row.get("channel_product_no") or ""),
+                    "channel_product_name": str(row.get("channel_product_name") or "") or None,
+                    "search_keyword": str(row.get("search_keyword") or ""),
+                    "source": stable_source,
+                    "visit_count": float(row.get("visit_count") or 0),
+                    "payment_count": float(row.get("payment_count") or 0),
+                    "conversion_rate": row.get("conversion_rate"),
+                    "calculated_conversion_rate": row.get("calculated_conversion_rate"),
+                    "sales_amount_gross": float(row.get("sales_amount_gross") or 0),
+                    "payment_unit_price": row.get("payment_unit_price"),
+                    "calculated_payment_unit_price": row.get("calculated_payment_unit_price"),
+                    "source_version": source_version,
+                    "source_file": source_file,
+                    "source_file_sha256": source_file_sha256,
+                    "collector_job_id": collector_job_id,
+                }
+            )
+
+    with SessionLocal() as session:
+        try:
+            session.query(NaverSmartstoreSearchQueryProductDaily).filter(
+                NaverSmartstoreSearchQueryProductDaily.store_id == stable_store_id,
+                NaverSmartstoreSearchQueryProductDaily.date.in_(list(grouped.keys())),
+                NaverSmartstoreSearchQueryProductDaily.source == stable_source,
+            ).delete(synchronize_session=False)
+            session.bulk_insert_mappings(NaverSmartstoreSearchQueryProductDaily, records)
             session.commit()
         except Exception:
             session.rollback()
