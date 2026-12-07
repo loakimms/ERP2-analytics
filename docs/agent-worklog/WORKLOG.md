@@ -5,6 +5,16 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 23:45 · Cursor · Block M2 UI 보완: 구매 키워드 카드 앞면 기준별 상태
+- 상태: 완료 (이 폴더 수정 담당 해제, NAS 단계 대기)
+- 브랜치/커밋: `block-m2-basis-card-face` `68e75bd` → `canonical/main` fast-forward, Registry·이 로그는 다음 커밋(원격 푸시 + `main` fast-forward)
+- 한 일: 사용자 A안 승인. 카드 1개 유지, 검색어/경로·검색어/채널상품 상태(자동 수집 최근 기준일·건수 / 엑셀·수동 업로드 / DB 보유 / 미수집)를 접힌 카드 앞면에 각각 한 줄로 표시. API `purchase_query_basis`(자동 수집과 파일 업로드 분리, 읽기 전용). Candidate `analytics_20261207_234539`(변경 4, UNEXPECTED 0) → 표준 재빌드·승격 → 운영 234539(직전 231324). NAS 최종 배포 대상 = 234539
+- 변경 파일: `api/main.py`, `api/test_purchase_query_product.py`, `web/src/modules/settings/DataCollectionView.tsx`, `...period-collection.test.tsx`, `governance/RESOURCE_REGISTRY.json`
+- 검증: typecheck·verify-host-agent-release PASS(2200), 설정 화면 vitest 83건 통과, vitest 전체·API 전체 신규 실패 0, 증거 3종 234539/68e75bd, DB 건수 전후 동일, 실제 브라우저 접힌 화면·자세히 화면 확인(캡처는 runtime 증거 폴더)
+- 묻지 않고 진행한 결정: 표시 문구·배지 구성, 자동 수집/업로드 구분 기준을 source 값으로 정함
+- 정정·참고: 재빌드 명령은 23:46:38에 정상 완료(DONE)됐으나 실행 도구가 종료 신호를 받지 못해 화면상 대기로 남았고, 사용자가 00:32에 중단함. 운영 상태에는 영향 없음
+- 남은 문제 / 다음 작업: 회사 내부망에서 234539 NAS 통합 배포(백업 → VerifyOnly → 배포 → 엑셀 3개 업로드 → Agent 2200·Worker 확인 → 실제 수집으로 채널상품 '자동 수집 정상' 전환 확인 → NAS 화면 → L2 동기화 검증)
+
 ## 2026-12-07 23:15 · Cursor · 로컬 최종 통합 표준 재빌드 (L2·M·M2 포함)
 - 상태: 완료 (이 폴더 수정 담당 해제, NAS 단계 대기)
 - 브랜치/커밋: 빌드 소스 `canonical/main` `490a0eb`, Registry·이 로그는 다음 커밋(원격 푸시 + `main` fast-forward)
