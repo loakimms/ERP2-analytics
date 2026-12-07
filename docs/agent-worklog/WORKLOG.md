@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-07 23:15 · Cursor · 로컬 최종 통합 표준 재빌드 (L2·M·M2 포함)
+- 상태: 완료 (이 폴더 수정 담당 해제, NAS 단계 대기)
+- 브랜치/커밋: 빌드 소스 `canonical/main` `490a0eb`, Registry·이 로그는 다음 커밋(원격 푸시 + `main` fast-forward)
+- 한 일: 사용자 지시로 최종 통합 릴리스 확정 목적의 표준 재빌드 실행. Candidate `analytics_20261207_231324`(736파일, 변경 0, UNEXPECTED 0) → 재빌드·검증·승격 exit 0 → 운영 `analytics_20261207_231324`(직전 223820). NAS 최종 배포 대상 = 231324
+- 변경 파일: `governance/RESOURCE_REGISTRY.json`, 이 로그 (프로그램 코드 변경 없음)
+- 검증: typecheck·verify-host-agent-release PASS(2200), 증거 3종·lock·기준점 231324/490a0eb, API 1741건 실패 목록 223820 이미지와 동일(신규 0), vitest 실패 27건(기존 기준, web 소스 변경 0), DB 표 112개·구매 표 3개 건수 전후 동일, 수집 메뉴·DB 수집 범위·상품 #1 구매기여도·메뉴 동기화 정책 ON 화면 확인
+- 묻지 않고 진행한 결정: 정리 도구 DryRun만 실행하고 이전 이미지 2세트·lock 사본 14개는 미삭제(이번 작업 자원 아님, HOLD)
+- 남은 문제 / 다음 작업: 회사 내부망에서 231324 NAS 통합 배포(백업 → VerifyOnly → 배포 → 엑셀 3개 업로드 → Agent 2200·Worker 확인 → 실제 수집 → NAS 화면 → L2 동기화 검증)
+
 ## 2026-12-07 23:10 · Cursor · Block M2 최종 Review 반영 (기록만)
 - 상태: 완료 (Block M·M2 로컬 PASS 확정, NAS 단계 대기)
 - 브랜치/커밋: `canonical/main` 이 항목과 같은 커밋
