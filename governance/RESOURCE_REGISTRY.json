@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-07T17:45:00+09:00",
+    "updatedAt":  "2026-12-07T18:00:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -456,6 +456,60 @@
                                                                 "NAS 수집 PC updates 폴더 정리 결과는 그 PC에서만 확인 가능(원격 확인 불가)"
                                                             ]
                                             }
+                   },
+                   {
+                       "block":  "Block L",
+                       "title":  "메뉴 동기화 운영 정상화",
+                       "status":  "CLOSED_WITH_RETENTION",
+                       "registeredAt":  "2026-12-07T17:20:00+09:00",
+                       "closedAt":  "2026-12-07T18:00:00+09:00",
+                       "order":  "사용자 결정: Block K 종료 후 메뉴 동기화를 Block E보다 먼저 진행. 직접 의존성 없음 확인(동기화는 대기 작업 기록을 건드리지 않음)",
+                       "baseline":  "image analytics_20261207_164211 / Host Agent 20261207-1700 (로컬·NAS 동일)",
+                       "precheck":  [
+                                        "수집 메뉴·상품 추적: 키 기준 없는 행만 추가(수정·삭제 없음). 날짜 묶음 표는 대상에 같은 날짜가 있으면 미반영",
+                                        "리뷰·Q\u0026A: NAS 수신 차단(보호). NAS→로컬은 덮어쓰기·키 단위 재기록 - 사용자 확인: 의도된 동작",
+                                        "양방향 맞춤은 로컬 DB에도 기록 → 로컬·NAS 모두 백업",
+                                        "동기화 후 서버가 run_mode=menu_sync SUCCESS 기록과 GFA 전략·콘텐츠 분석 재계산을 자동 수행"
+                                    ],
+                       "backups":  [
+                                       "local D:\\dev\\ERP2-analytics-release-seo-20261130\\_backups\\db\\analytics_master_pre_blockl_menusync_20261207_174032.dump (398,901,059B, TABLE DATA 111, sha256 f8cd23d2…)",
+                                       "nas /volume1/projects/ERP2-Dev/ERP2-analytics/backups/analytics_nas_db_pre_blockl_menusync_20261207_174032.dump (428,866,948B, TABLE DATA 104, sha256 3ac5c46c…)"
+                                   ],
+                       "policy":  {
+                                      "pc":  "개발 PC(로컬) 1대",
+                                      "changedAt":  "2026-12-07 17:46 사용자 관리자 PowerShell 실행(enable-menu-sync-policy.ps1)",
+                                      "finalState":  "enabled 유지 (owner BUILTIN\\Administrators, 사용자 ReadAndExecute, 사용자 쓰기 거부 확인)",
+                                      "approvalEvidence":  "사용자 Block L 실행 지시(현재 승인 PC 정책 ON)",
+                                      "otherPcs":  "NAS 수집 PC 등 변경 없음",
+                                      "revert":  "관리자 PowerShell에서 disable-menu-sync-policy.ps1 (runtime _backups\\blockl_menusync_20261207)"
+                                  },
+                       "run":  {
+                                   "at":  "2026-12-07 17:48:15~17:50:46 KST, 화면 [로컬/NAS DB 맞춤 실행] (사용자 클릭)",
+                                   "menus":  "9개 전체(리뷰·Q\u0026A 포함, 계획은 1개 메뉴 우선이었으나 사용자가 전체 선택) / 기간 2026-11-07~2026-12-07",
+                                   "result":  "ok 200, sync_status SUCCESS, skipped 0, 화면 배너 반영 93,607건(덮어쓴 리뷰 행 포함)",
+                                   "actualInserted":  "로컬 +55,829행, NAS +20,452행 (DB 직접 비교)",
+                                   "deletedOrReduced":  "0 (32개 표 모두 행 수 감소 없음)",
+                                   "parityAfter":  "30개 표 양쪽 차이 0. 남은 차이: naver_commerce_product_sales_daily(로컬만 157/NAS만 21), sales_channel_sku_daily(145/21) - 날짜 묶음 충돌 시 미반영 설계",
+                                   "reviewProtection":  "PASS NAS 리뷰·Q\u0026A 10개 표 17:45 이후 변경 0행, 로컬 전용 리뷰 원문 62·답글 초안 164건 NAS 미전송",
+                                   "agentWorker":  "PASS Agent 31488·Worker 17672 동기화 전후 동일 프로세스, deviceId·apiBaseUrl 동일, 중복 Worker 없음"
+                               },
+                       "findings":  [
+                                        "SECURITY 메뉴 동기화 하위 스크립트 명령줄에 로그인 토큰(-LocalBearerToken/-NasBearerToken) 평문 전달 - 기존 설계, 실행 중에만 존재(Firebase 토큰 약 1시간 만료), 값 미기록. 코드 수정 필요 → 후속",
+                                        "DATA 동기화 SUCCESS 기록의 rows_written이 실제 추가 건수가 아니라 묶음 행 수이고, 기간 전체를 completion_verified로 표시 → 12/07 광고 순위 진단 PARTIAL(양쪽 2,688행)이 수집 화면에서 완료로 보일 수 있음 → 후속",
+                                        "UI 양방향 맞춤 결과 칸이 \"반영할 항목 없음\"으로 표시(실제 반영됨). 응답 결과가 이중 문자열로 감싸져 표 목록을 읽지 못하는 것으로 추정 → 후속",
+                                        "BUNDLE 동기화 묶음 zip 2개(51,952,978B, 리뷰 원문 포함)가 %LOCALAPPDATA%\\ERP2-Analytics-HostAgent\\artifacts\\menu-sync에 남음 - 보존 기간 정책 없음 → 후속"
+                                    ],
+                       "retained":  [
+                                        "runtime _backups\\blockl_menusync_20261207 (비교 스크립트·전후 비교·정책 ON/OFF 스크립트·evidence.json)",
+                                        "위 로컬·NAS DB 백업 2개",
+                                        "artifacts\\menu-sync zip 2개 (적용 데이터 원본, 후속 정책 결정까지)"
+                                    ],
+                       "removed":  [
+                                       "D:\\dev\\ERP2-analytics\\_backups\\blockl_work (임시 작업 폴더)"
+                                   ],
+                       "unverified":  [
+                                          "예약 수집(내일 04:20 이후)과 동기화 SUCCESS 기록의 상호작용, 자동 재수집(H) 판단 영향 - 실제 발생 시 확인(PENDING)"
+                                      ]
                    },
                    {
                        "block":  "Sujata AI knowledge dictionary",
