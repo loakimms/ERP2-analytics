@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-06T22:30:00+09:00",
+    "updatedAt":  "2026-12-07T17:45:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -38,7 +38,7 @@
                                                                                              "postUpdateCollection":  "PASS: 16:08:23 화면에서 요청된 광고 상품 순위 미완료분 재수집(retry_incomplete)을 업데이트된 Worker가 인수, 16:09:04 SUCCESS 저장 14, DB 확인 complete 2688/2688 셀·실패 0·누락 0",
                                                                                              "adRankPartialCause":  "12-07 06:00 예약 실행 PARTIAL: 검색 단위 382/384, 실패 2 (이전 이미지 173803에서 실행)",
                                                                                              "blockHAutoRetryOnNas":  "PENDING: 06:00 부분 수집은 자동 재수집 기능이 없는 이전 이미지에서 발생해 자동 재수집 기록 없음. 16:08 화면 요청 재수집으로 먼저 완료되어 NAS 자동 재수집은 미관찰. 자연 발생 시 확인(강제 장애 금지)",
-                                                                                             "nasOther1":  "배치 분류의 리뷰 답글 자동 초안(review_reply_daily_draft) 추정: 예약 OFF, 마지막 실행 11-23 SUCCESS, 오늘 성공 없음 -> 화면 규칙상 기타",
+                                                                                             "nasOther1":  "배치 분류의 리뷰 답글 자동 초안(review_reply_daily_draft) 추정: 예약 OFF, 마지막 실행 11-23 SUCCESS, 오늘 성공 없음 -\u003e 화면 규칙상 기타",
                                                                                              "localReviewDraftNotCollected":  "로컬 review_reply_daily_draft 예약 OFF(schedule_enabled=false), 마지막 실행 11-14 manual SUCCESS. 오류 아님, 정책상 꺼둔 항목",
                                                                                              "verifiedAt":  "2026-12-07T16:15:00+09:00"
                                                                                          },
@@ -84,16 +84,17 @@
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261206_220226",
-                    "previousImageTag":  "analytics_20261206_202900",
+                    "currentImageTag":  "analytics_20261207_164211",
+                    "previousImageTag":  "analytics_20261206_220226",
                     "nasReferencedTags":  [
+                                              "analytics_20261206_220226",
                                               "analytics_20261206_010528",
                                               "analytics_20261203_173803",
                                               "analytics_20261130_194447"
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "e464837",
+                    "currentImageGitSha":  "d42bd9f",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
@@ -120,7 +121,8 @@
                                             "analytics_20261203_173803",
                                             "analytics_20261206_010528",
                                             "analytics_20261206_202900",
-                                            "analytics_20261206_220226"
+                                            "analytics_20261206_220226",
+                                            "analytics_20261207_164211"
                                         ]
                            },
     "blocks":  [
@@ -272,7 +274,7 @@
                                          }
                                      ],
                        "verification":  {
-                                            "adRankRetryIncomplete_20261206":  "PASS - 수집현황 0383/0384 -> 0384/0384, failed 7행만 교체, 기존 2681행 수집시각 불변, 재수집 대상 0",
+                                            "adRankRetryIncomplete_20261206":  "PASS - 수집현황 0383/0384 -\u003e 0384/0384, failed 7행만 교체, 기존 2681행 수집시각 불변, 재수집 대상 0",
                                             "storeVisitMissingOnly_20261205":  "PASS - 12-05만 대상, DAILY_TOTAL 1 + PATH_DETAIL 30 저장, 10-07~12-04 1473행 지문 불변",
                                             "sourceDateNotOpenRealRecord":  "PASS - 12-06 07:05 실제 실패 기록(pick_from/pick_to date_disabled)을 all_failed_not_open=True로 판정",
                                             "autoRetrySchedulerLive":  "PASS (로컬) - 2026-12-07 광고 순위 06:00 PARTIAL 0383/0384 → 예정 07:52(PC 꺼짐 07:40~08:20) → 켜진 뒤 08:32 auto_retry SUCCESS 7행, 재수집 대상 0 (0384/0384)",
@@ -379,7 +381,7 @@
                    {
                        "block":  "Block K",
                        "title":  "Host Agent 업데이트 및 설치 자원 생명주기 개선",
-                       "status":  "REGISTERED_FOLLOW_UP",
+                       "status":  "CLOSED_WITH_RETENTION",
                        "registeredAt":  "2026-12-06T22:15:00+09:00",
                        "scope":  [
                                      "예약 업데이트 작업 한글 경로 오류 및 exit 64 원인 조사",
@@ -392,7 +394,8 @@
                        "constraints":  [
                                            "기존 다운그레이드 방지 장치 유지",
                                            "현재 설치본·Rollback 자료·진행 중 업데이트 파일 보호",
-                                           "등록만 함: 신규 구현·설치 파일 일괄 삭제 금지(원인 확인 전)"
+                                           "등록만 함: 신규 구현·설치 파일 일괄 삭제 금지(원인 확인 전)",
+                                           "2026-12-07 사용자 Block K 통합 실행 승인으로 구현·배포·updates 정리 진행"
                                        ],
                        "investigation_20261207":  {
                                                       "exit64RootCause":  "CONFIRMED - 설치본이 run-host-agent-updater.cmd를 UTF-8(BOM 없음)로 쓰고(Write-TextUtf8NoBom), 예약 작업의 cmd는 OEM 코드페이지 949로 읽어 사용자 폴더 한글 경로가 깨짐 → pwsh -File 대상 없음 → exit 64. 재현 확인. 3b62c1d(2026-11-19, schtasks 261자 제한 회피용 cmd 래퍼) 이후 발생, NAS 현재 설치본(20261203-1330)에도 동일",
@@ -405,7 +408,54 @@
                                                                               "Agent 교체 전까지 G·D2·J의 Agent 측 개선은 적용되지 않음(서버 측 판정만 적용)"
                                                                           ],
                                                       "conclusion":  "Block K는 NAS 배포의 차단 요인이 아님. 최소 수정 후보: cmd 경로를 %LOCALAPPDATA% 기준 ASCII로 기록, self-update 거절 시 내려받은 파일 삭제·다운그레이드 요청은 내려받기 전 거절"
-                                                  }
+                                                  },
+                       "closure_20261207":  {
+                                                "closedAt":  "2026-12-07T17:45:00+09:00",
+                                                "sourceCommit":  "d42bd9f (canonical/main fast-forward, branch feature/host-agent-update-lifecycle-k)",
+                                                "hostAgent":  "2026.12.07-update-lifecycle-k / 20261207-1700 (UI 요구·installer bundled·embedded·서버 허용 목록 일치, verify-host-agent-release ok)",
+                                                "changes":  [
+                                                                "K-01 예약 업데이트 cmd: 사용자 폴더를 %LOCALAPPDATA%/%USERPROFILE% 변수로 기록(ASCII), 비ASCII 남으면 chcp 65001, Start-Process -File 경로 따옴표 처리",
+                                                                "K-02 화면: Agent가 화면보다 최신이면 자동 업데이트 요청 안 함 / Agent: 낮은 버전·같은 버전 요청을 내려받기 전에 거절·생략",
+                                                                "K-03 진행 중 업데이트 15분 보호(update_in_progress), 예약 업데이트 64KB 사전 버전 확인",
+                                                                "K-04 거절·실패한 임시 설치 파일·helper 삭제",
+                                                                "K-05/K-06 updates 보존 정책: 현재+직전 2세대 유지, 60분 미만·사용 중·판독 불가 보호, 기본 DryRun(/updates/retention), Agent 시작 시 자동 적용, updates-retention.log"
+                                                            ],
+                                                "candidate":  "analytics_20261207_164211 (BASELINE_UNCHANGED=729, APPROVED_MODIFIED=6, UNEXPECTED=0), 표준 재빌드 VERIFY PASS → 로컬 승격·baseline freeze",
+                                                "tests":  [
+                                                              "API unittest 1745건: 변경 전(HEAD)과 동일 결과(실패 31·오류 33 모두 기존), 신규 실패 0",
+                                                              "vitest 관련 3파일: 실패 3건 모두 기존(hostAgentConfig 2, hostAgentRelease 1), MenuSync fixture 수정 후 PASS",
+                                                              "typecheck PASS, collector-intent(D2) ALL PASS, nas-host-access·menu-sync PASS, test-public-host-agent-launchers 실패는 변경 전에도 동일(기존 문구 누락)",
+                                                              "격리 시험: 한글·공백 경로 예약 업데이트, 사전 확인, 다운그레이드 거절, 동시 요청 1회 다운로드, 보존 정리 DryRun=Apply 일치"
+                                                          ],
+                                                "localVerification":  {
+                                                                          "selfUpdate":  "PASS 2300→1700 16:43:46 요청, 16:43:57 새 Agent, Worker는 Agent 자식으로 자동 복구, deviceId·apiBaseUrl 동일, 명령줄 토큰 없음, 서버 jobs/next 200",
+                                                                          "exit64":  "PASS 실제 예약 작업 LastTaskResult 64(16:35) → 0(16:44:36), 로그 latest … (precheck), cmd 비ASCII 0바이트. 11-27 이후 첫 성공",
+                                                                          "staleRequest":  "PASS 실제 Agent: 2300 요청 400 downgrade_not_allowed, 1700 요청 202 already_current, 파일 증가 0",
+                                                                          "retention":  "PASS Agent 시작 자동 적용: 143개 186,888,031B → 8개 6,741,492B, 삭제 138개 182,422,919B, hold 0"
+                                                                      },
+                                                "nasDeployment":  {
+                                                                      "backup":  "/volume1/projects/ERP2-Dev/ERP2-analytics/backups/analytics_nas_db_pre_164211_deploy_20261207_164655.dump (428,866,948B, TABLE DATA 104, sha256 97b003e7…)",
+                                                                      "verifyOnly":  "PASS (FORWARD 220226→164211, LOCAL VERIFIED, 코드 일치, NAS 가이드 06061354ddb3)",
+                                                                      "deploy":  "PASS releases\\_nas_deploys\\analytics_20261207_164211__20261207_165145.json, 재빌드 없음",
+                                                                      "compare":  "CODE MATCH, IMAGE MATCH, POLICY DIFFERENT(NAS 승인 가이드 설계상 차이)",
+                                                                      "nasPcHostAgent":  "PASS 17:05 수집 메뉴 진입 시 화면 자동 업데이트(사용자 화면 확인: 요구·Agent·Worker 20261207-1700 일치), 기기 식별값 해시 1개 유지(40분 240회)",
+                                                                      "nasPcScheduledUpdater":  "PASS 17:15·17:37 설치 파일 앞 64KB만 요청(206) = 새 예약 업데이트 사전 확인 동작. 17:19 전체 다운로드 1건은 요청 주체 미확인"
+                                                                  },
+                                                "retained":  [
+                                                                 "runtime _backups\\blockk_local_promotion_20261207 (snapshot 스크립트·rebuild·NAS 로그·시험 결과·evidence.json)",
+                                                                 "releases\\_candidates\\analytics_20261207_164211 (CURRENT) / analytics_20261206_220226 (PREVIOUS, NAS 직전)",
+                                                                 "NAS DB 백업 analytics_nas_db_pre_164211_deploy_20261207_164655.dump",
+                                                                 "git branch feature/host-agent-update-lifecycle-k (canonical/main 포함, 다음 Block 시작 시 -d 가능)"
+                                                             ],
+                                                "removed":  [
+                                                                "D:\\dev\\ERP2-analytics\\_backups\\blockk_work (임시 시험·조립 폴더)",
+                                                                "D:\\dev\\ERP2-analytics\\_backups\\blockk_cand_work",
+                                                                "시험용 Docker 컨테이너(--rm, label erp2.block=K) 잔존 0"
+                                                            ],
+                                                "pending":  [
+                                                                "NAS 수집 PC updates 폴더 정리 결과는 그 PC에서만 확인 가능(원격 확인 불가)"
+                                                            ]
+                                            }
                    },
                    {
                        "block":  "Sujata AI knowledge dictionary",
