@@ -19181,11 +19181,17 @@ PURCHASE_SEARCH_QUERY_BASIS_BY_TABLE = {
     PURCHASE_SEARCH_QUERY_PRODUCT_TABLE: "product",
 }
 PURCHASE_SEARCH_QUERY_BASIS_ORDER = ("path", "product")
+# 스마트스토어 검색어 성과 화면이 한 번에 조회·엑셀로 받을 수 있는 최대 기간(시작일·종료일 포함).
+PURCHASE_SEARCH_QUERY_MAX_RANGE_DAYS = 60
 
 
-def _purchase_keywords_cdp_url(target_date: date, bases: list[str] | tuple[str, ...] | None = None) -> str:
+def _purchase_keywords_cdp_url(
+    target_date: date,
+    bases: list[str] | tuple[str, ...] | None = None,
+    date_to: date | None = None,
+) -> str:
     # Host Agent reads the date range from the hash query and applies/extracts the visible seller-center report.
-    url = search_query_cdp_url(target_date, target_date)
+    url = search_query_cdp_url(target_date, date_to or target_date)
     wanted = [b for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER if b in set(bases or ())]
     if wanted:
         # 이 값이 없는 이전 Agent는 두 기준을 모두 받으므로, 생략해도 누락은 생기지 않는다.
@@ -19204,6 +19210,47 @@ def _purchase_keywords_missing_bases_by_date(missing_by_table: dict[str, list[da
     return {d: [b for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER if b in bases] for d, bases in out.items()}
 
 
+def _purchase_keywords_query_ranges(
+    missing_bases: dict[date, list[str]], max_days: int = PURCHASE_SEARCH_QUERY_MAX_RANGE_DAYS
+) -> list[tuple[date, date, list[str]]]:
+    """기준마다 이어진 부족 날짜를 최대 max_days일 기간으로 묶는다.
+
+    이미 저장된 날짜를 사이에 두고 기간을 잇지 않는다(저장된 날짜를 다시 받아 덮어쓰지 않기 위해).
+    두 기준의 기간이 같으면 한 주소로 합쳐 같은 화면에서 이어 받게 한다.
+    """
+    span = max(1, int(max_days))
+    by_range: dict[tuple[date, date], set[str]] = {}
+    for basis in PURCHASE_SEARCH_QUERY_BASIS_ORDER:
+        days = sorted(d for d, bases in (missing_bases or {}).items() if basis in (bases or ()))
+        start: date | None = None
+        prev: date | None = None
+        for day in days:
+            if start is not None and prev is not None and day == prev + timedelta(days=1) and (day - start).days < span:
+                prev = day
+                continue
+            if start is not None and prev is not None:
+                by_range.setdefault((start, prev), set()).add(basis)
+            start = day
+            prev = day
+        if start is not None and prev is not None:
+            by_range.setdefault((start, prev), set()).add(basis)
+    return [
+        (d0, d1, [b for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER if b in bases])
+        for (d0, d1), bases in sorted(by_range.items())
+    ]
+
+
+def _purchase_query_result_dates(metrics: dict) -> list[str]:
+    """결과 1건이 다룬 날짜 전체. 기간으로 받은 결과는 시작일~종료일의 모든 날짜를 돌려준다."""
+    d0 = _collection_parse_date(metrics.get("date_from"))
+    if d0 is None:
+        return []
+    d1 = _collection_parse_date(metrics.get("date_to")) or d0
+    if d1 < d0 or (d1 - d0).days >= 366:
+        d1 = d0
+    return [(d0 + timedelta(days=i)).isoformat() for i in range((d1 - d0).days + 1)]
+
+
 def _purchase_query_basis_results(results: list) -> dict[str, dict]:
     """Host Agent 결과를 기준별 성공 날짜·실패 날짜·저장 건수로 나눈다. 한 기준의 실패가 다른 기준 결과를 가리지 않게 한다."""
     out: dict[str, dict] = {
@@ -19216,23 +19263,25 @@ def _purchase_query_basis_results(results: list) -> dict[str, dict]:
         if basis not in out:
             continue
         bucket = out[basis]
-        ymd = str(metrics.get("date_from") or "").strip()
+        ymds = _purchase_query_result_dates(metrics)
         error = str(getattr(item, "error", None) or metrics.get("error") or "").strip()
         upload = metrics.get("upload_response") if isinstance(metrics.get("upload_response"), dict) else None
         if not getattr(item, "ok", False) or error or upload is None:
-            if ymd and ymd not in bucket["failed_dates"]:
-                bucket["failed_dates"].append(ymd)
+            for ymd in ymds:
+                if ymd not in bucket["failed_dates"]:
+                    bucket["failed_dates"].append(ymd)
             if error and error not in bucket["errors"] and len(bucket["errors"]) < 5:
                 bucket["errors"].append(error[:200])
             continue
-        if ymd and ymd not in bucket["succeeded_dates"]:
-            bucket["succeeded_dates"].append(ymd)
+        for ymd in ymds:
+            if ymd not in bucket["succeeded_dates"]:
+                bucket["succeeded_dates"].append(ymd)
         try:
             bucket["saved_rows"] += int(upload.get("inserted_total") or 0)
         except Exception:
             pass
-        if upload.get("no_data_report") is True and ymd:
-            bucket["no_data_dates"].append(ymd)
+        if upload.get("no_data_report") is True:
+            bucket["no_data_dates"].extend(ymds)
     for bucket in out.values():
         # 같은 날짜가 재시도 끝에 성공했으면 실패 목록에서 뺀다.
         bucket["failed_dates"] = sorted(d for d in bucket["failed_dates"] if d not in bucket["succeeded_dates"])
@@ -21522,9 +21571,11 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
                 _collection_purchase_keyword_missing_by_table(db, date_from, effective_to, raise_errors=True)
             )
         dates = [d for d in dates if missing_bases.get(d)]
-        urls = [_purchase_keywords_cdp_url(d, missing_bases[d]) for d in dates]
+        ranges = _purchase_keywords_query_ranges({d: missing_bases[d] for d in dates})
+        urls = [_purchase_keywords_cdp_url(d0, bases, d1) for d0, d1, bases in ranges]
         bases_by_date = {d.isoformat(): missing_bases[d] for d in dates}
         basis_day_counts = {b: sum(1 for d in dates if b in missing_bases[d]) for b in PURCHASE_SEARCH_QUERY_BASIS_ORDER}
+        query_ranges = [{"date_from": d0.isoformat(), "date_to": d1.isoformat(), "bases": bases} for d0, d1, bases in ranges]
         if not urls:
             return {
                 "queued": False,
@@ -21541,7 +21592,7 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
                 date_from=date_from.isoformat(),
                 date_to=effective_to.isoformat(),
                 created_by_device_id=collector_device_id,
-                params={"bases_by_date": bases_by_date},
+                params={"bases_by_date": bases_by_date, "query_ranges": query_ranges},
             )
         )
         return {
@@ -21549,6 +21600,7 @@ def _collection_execute_task(task_id: str, payload: CollectionRunPayload, *, req
             "collector_job": job,
             "bases_by_date": bases_by_date,
             "basis_day_counts": basis_day_counts,
+            "query_ranges": query_ranges,
             "date_from": date_from.isoformat(),
             "date_to": effective_to.isoformat(),
             "requested_date_to": date_to.isoformat(),

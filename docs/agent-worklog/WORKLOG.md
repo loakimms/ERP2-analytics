@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-08 11:30 · Cursor · Block M4 구매 키워드 최대 60일 기간 수집
+- 상태: 완료(코드·검증) / 재빌드·승격·NAS 배포는 승인 대기
+- 브랜치/커밋: `block-m4-purchase-query-60day` → `canonical/main` fast-forward (원격 푸시 + `main` fast-forward)
+- 한 일: 부족 날짜를 1일씩 받지 않고, 기준(검색어/경로·검색어/채널상품)마다 이어진 부족 날짜를 최대 60일(시작·종료일 포함) 기간으로 묶어 작업 주소를 만든다(`_purchase_keywords_query_ranges`). 이미 저장된 날짜를 사이에 두고는 잇지 않아 저장 자료를 다시 받지 않는다. 두 기준 기간이 같으면 한 주소로 합침. 기간 결과의 성공·실패 날짜를 기간 전체 날짜로 집계(`_purchase_query_result_dates`). 작업 응답·params에 `query_ranges` 추가. 화면 안내 문구에 60일 묶음 설명 추가. Host Agent는 이미 기간 지정·파일 기간 검사·기간 업로드를 지원해 변경 없음(0100 유지)
+- 변경 파일: `api/main.py`, `api/test_purchase_query_product.py`, `web/src/modules/settings/DataCollectionView.tsx`, `...period-collection.test.tsx`
+- 검증: 구매 키워드 API 32건 OK(신규 2건: 60일·저장 날짜 분할, 기간 결과 날짜 집계), API 전체 1801건 실패 목록 = 변경 전 1799건 실패 목록(신규 실패 0), 설정 화면 vitest 7건 통과, typecheck PASS, verify-host-agent-release PASS(0100). 실제 스마트스토어 60일 기간 내려받기는 미실행(PENDING)
+- 묻지 않고 진행한 결정: 저장된 날짜를 사이에 둔 부족 구간은 잇지 않음(덮어쓰기 방지), 기준별로 따로 묶음
+- 남은 문제 / 다음 작업: 승인 시 Candidate → 표준 재빌드·로컬 승격 → NAS DB 백업 → `-LocalRelease -VerifyOnly` → NAS 배포 → NAS 다음 수집에서 60일 기간 내려받기 실제 확인
+
 ## 2026-12-08 10:30 · Cursor · NAS 배포 analytics_20261208_010857 (L2·M·M2·M3)
 - 상태: 완료 (후속 자료 반영·수집 PC 업데이트 PENDING)
 - 브랜치/커밋: `canonical/main` (Registry·이 로그만, 코드 변경 없음)

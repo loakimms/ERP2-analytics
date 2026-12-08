@@ -3582,7 +3582,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 												<span style={{ fontSize: 12, color: '#86efac', fontWeight: 900 }}>누락 날짜만 수집(고정)</span>
 											</div>
 											<div style={{ fontSize: 12, color: rangeProblem ? '#fcd34d' : '#94a3b8', lineHeight: 1.5 }}>
-												{rangeProblem || '검색어/경로와 검색어/채널상품은 날짜마다 따로 확인해 비어 있는 기준만 받습니다. 이미 저장된 기준은 다시 받지 않고, 한 기준이 실패해도 다른 기준은 계속 받습니다. 스마트스토어 화면에서 아직 비활성일 수 있는 최근 날짜는 제외합니다.'}
+												{rangeProblem || '검색어/경로와 검색어/채널상품은 날짜마다 따로 확인해 비어 있는 기준만 받습니다. 비어 있는 날짜가 이어지면 최대 60일씩 묶어 한 번에 받습니다. 이미 저장된 기준은 다시 받지 않고, 한 기준이 실패해도 다른 기준은 계속 받습니다. 스마트스토어 화면에서 아직 비활성일 수 있는 최근 날짜는 제외합니다.'}
 											</div>
 										</div>
 									);

@@ -1,5 +1,5 @@
 import unittest
-from datetime import date
+from datetime import date, timedelta
 
 from test_purchase_query_report import SAMPLE_ROWS, XLSX_MIME, _xlsx
 
@@ -345,11 +345,51 @@ class PurchaseQueryBasisIndependentCollectionTest(unittest.TestCase):
         self.assertEqual(out["basis_day_counts"], {"path": 2, "product": 2})
         self.assertEqual(len(created), 1)
         urls = created[0].urls
-        self.assertEqual(len(urls), 3)
-        self.assertTrue(urls[0].endswith("analyticsQueryDateFrom=2026-11-10&analyticsQueryDateTo=2026-11-10&analyticsQueryBases=path"))
-        self.assertTrue(urls[1].endswith("&analyticsQueryBases=path,product"))
-        self.assertTrue(urls[2].endswith("&analyticsQueryBases=product"))
-        self.assertEqual(created[0].params, {"bases_by_date": out["bases_by_date"]})
+        # 기준마다 이어진 부족 날짜를 한 기간으로 받는다: 경로 11-10~11-11, 채널상품 11-11~11-12
+        self.assertEqual(len(urls), 2)
+        self.assertTrue(urls[0].endswith("analyticsQueryDateFrom=2026-11-10&analyticsQueryDateTo=2026-11-11&analyticsQueryBases=path"))
+        self.assertTrue(urls[1].endswith("analyticsQueryDateFrom=2026-11-11&analyticsQueryDateTo=2026-11-12&analyticsQueryBases=product"))
+        self.assertEqual(
+            out["query_ranges"],
+            [
+                {"date_from": "2026-11-10", "date_to": "2026-11-11", "bases": ["path"]},
+                {"date_from": "2026-11-11", "date_to": "2026-11-12", "bases": ["product"]},
+            ],
+        )
+        self.assertEqual(created[0].params, {"bases_by_date": out["bases_by_date"], "query_ranges": out["query_ranges"]})
+
+    def test_query_ranges_split_at_60_days_and_saved_dates(self) -> None:
+        import main
+
+        start = date(2026, 8, 1)
+        days = [start + timedelta(days=i) for i in range(130)]
+        saved_gap = start + timedelta(days=100)
+        missing = {d: ["path", "product"] for d in days if d != saved_gap}
+        missing[start + timedelta(days=129)] = ["product"]
+        ranges = main._purchase_keywords_query_ranges(missing)
+        self.assertEqual(
+            [(a.isoformat(), b.isoformat(), bases) for a, b, bases in ranges],
+            [
+                ("2026-08-01", "2026-09-29", ["path", "product"]),
+                ("2026-09-30", "2026-11-08", ["path", "product"]),
+                ("2026-11-10", "2026-12-07", ["path"]),
+                ("2026-11-10", "2026-12-08", ["product"]),
+            ],
+        )
+        for a, b, _ in ranges:
+            self.assertLessEqual((b - a).days + 1, main.PURCHASE_SEARCH_QUERY_MAX_RANGE_DAYS)
+
+    def test_basis_results_count_every_date_of_a_range(self) -> None:
+        import main
+
+        item = main.PageMetricsCollectorResultItem
+        results = [
+            item(url="u1", ok=True, metrics={"date_from": "2026-11-01", "date_to": "2026-11-03", "basis": "path", "upload_response": {"inserted_total": 9}}),
+            item(url="u2", ok=False, error="excel_download_not_started", metrics={"date_from": "2026-11-01", "date_to": "2026-11-02", "basis": "product"}),
+        ]
+        out = main._purchase_query_basis_results(results)
+        self.assertEqual(out["path"]["succeeded_dates"], ["2026-11-01", "2026-11-02", "2026-11-03"])
+        self.assertEqual(out["product"]["failed_dates"], ["2026-11-01", "2026-11-02"])
 
     def test_all_complete_queues_nothing(self) -> None:
         self._upload(SAMPLE_ROWS, basis="path", date_from="2026-11-09", date_to="2026-11-09")

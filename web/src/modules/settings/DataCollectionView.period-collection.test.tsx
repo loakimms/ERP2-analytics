@@ -228,6 +228,7 @@ describe('DataCollectionView period collection contracts', () => {
 		expect(within(card).getByTestId('purchase-query-basis-rows').textContent).toBe('기준별 저장: 검색어/경로 12건 · 검색어/채널상품 미저장');
 		expect(card.textContent).toContain('(검색어/경로 완료 · 검색어/채널상품 2일)');
 		expect(card.textContent).toContain('검색어/경로와 검색어/채널상품은 날짜마다 따로 확인해 비어 있는 기준만 받습니다.');
+		expect(card.textContent).toContain('비어 있는 날짜가 이어지면 최대 60일씩 묶어 한 번에 받습니다.');
 	});
 
 	it('구매키워드 카드 앞면에 두 기준 상태를 접지 않고 각각 한 줄로 보여 주며, 엑셀 자료를 자동 수집으로 표시하지 않는다', async () => {
