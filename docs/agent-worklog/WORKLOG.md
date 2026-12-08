@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-08 12:50 · Claude Code · Block M4 로컬 승격 사후 기록 (analytics_20261208_114055)
+- 상태: 완료(기록) / NAS 실제 배포는 승인 대기
+- 브랜치/커밋: `canonical/main` (Registry·이 로그만, 코드 변경 없음) → 원격 푸시 + `main` fast-forward
+- 한 일: 11:30 항목 이후 Block M4 Candidate `analytics_20261208_114055`(64ecd63, 변경 4, UNEXPECTED 0) 생성 → 표준 재빌드·검증·승격(REBUILD_EXIT=0, 11:41) → NAS `-LocalRelease -VerifyOnly` PASS(11:49)까지 실행됐으나 Registry·로그 기록이 빠져 있어 운영 폴더 증거(`_backups\blockm4_promotion_20261208`)로 확인 후 기록
+- 변경 파일: `governance/RESOURCE_REGISTRY.json`(runtime current 114055·previous 010857·gitSha 64ecd63, 보호 태그 추가, Block M4 항목 신규), 이 로그
+- 검증: 증거 3종 12:41 재확인(컨테이너·`/version.json`·`/api/version` = 114055 / 64ecd63), master lock·운영 기준점 114055(previous 010857), VerifyOnly 로그 NAS lock 010857 → 114055 FORWARD. Registry JSON 유효. 실제 60일 기간 내려받기는 미실행(PENDING)
+- 묻지 않고 진행한 결정: 새 재빌드는 하지 않음(이미 승격됨). 저장소의 오래된 미추적 파일(10~12월 다른 Block 문서·코드, `nas_deploy_files_*`의 Firebase admin env 포함)은 이번 작업과 무관해 커밋하지 않음
+- 남은 문제 / 다음 작업: (승인 필요) 회사 내부망에서 NAS DB 백업 → `-LocalRelease -VerifyOnly` 재확인 → 114055 NAS 배포 → NAS 다음 구매 키워드 수집에서 60일 기간 확인. M3 PENDING(채널상품 엑셀 NAS 반영, 수집 PC Agent 0100)도 유지
+
 ## 2026-12-08 11:30 · Cursor · Block M4 구매 키워드 최대 60일 기간 수집
 - 상태: 완료(코드·검증) / 재빌드·승격·NAS 배포는 승인 대기
 - 브랜치/커밋: `block-m4-purchase-query-60day` → `canonical/main` fast-forward (원격 푸시 + `main` fast-forward)

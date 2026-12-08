@@ -121,8 +121,8 @@
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261208_010857",
-                    "previousImageTag":  "analytics_20261208_010231",
+                    "currentImageTag":  "analytics_20261208_114055",
+                    "previousImageTag":  "analytics_20261208_010857",
                     "nasReferencedTags":  [
                                               "analytics_20261208_010857",
                                               "analytics_20261207_164211",
@@ -133,7 +133,7 @@
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "d464e09",
+                    "currentImageGitSha":  "64ecd63",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
@@ -168,7 +168,8 @@
                                             "analytics_20261207_231324",
                                             "analytics_20261207_234539",
                                             "analytics_20261208_010231",
-                                            "analytics_20261208_010857"
+                                            "analytics_20261208_010857",
+                                            "analytics_20261208_114055"
                                         ]
                            },
     "blocks":  [
@@ -851,6 +852,44 @@
                                        "PENDING 실제 스마트스토어 기준별 수집 확인(기준별 성공·실패 기록, 마지막 자동 수집 줄 표시)",
                                        "PENDING 경로 기준 과거 내려받기 가능 여부 확인 (참고: NAS 검색어/경로 표는 07-14부터 보유)",
                                        "PENDING Block M3 종료 기록"
+                                   ]
+                   },
+                   {
+                       "block":  "Block M4",
+                       "title":  "구매 키워드 부족 날짜를 기준별 최대 60일 기간으로 묶어 수집",
+                       "status":  "LOCAL_PROMOTED",
+                       "statusNote":  "로컬 운영 analytics_20261208_114055 승격 완료(2026-12-08 11:41), NAS -LocalRelease -VerifyOnly PASS(11:49). NAS 실제 배포는 승인 대기",
+                       "registeredAt":  "2026-12-08T11:30:00+09:00",
+                       "recordedAt":  "2026-12-08T12:50:00+09:00 (Claude Code가 운영 폴더 증거로 사후 기록)",
+                       "purpose":  "부족 날짜를 1일씩 받지 않고 기준(검색어/경로·검색어/채널상품)마다 이어진 부족 날짜를 최대 60일 기간으로 묶어 요청. 저장된 날짜를 사이에 두고는 잇지 않음",
+                       "source":  {
+                                      "branch":  "block-m4-purchase-query-60day (canonical/main fast-forward)",
+                                      "commits":  [
+                                                      "64ecd63 기준별 최대 60일 기간 수집"
+                                                  ],
+                                      "hostAgent":  "변경 없음 2026.12.08-query-basis-m3 / 20261208-0100"
+                                  },
+                       "candidates":  [
+                                          "analytics_20261208_114055 (64ecd63): BASELINE_UNCHANGED 732, APPROVED_MODIFIED 4, UNEXPECTED 0, base 010857"
+                                      ],
+                       "productionImage":  "analytics_20261208_114055 (직전 010857)",
+                       "nasDeployTarget":  "analytics_20261208_114055 (NAS 현재 010857 → FORWARD). NAS 배포 때 신규 빌드 없음",
+                       "verification":  [
+                                            "PASS (개발 단계, worklog 11:30) 구매 키워드 API 32건, API 전체 신규 실패 0, 설정 화면 vitest 7건, typecheck, verify-host-agent-release 0100",
+                                            "PASS 표준 재빌드·검증·승격 REBUILD_EXIT=0, VERIFY_OK, 기준점 freeze 11:41:42",
+                                            "PASS 증거 3종(12:41 재확인): 컨테이너 analytics-master-web/api = analytics_20261208_114055, /version.json·/api/version gitSha 64ecd63, master lock 114055",
+                                            "PASS NAS -LocalRelease -VerifyOnly: LOCAL VERIFIED 114055, canonical 736파일 = 64ecd63, NAS lock 010857 → 114055 FORWARD, 롤백 이미지·Firebase admin env·DB 백업 존재, NAS 쓰기 없음",
+                                            "PENDING 실제 스마트스토어 60일 기간 내려받기"
+                                        ],
+                       "evidence":  "runtime _backups\\blockm4_promotion_20261208 (create-snapshot 스크립트·로그, rebuild.log, nas_verifyonly.log, tag.txt, 승격 전 backup)",
+                       "retained":  [
+                                        "releases\\_candidates\\analytics_20261208_114055 - 현재 운영 기준(삭제 금지), analytics_20261208_010857 - 직전 운영·NAS 현재(삭제 금지)",
+                                        "runtime _backups\\blockm4_promotion_20261208 - 운영 이력"
+                                    ],
+                       "pending":  [
+                                       "PENDING(승인 필요) 회사 내부망에서 NAS DB 백업 → -LocalRelease -VerifyOnly 재확인 → 114055 NAS 배포",
+                                       "PENDING NAS 다음 구매 키워드 수집에서 60일 기간 내려받기 실제 확인",
+                                       "PENDING Block M4 종료 기록"
                                    ]
                    }
                ],
