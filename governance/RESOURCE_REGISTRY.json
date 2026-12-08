@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-08T10:30:00+09:00",
+    "updatedAt":  "2026-12-08T16:20:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -121,9 +121,10 @@
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261208_114055",
-                    "previousImageTag":  "analytics_20261208_010857",
+                    "currentImageTag":  "analytics_20261208_143010",
+                    "previousImageTag":  "analytics_20261208_114055",
                     "nasReferencedTags":  [
+                                              "analytics_20261208_143010",
                                               "analytics_20261208_114055",
                                               "analytics_20261208_010857",
                                               "analytics_20261207_164211",
@@ -134,7 +135,7 @@
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "64ecd63",
+                    "currentImageGitSha":  "101ee5c",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
@@ -170,7 +171,8 @@
                                             "analytics_20261207_234539",
                                             "analytics_20261208_010231",
                                             "analytics_20261208_010857",
-                                            "analytics_20261208_114055"
+                                            "analytics_20261208_114055",
+                                            "analytics_20261208_143010"
                                         ]
                            },
     "blocks":  [
@@ -901,6 +903,62 @@
                        "cleanup":  [
                                        "REMOVED 임시 시험 폴더 %TEMP%\\m4_api_baseline, 시험 컨테이너는 --rm",
                                        "작업 브랜치 block-m4-purchase-query-60day = canonical/main에 포함(보존, 로컬 브랜치)"
+                                   ]
+                   },
+                   {
+                       "block":  "Block L3",
+                       "title":  "메뉴 동기화 성능 및 대용량 처리 개선 (차이 나는 자료만, 최대 30일 구간 자동 분할)",
+                       "status":  "CLOSED_WITH_RETENTION",
+                       "statusNote":  "로컬 운영 analytics_20261208_143010 승격(14:31) → NAS 배포 완료(14:39:15, 114055 → 143010 FORWARD) → 실제 메뉴 동기화 3회 확인(15:54 최근 7일, 16:09 08-01~10-29 3구간, 16:12 최근 7일 재실행 반영 0). 보존 자산은 retained 참조",
+                       "registeredAt":  "2026-12-08T13:30:00+09:00",
+                       "purpose":  "12-08 13:02 NAS api 메모리 고갈(234만 행 전체 묶기) 재발 방지. DB 안에서 표·날짜(·묶음)별 건수와 키 지문을 계산해 비교하고 차이 나는 날짜만 보냄. 기간은 최대 30일 구간으로 자동 분할, 묶음은 행 수 상한(기본 50,000)으로 추가 분할, 구간별 진행 표시와 실패 구간부터 재개, 날짜 없는 메뉴는 1회 처리",
+                       "source":  {
+                                      "branch":  "block-l3-menu-sync-gap (canonical/main 병합)",
+                                      "commits":  [
+                                                      "101ee5c 차이만 보내는 메뉴 동기화(30일 구간·지문 요약·행 상한 묶음·진행/재개·결과 화면 정리)"
+                                                  ],
+                                      "hostAgent":  "2026.12.08-menu-sync-l3 / 20261208-1500 (이전 2026.12.08-query-basis-m3 / 20261208-0100)"
+                                  },
+                       "candidates":  [
+                                          "analytics_20261208_143010 (101ee5c): BASELINE_UNCHANGED 727, APPROVED_NEW 2, APPROVED_MODIFIED 9, UNEXPECTED 0, base 114055"
+                                      ],
+                       "productionImage":  "analytics_20261208_143010 (직전 114055)",
+                       "nasDeployTarget":  "analytics_20261208_143010 (NAS 직전 114055 → FORWARD). NAS 배포 때 신규 빌드 없음",
+                       "verification":  [
+                                            "PASS 동기화 스크립트 시험 17/17 (실패 구간 중단·재개, 행 상한, 2,520행 날짜 분할, 묶음 단위, 날짜 없는 자료, 차이 없음, 보호 메뉴, 정책 충돌 재전송 없음, 큰 묶음 HOLD)",
+                                            "PASS API 메뉴 동기화 시험 56건 OK, API 전체 실패 목록 = 변경 전과 동일(신규 실패 0)",
+                                            "PASS Web typecheck, vitest 메뉴 동기화 18/18, verify-host-agent-release(설치 파일 내장 스크립트 = 원본)",
+                                            "PASS 표준 재빌드·검증·승격·기준점 freeze, 증거 3종(컨테이너·/version.json·/api/version) = 143010, master lock 143010",
+                                            "PASS 로컬 Host Agent 20261208-1500 자체 업데이트, /menu-sync/progress 응답, Worker POLLING·deviceId 유지, 설치 스크립트 = 원본",
+                                            "PASS NAS DB 백업 analytics_nas_db_pre_143010_deploy_20261208_143424.dump (434,174,196 bytes, sha256 f732360c6607…, 목차 617, 표 데이터 105 = 실제 표 105), 진행 중 수집 0",
+                                            "PASS NAS -LocalRelease -VerifyOnly (LOCAL VERIFIED 143010, canonical 738파일 = 101ee5c, NAS lock 114055 → 143010 FORWARD, 롤백 이미지·DB 백업·승인 가이드 확인)",
+                                            "PASS NAS M2 배포 exit 0 (기록 releases\\_nas_deploys\\analytics_20261208_143010__20261208_143915.json), NAS web·api = 143010, NAS installer Host Agent 20261208-1500, 승인 가이드 06061354ddb3 읽기 전용 유지",
+                                            "PASS 로컬·NAS 비교 CODE MATCH fd773a7ca65a8cd0 (737/737), IMAGE MATCH (api 9/9, web 10/10), POLICY DIFFERENT(NAS 승인 가이드 의도)",
+                                            "PASS 배포 후 NAS api 오류 로그 0, Worker 같은 deviceId로 재연결, 예약 업데이트 작업 배포 중 일시 중지 후 재활성화(Ready)",
+                                            "PASS 실제 동기화 1 (15:54:36~15:55:09, 최근 7일 12-02~12-08, 9개 메뉴): 구간 01/01, 비교 89,976행 중 88,125행 생략, 전송 35,254행·묶음 4개·5.0MB(최대 29,108행·4.2MB), 반영 2,337행, 남은 차이 0, NAS api 최고 약 407MB",
+                                            "PASS 실제 동기화 2 (16:09:54~16:10:36, 08-01~10-29, 9개 메뉴): 30일 이하 구간 3개(08-01~08-30, 08-31~09-29, 09-30~10-29) 경계 누락·중복 없음, 비교 1,869,773행 중 1,864,266행(99.7%) 생략, 전송 38,910행·묶음 5개·5.0MB, 반영 7,159행, 남은 차이 0, NAS api 최고 약 494MB·가용 최저 약 4.8GB (기존 장애 234만 행 전체 묶기 4.9GB 대비)",
+                                            "PASS 실제 동기화 3 (16:12:18, 최근 7일 재실행): 전송 0·반영 0, 구간 no_diff (같은 자료 반복 전송 없음 = 로컬·NAS 지문 계산 일치)",
+                                            "PASS 날짜 없는 메뉴 작업당 1회 처리. 문의 분석 요약 표 2개(키워드 563·태그 263)는 표 단위 교체로 삭제 826·추가 826, 동기화 후 양쪽 건수 동일",
+                                            "PASS 리뷰·리뷰 답글 로컬 → NAS 전송 NAS 보호로 건너뜀, 정책 충돌 6 단위는 덮어쓰지 않음, 동기화로 수집 완료 기록 신규 0(기존 after_menu_sync 콘텐츠 재계산 4건만), 임시 ZIP 잔여 0",
+                                            "PENDING NAS 수집 PC Host Agent 20261208-1500 업데이트: Worker 조회에 버전 정보가 없어 원격 확인 불가, 화면 또는 그 PC 예약 업데이트로 확인",
+                                            "PENDING 실제 실패 후 재개: 자연 발생 실패가 없어 스크립트 시험으로만 확인(검증 목적 장애 재현 금지)"
+                                        ],
+                       "evidence":  "runtime _backups\\blockl3_promotion_20261208 (create-snapshot 스크립트·로그, rebuild.log, nas_verifyonly.log, nas_deploy.log, compare_local_nas.log, nas_mem_monitor.csv, nas_mem_monitor_2.csv, tag.txt)",
+                       "retained":  [
+                                        "releases\\_candidates\\analytics_20261208_143010 - 현재 운영 기준(삭제 금지), analytics_20261208_114055 - 직전 운영(삭제 금지)",
+                                        "NAS 백업 /volume1/projects/ERP2-Dev/ERP2-analytics/backups/analytics_nas_db_pre_143010_deploy_20261208_143424.dump",
+                                        "runtime _backups\\blockl3_promotion_20261208 - 운영 이력",
+                                        "설치 폴더의 사용하지 않는 오래된 host-agent.ps1(2026-09-10)은 손대지 않음(실행 파일은 tools\\host-agent.ps1)"
+                                    ],
+                       "pending":  [
+                                       "PENDING NAS 수집 PC Host Agent 20261208-1500 확인",
+                                       "PENDING 내일 06:00 광고 상품 순위·06:20 구매 키워드 NAS 예약 수집 관찰(M4 이어짐)"
+                                   ],
+                       "cleanup":  [
+                                       "REMOVED %TEMP% l3_check_bundle.ps1, l3_parse.ps1, l3_selfupdate.ps1, l3_head_installer.ps1, l3_head_api, l3_fp_check.py, l3_fp_dump.py, l3_fp_local.json, l3_fp_nas.json, l3_api_head.txt, l3_api_new.txt",
+                                       "REMOVED NAS 호스트 빈 임시 폴더 /tmp/l3src (컨테이너 안 /tmp/l3src는 재생성으로 없음)",
+                                       "시험 컨테이너는 --rm (잔여 0)",
+                                       "작업 브랜치 block-l3-menu-sync-gap = canonical/main에 포함(보존, 로컬 브랜치)"
                                    ]
                    }
                ],

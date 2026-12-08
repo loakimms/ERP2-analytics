@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-08 16:20 · Cursor · Block L3 메뉴 동기화 성능·대용량 처리 개선 (종료)
+- 상태: 완료 (Block L3 CLOSED_WITH_RETENTION, 13:30 "진행 중" 항목 종료 — 공식 폴더 담당 해제)
+- 브랜치/커밋: 구현 `101ee5c`(`block-l3-menu-sync-gap` → `canonical/main`), 이 기록 커밋은 `canonical/main` → 원격 푸시 + `main` fast-forward
+- 한 일: 표·날짜별 지문 요약 API(`/menu-sync/summary`), 차이 날짜만 고른 묶음 내보내기, 동기화 스크립트 gap_v1(최대 30일 구간·행 상한 50,000 묶음·진행 파일·실패 구간부터 재개), Host Agent 20261208-1500(`/menu-sync/progress`), 화면(기본 최근 7일·기간 버튼·구간 진행·결과 요약 정리). Candidate `analytics_20261208_143010` 표준 재빌드·로컬 승격(14:31) → NAS DB 백업 → VerifyOnly → NAS M2 배포(14:39:15, 114055 → 143010)
+- 변경 파일: `api/menu_sync_summary.py`(신규)·`menu_sync_collection.py`·`menu_sync_registry.py`·`menu_sync_api.py`·`schemas.py`·`main.py`, `scripts/menu-sync-db-reconcile.ps1`, `tools/host-agent.ps1`, `web/src/modules/settings/MenuSyncView.tsx`, `web/src/modules/hostAgentRelease.ts`, 설치 파일, 시험 3종, `governance/RESOURCE_REGISTRY.json`, 이 로그
+- 검증: 스크립트 시험 17/17, API 메뉴 동기화 56 OK(전체 신규 실패 0), typecheck·vitest 18/18·verify-host-agent-release PASS, 증거 3종 143010, NAS 백업 434MB(표 105), 비교 CODE MATCH fd773a7ca65a8cd0·IMAGE MATCH·POLICY DIFFERENT(의도), NAS api 오류 0·Worker 같은 deviceId. 실제 동기화: 최근 7일 89,976행 비교·35,254행 전송·2,337행 반영·NAS api 최고 약 407MB / 08-01~10-29 3구간 1,869,773행 비교(99.7% 생략)·38,910행 전송·7,159행 반영·최고 약 494MB(기존 장애 4.9GB) / 최근 7일 재실행 전송 0·반영 0. 리뷰 로컬 → NAS 차단 유지, 수집 완료 기록 신규 0, ZIP 잔여 0. PENDING: NAS 수집 PC Host Agent 1500 확인(원격 버전 확인 수단 없음), 실제 실패 후 재개(자연 발생 없음, 시험으로만)
+- 묻지 않고 진행한 결정: 배포 중 Host Agent 예약 업데이트 일시 중지 후 재활성화, 임시 파일·NAS 빈 임시 폴더 이름 지정 삭제, 설치 폴더의 사용하지 않는 오래된 host-agent.ps1은 손대지 않음
+- 남은 문제 / 다음 작업: NAS 수집 PC 화면에서 Agent 20261208-1500 확인. 내일 06:00 광고 상품 순위·06:20 구매 키워드 NAS 예약 수집 관찰. 과거 기간 메뉴 동기화(08-01~10-29)는 이번에 완료
+
 ## 2026-12-08 13:30 · Cursor · Block L3 메뉴 동기화 성능·대용량 처리 개선
 - 상태: 진행 중 (Cursor 담당 — 다른 Agent는 공식 폴더 수정 금지)
 - 브랜치/커밋: `block-l3-menu-sync-gap` (기준 `9617fdd`)
