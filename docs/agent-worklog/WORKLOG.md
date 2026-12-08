@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-08 10:30 · Cursor · NAS 배포 analytics_20261208_010857 (L2·M·M2·M3)
+- 상태: 완료 (후속 자료 반영·수집 PC 업데이트 PENDING)
+- 브랜치/커밋: `canonical/main` (Registry·이 로그만, 코드 변경 없음)
+- 한 일: NAS DB 백업(`analytics_nas_db_pre_010857_deploy_20261208_101235.dump`, 434MB, 목차 610·표 데이터 104 = 실제 104) → `-LocalRelease -VerifyOnly` PASS → NAS 10:16 광고 상품 순위 자동 재수집 종료(SUCCESS, 오늘 384/384) 확인 후 M2 배포 exit 0 (164211 → 010857 FORWARD, 10:19:05). 배포 기록 `releases\_nas_deploys\analytics_20261208_010857__20261208_101905.json`
+- 변경 파일: `governance/RESOURCE_REGISTRY.json`(operatingPhase.nasDeployment_20261208·collectionHost_20261208, M3 DEPLOYED)
+- 검증: 비교 CODE MATCH·IMAGE MATCH·POLICY DIFFERENT(NAS 승인 가이드 의도), NAS installer Host Agent 0100, NAS 표 104→105(검색어/채널상품 신규), 기존 구매 표 유지, api 오류 로그 0, 진행 중 수집 0
+- 묻지 않고 진행한 결정: 자동 재수집 끝날 때까지 배포 대기, 메뉴 동기화(로컬→NAS)는 판매/구매 메뉴 8개 표를 함께 보내 NAS 운영 자료를 덮을 위험이 있어 실행 안 함
+- 남은 문제 / 다음 작업: NAS 검색어/채널상품 표 0행 — 원본 엑셀 3개가 내려받기 폴더에 없어 업로드 미실행(원본 재확보 필요). 회사 수집 PC 화면에서 Host Agent 0100 업데이트. 다음 NAS 06:20 구매 키워드 수집에서 기준별 동작 확인
+
 ## 2026-12-08 09:05 · Cursor · 광고 상품 순위 누락 원인 조사 + 로컬 수집 중지(NAS 단독 수집 운영)
 - 상태: 완료 (운영 시험 중)
 - 브랜치/커밋: `canonical/main` (이 로그만, 코드 변경 없음)

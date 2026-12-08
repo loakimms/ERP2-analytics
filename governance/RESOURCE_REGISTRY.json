@@ -1,6 +1,6 @@
 {
     "schema":  "erp2-analytics-resource-registry/v1",
-    "updatedAt":  "2026-12-08T01:20:00+09:00",
+    "updatedAt":  "2026-12-08T10:30:00+09:00",
     "rule":  ".cursor/rules/block-approval-operation.mdc (격리 개발 및 자산 생명주기 관리)",
     "operatingPhase":  {
                            "phase":  "OPERATIONS_STABILIZATION",
@@ -79,7 +79,44 @@
                                                                               },
                                                           "menuSync":  "정책 OFF·실제 동기화 HOLD 유지 (변경 없음)",
                                                           "blockK":  "이번 배포에서 코드 수정·updates 폴더 정리 없음"
-                                                      }
+                                                      },
+                           "nasDeployment_20261208":  {
+                                                          "status":  "DEPLOYED_PENDING_FOLLOWUP",
+                                                          "deployedAt":  "2026-12-08T10:19:05+09:00",
+                                                          "path":  "LOCAL VERIFIED 동일 이미지 (-LocalRelease, PowerShell 7, 신규 빌드 없음)",
+                                                          "fromTag":  "analytics_20261207_164211",
+                                                          "toTag":  "analytics_20261208_010857",
+                                                          "transition":  "FORWARD",
+                                                          "includes":  "Block L2·M·M2·M3 (카드 앞면 보완, 구매 키워드 기준별 독립 수집, Host Agent 0100)",
+                                                          "preDeployState":  "NAS lock·api·web analytics_20261207_164211, 진행 중 수집 0건. 10:16 광고 상품 순위 자동 재수집(SUCCESS 10:16:53, 오늘 384/384 완료) 종료 후 배포",
+                                                          "nasDbBackup":  {
+                                                                              "path":  "/volume1/projects/ERP2-Dev/ERP2-analytics/backups/analytics_nas_db_pre_010857_deploy_20261208_101235.dump",
+                                                                              "bytes":  433827824,
+                                                                              "sha256":  "2ab304bb7dcad7d5c1660acf1199ef0bac9a0c57d1fd40dc96dd45407c015039",
+                                                                              "restoreCheck":  "pg_restore -l 목차 610항목, TABLE DATA 104 = 실제 public 테이블 104 (실제 복원 실행은 하지 않음)"
+                                                                          },
+                                                          "verifyOnly":  "PASS (LOCAL VERIFIED 010857, CODE ab22b60325778129 735파일, NAS 가이드 06061354ddb3 읽기 전용, 롤백 이미지 존재, Firebase admin env 유지)",
+                                                          "deployRecord":  "releases\\_nas_deploys\\analytics_20261208_010857__20261208_101905.json (운영 폴더)",
+                                                          "imageArchive":  "analytics_images_analytics_20261208_010857.20261208_101732.tar (1,201,173,504 bytes, sha256 3bdd90344202…, NAS docker_images)",
+                                                          "postDeploy":  {
+                                                                             "versionEvidence":  "NAS lock·api·web 모두 analytics_20261208_010857, 실행 컨테이너 = 검증된 로컬 이미지",
+                                                                             "installer":  "NAS 제공 installer Host Agent 2026.12.08-query-basis-m3 / 20261208-0100",
+                                                                             "compare":  "CODE MATCH ab22b60325778129 (735/735), IMAGE MATCH api 9/9·web 10/10, POLICY DIFFERENT = NAS 승인 가이드 06061354 읽기 전용 연결 유지(의도)",
+                                                                             "db":  "public 테이블 104 → 105 (검색어/채널상품 표 신규 생성), 이전 상품별 구매 키워드 20,901행·검색어/경로 667행(07-14~12-06) 유지, api 시작 후 오류 로그 0"
+                                                                         },
+                                                          "rollbackAssets":  "NAS 이미지 analytics_20261207_164211 유지, 배포 전 NAS DB 백업, compose 사본 _backups\\nas_compose_archive",
+                                                          "pending":  [
+                                                                          "PENDING 검색어/채널상품 표 NAS 0행: 원본 엑셀 3개(06-10~12-06)가 개발 PC 내려받기 폴더에서 확인되지 않아 업로드 미실행. 원본 재확보 후 NAS 업로드(expected_basis=product) 또는 자동 수집(10-30 이후)으로 채움",
+                                                                          "PENDING NAS 수집 PC Host Agent 2200 이전 → 0100 업데이트(회사 수집 PC 화면에서)",
+                                                                          "PENDING 실제 구매 키워드 수집 1회로 기준별 동작 확인, NAS 화면·L2 검증"
+                                                                      ]
+                                                      },
+                           "collectionHost_20261208":  {
+                                                           "decision":  "사용자 지시(09:00): 수집은 NAS(회사 수집 PC)만, 로컬은 수집하지 않고 메뉴 동기화로 데이터 공유 운영 시험",
+                                                           "local":  "로컬 25개 수집기 작업 활성화·매일 자동 실행 모두 OFF (09:01 매일 자동 실행 23개 OFF·광고 상품 순위 비활성, 이후 사용자가 전체 비활성). 시간 값은 보존",
+                                                           "reason":  "광고 상품 순위 ad_rank_rate_limited 증가(12-08 로컬 47·NAS 25/384). 집 PC(로컬)·회사 PC(NAS)가 같은 광고 계정을 06:00 동시 조회. 단독 실행에서도 짧은 차단 발생(NAS 09:15 1회, 7초 뒤 다음 검색 정상) → 계정 단위 제한 + 차단 후 무대기 재시도가 핵심 원인으로 추정",
+                                                           "followUp":  "12-09 06:00 NAS 단독 수집 차단 수 확인. 줄지 않으면 Host Agent 차단 시 대기·간격 증가 개선(신규 버전, 승인 필요)"
+                                                       }
                        },
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
@@ -87,6 +124,7 @@
                     "currentImageTag":  "analytics_20261208_010857",
                     "previousImageTag":  "analytics_20261208_010231",
                     "nasReferencedTags":  [
+                                              "analytics_20261208_010857",
                                               "analytics_20261207_164211",
                                               "analytics_20261206_220226",
                                               "analytics_20261206_010528",
@@ -747,8 +785,8 @@
                    {
                        "block":  "Block M3",
                        "title":  "구매 키워드 기준별 독립 수집 (검색어/경로·검색어/채널상품 날짜별 독립 판단·실행·재수집)",
-                       "status":  "INTEGRATED",
-                       "statusNote":  "로컬 표준 재빌드·승격·실제 브라우저 확인·개발 PC Host Agent 0100 업데이트 완료. NAS 배포와 실제 스마트스토어 기준별 수집 확인은 회사 내부망 접속 후(PENDING)",
+                       "status":  "DEPLOYED",
+                       "statusNote":  "NAS 배포 완료(2026-12-08 10:19, 164211 → 010857). 검색어/채널상품 NAS 자료 반영·NAS 수집 PC Agent 0100·실제 기준별 수집 확인은 PENDING",
                        "registeredAt":  "2026-12-08T00:45:00+09:00",
                        "purpose":  "사용자 지시: 수집기 1개·실행 버튼 1개·예약 1개 유지, 내부적으로 날짜마다 비어 있는 기준만 수집, 한 기준 개별 오류가 다른 기준을 막지 않음, 실패·누락 기준만 자동 재수집",
                        "source":  {
@@ -808,10 +846,10 @@
                                              "원본 엑셀이 있으면 먼저 보관 후 승인된 업로드 경로(중복 교체·검증)로 반영"
                                          ],
                        "pending":  [
-                                       "PENDING NAS DB 백업 → deploy-analytics-nas.ps1 -LocalRelease -VerifyOnly → NAS 동일 이미지 analytics_20261208_010857 배포(pwsh 7)",
-                                       "PENDING NAS 엑셀 3개 업로드(expected_basis=product) 또는 메뉴 동기화로 채널상품 자료 반영 → NAS 수집 PC Host Agent 0100 업데이트 → 실제 수집 1회로 기준별 동작 확인 → NAS 화면 확인 → L2 검증",
+                                       "PENDING NAS 검색어/채널상품 표 자료 반영(원본 엑셀 재확보 후 업로드, 또는 자동 수집으로 10-30 이후 채움)",
+                                       "PENDING NAS 수집 PC Host Agent 0100 업데이트(회사 수집 PC 화면)",
                                        "PENDING 실제 스마트스토어 기준별 수집 확인(기준별 성공·실패 기록, 마지막 자동 수집 줄 표시)",
-                                       "PENDING 경로 기준 과거 142일 내려받기 가능 여부 확인",
+                                       "PENDING 경로 기준 과거 내려받기 가능 여부 확인 (참고: NAS 검색어/경로 표는 07-14부터 보유)",
                                        "PENDING Block M3 종료 기록"
                                    ]
                    }
