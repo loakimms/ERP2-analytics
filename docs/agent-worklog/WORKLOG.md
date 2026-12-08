@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-08 12:55 · Cursor · Block M4 NAS 배포 + 실제 60일 기간 수집 확인 (종료)
+- 상태: 완료 (Block M4 CLOSED_WITH_RETENTION, 운영 안정화 단계로 전환)
+- 브랜치/커밋: `canonical/main` (Registry·이 로그만, 코드 변경 없음) → 원격 푸시 + `main` fast-forward. 12:43 Claude Code 기록 커밋 `49152f8` 이어받음(겹침 없음, 그 항목은 완료 상태)
+- 한 일: NAS DB 백업(`analytics_nas_db_pre_114055_deploy_20261208_114544.dump`, 434MB, 표 105) → VerifyOnly PASS → 사용자 메뉴 동기화 중 NAS 메모리 고갈 발견(NAS → 로컬 묶기 01-01~12-08 9개 메뉴, api 4.4GB·스왑 6.4GB) → 사용자 선택으로 멈춘 묶기 프로세스(PID 4380)만 종료, NAS api 같은 이미지(010857) 재시작으로 메모리 회복(가용 0.3→5.5GB) → 사용자 지시로 M2 배포 exit 0(12:44:55, 010857 → 114055) → 비교 → 사용자가 NAS 화면에서 08-13~10-29 수집 실행
+- 변경 파일: `governance/RESOURCE_REGISTRY.json`(Block M4 종료·검증·nasReferencedTags 114055), 이 로그
+- 검증: CODE MATCH ace0d139e4509aaa·IMAGE MATCH·POLICY DIFFERENT(의도), NAS installer 0100, api 오류 0, Worker 같은 deviceId 재연결. 실제 수집 65초, 경로만 파일 2개(60일·18일), 5,242건, 경로 성공 78일·실패 0, 수집 범위 경로 부족 0/120, 날짜마다 일별 합계 1행, 범위 밖 경로·채널상품 행 변경 없음, 화면 = DB. 회사 수집 PC Agent 0100은 11:11 실행이 경로를 다시 받지 않은 동작으로 간접 확인. 무실적 날짜·기간 일부 실패 재수집은 실제 대상 없어 PENDING(단위 시험만)
+- 묻지 않고 진행한 결정: 없음(동기화 중단·NAS api 재시작·배포는 사용자 선택/지시)
+- 남은 문제 / 다음 작업: 메뉴 동기화 NAS → 로컬 받기는 기간을 좁혀 다시 실행. 내일 06:20 NAS 예약 수집 관찰. 광고 상품 순위 차단 관찰(NAS 단독)
+
 ## 2026-12-08 12:50 · Claude Code · Block M4 로컬 승격 사후 기록 (analytics_20261208_114055)
 - 상태: 완료(기록) / NAS 실제 배포는 승인 대기
 - 브랜치/커밋: `canonical/main` (Registry·이 로그만, 코드 변경 없음) → 원격 푸시 + `main` fast-forward

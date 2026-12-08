@@ -124,6 +124,7 @@
                     "currentImageTag":  "analytics_20261208_114055",
                     "previousImageTag":  "analytics_20261208_010857",
                     "nasReferencedTags":  [
+                                              "analytics_20261208_114055",
                                               "analytics_20261208_010857",
                                               "analytics_20261207_164211",
                                               "analytics_20261206_220226",
@@ -857,8 +858,8 @@
                    {
                        "block":  "Block M4",
                        "title":  "구매 키워드 부족 날짜를 기준별 최대 60일 기간으로 묶어 수집",
-                       "status":  "LOCAL_PROMOTED",
-                       "statusNote":  "로컬 운영 analytics_20261208_114055 승격 완료(2026-12-08 11:41), NAS -LocalRelease -VerifyOnly PASS(11:49). NAS 실제 배포는 승인 대기",
+                       "status":  "CLOSED_WITH_RETENTION",
+                       "statusNote":  "로컬 운영 analytics_20261208_114055 승격(11:41) → NAS 배포 완료(12:44:55, 010857 → 114055 FORWARD) → NAS 실제 60일 기간 수집 확인(12:48~12:49, 경로 78일 2회 내려받기). 보존 자산은 retained 참조",
                        "registeredAt":  "2026-12-08T11:30:00+09:00",
                        "recordedAt":  "2026-12-08T12:50:00+09:00 (Claude Code가 운영 폴더 증거로 사후 기록)",
                        "purpose":  "부족 날짜를 1일씩 받지 않고 기준(검색어/경로·검색어/채널상품)마다 이어진 부족 날짜를 최대 60일 기간으로 묶어 요청. 저장된 날짜를 사이에 두고는 잇지 않음",
@@ -879,7 +880,14 @@
                                             "PASS 표준 재빌드·검증·승격 REBUILD_EXIT=0, VERIFY_OK, 기준점 freeze 11:41:42",
                                             "PASS 증거 3종(12:41 재확인): 컨테이너 analytics-master-web/api = analytics_20261208_114055, /version.json·/api/version gitSha 64ecd63, master lock 114055",
                                             "PASS NAS -LocalRelease -VerifyOnly: LOCAL VERIFIED 114055, canonical 736파일 = 64ecd63, NAS lock 010857 → 114055 FORWARD, 롤백 이미지·Firebase admin env·DB 백업 존재, NAS 쓰기 없음",
-                                            "PENDING 실제 스마트스토어 60일 기간 내려받기"
+                                            "PASS NAS DB 백업 analytics_nas_db_pre_114055_deploy_20261208_114544.dump (434,079,358 bytes, sha256 078347017bd0…, 목차 617, 표 데이터 105 = 실제 표 105)",
+                                            "PASS NAS M2 배포 DEPLOY_EXIT=0 (기록 releases\\_nas_deploys\\analytics_20261208_114055__20261208_124455.json), NAS web·api = 114055, NAS installer Host Agent 0100, 승인 가이드 06061354ddb3 읽기 전용 유지",
+                                            "PASS 로컬·NAS 비교: CODE MATCH ace0d139e4509aaa (735/735), IMAGE MATCH (api 9/9, web 10/10), POLICY DIFFERENT(NAS 승인 가이드 의도)",
+                                            "PASS 배포 후 NAS api 오류 로그 0, NAS Worker 같은 deviceId로 자동 재연결",
+                                            "PASS 실제 60일 기간 수집(NAS 수동 실행 12:48:50~12:49:55, 65초): 검색어/경로만 요청, 파일 2개 query_20260813-20261011(60일·일별 합계 60) / query_20261012-20261029(18일·일별 합계 18), 5,242건 저장, basis_results 경로 성공 78일·실패 0, 채널상품 요청 0",
+                                            "PASS 날짜별 완전성: 수집 범위 08-09~12-06 경로 부족 0/120, 08-13~10-29 날짜마다 일별 합계 1행, 범위 밖 경로 667행·채널상품 15,490행(180일) 변경 없음, NAS 화면 추가 수집 필요 0일 = DB",
+                                            "참고 같은 날 11:11 구버전(1일 단위) 수동 실행: 채널상품 38일을 38회 내려받기, 644초",
+                                            "PENDING 정상 무실적 날짜(방문 0) 실제 기간 파일 처리와 기간 일부 실패 시 재수집은 이번 실제 대상에 없어 단위 시험으로만 확인"
                                         ],
                        "evidence":  "runtime _backups\\blockm4_promotion_20261208 (create-snapshot 스크립트·로그, rebuild.log, nas_verifyonly.log, tag.txt, 승격 전 backup)",
                        "retained":  [
@@ -887,9 +895,12 @@
                                         "runtime _backups\\blockm4_promotion_20261208 - 운영 이력"
                                     ],
                        "pending":  [
-                                       "PENDING(승인 필요) 회사 내부망에서 NAS DB 백업 → -LocalRelease -VerifyOnly 재확인 → 114055 NAS 배포",
-                                       "PENDING NAS 다음 구매 키워드 수집에서 60일 기간 내려받기 실제 확인",
-                                       "PENDING Block M4 종료 기록"
+                                       "PENDING 다음 NAS 예약 수집(06:20)에서 기준별·기간 동작 관찰(운영 안정화 단계)",
+                                       "PENDING 메뉴 동기화 NAS → 로컬 받기 재실행(기간을 좁혀서). 12-08 11:31 양방향 동기화는 로컬 → NAS 성공(15,528행 추가), NAS → 로컬 묶기(01-01~12-08, 9개 메뉴)는 NAS 메모리 부족으로 중단 후 NAS api 같은 이미지 재시작으로 메모리 회복"
+                                   ],
+                       "cleanup":  [
+                                       "REMOVED 임시 시험 폴더 %TEMP%\\m4_api_baseline, 시험 컨테이너는 --rm",
+                                       "작업 브랜치 block-m4-purchase-query-60day = canonical/main에 포함(보존, 로컬 브랜치)"
                                    ]
                    }
                ],
