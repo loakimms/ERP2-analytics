@@ -41,6 +41,7 @@ from schemas import (
     MenuSyncInventoryTableItem,
     MenuSyncManifest,
     MenuSyncMenuSummary,
+    MenuSyncTableSelection,
     MenuSyncTableSummary,
 )
 
@@ -310,6 +311,78 @@ def export_collection_sync_bundle(
         tables.append(MenuSyncTableSummary(table_name=table.table_name, file_name=file_name, row_count=len(serialized)))
 
     return MenuSyncMenuSummary(menu_id=menu.menu_id, label=menu.label, tables=tables), files
+
+
+def export_collection_sync_selection(
+    db: Session,
+    menu_id: str,
+    selections: list[MenuSyncTableSelection],
+) -> tuple[MenuSyncMenuSummary, dict[str, bytes]]:
+    """Export only the selected table/day/group slices; unselected tables are written as empty files."""
+    menu = _get_menu(menu_id)
+    by_table: dict[str, list[MenuSyncTableSelection]] = defaultdict(list)
+    table_names = {table.table_name for table in menu.tables}
+    for selection in selections:
+        if selection.menu_id != menu.menu_id:
+            continue
+        if selection.table_name not in table_names:
+            raise ValueError(f"unknown_selection_table:{menu.menu_id}:{selection.table_name}")
+        by_table[selection.table_name].append(selection)
+
+    tables: list[MenuSyncTableSummary] = []
+    files: dict[str, bytes] = {}
+    for table in menu.tables:
+        if table.introduced_in and not _table_available(db, table):
+            continue
+        rows: list[Any] = []
+        for selection in by_table.get(table.table_name, []):
+            rows.extend(_selection_query(db, table, selection).all())
+        serialized = serialize_rows(rows, table.model)
+        file_name = _table_file_name(menu.menu_id, table)
+        files[file_name] = json.dumps(serialized, ensure_ascii=False, indent=2).encode("utf-8")
+        tables.append(MenuSyncTableSummary(table_name=table.table_name, file_name=file_name, row_count=len(serialized)))
+    return MenuSyncMenuSummary(menu_id=menu.menu_id, label=menu.label, tables=tables), files
+
+
+def _selection_query(db: Session, table: CollectionSyncTable, selection: MenuSyncTableSelection):
+    query = db.query(table.model)
+    if table.date_field:
+        dates = sorted(set(selection.dates))
+        if not dates:
+            raise ValueError(f"selection_dates_required:{table.table_name}")
+        query = _apply_date_scope(query, table, date_from=None, date_to=None, target_dates=dates)
+    elif not selection.whole_table:
+        raise ValueError(f"selection_whole_table_required:{table.table_name}")
+    if selection.groups:
+        group_fields = [field for field in table.group_fields if field != table.date_field]
+        if not group_fields:
+            raise ValueError(f"selection_groups_unsupported:{table.table_name}")
+        clauses = []
+        for values in selection.groups:
+            if len(values) != len(group_fields):
+                raise ValueError(f"selection_group_shape:{table.table_name}")
+            column_map = {column.name: column for column in table.model.__table__.columns}
+            clauses.append(
+                and_(
+                    *[
+                        getattr(table.model, field).is_(None)
+                        if value is None
+                        else getattr(table.model, field) == coerce_value(column_map[field], value)
+                        for field, value in zip(group_fields, values)
+                    ]
+                )
+            )
+        query = query.filter(or_(*clauses))
+    if selection.offset is not None or selection.limit is not None:
+        if table.group_fields:
+            raise ValueError(f"selection_paging_unsupported_for_group_table:{table.table_name}")
+        # Pages of one slice must not overlap or skip rows, so the order is the full primary key.
+        query = query.order_by(*[getattr(table.model, field) for field in _primary_key_fields(table.model)])
+        if selection.offset:
+            query = query.offset(selection.offset)
+        if selection.limit:
+            query = query.limit(selection.limit)
+    return query
 
 
 def import_collection_sync_bundle(

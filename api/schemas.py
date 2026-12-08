@@ -1491,11 +1491,64 @@ class MenuSyncMenusResponse(BaseModel):
     menus: list[MenuSyncMenuItem] = Field(default_factory=list)
 
 
+class MenuSyncTableSelection(BaseModel):
+    menu_id: str
+    table_name: str
+    dates: list[date] = Field(default_factory=list)
+    # Group tables only: values of the non-date group fields, one list per wanted group.
+    groups: list[list[str | None]] = Field(default_factory=list)
+    whole_table: bool = False
+    offset: int | None = Field(default=None, ge=0)
+    limit: int | None = Field(default=None, ge=1, le=200000)
+
+
 class MenuSyncExportRequest(BaseModel):
     menu_ids: list[str] = Field(default_factory=list, min_length=1)
     date_from: date | None = None
     date_to: date | None = None
     target_dates: list[date] = Field(default_factory=list)
+    # When set, collection menus export only these table/date/group slices; every other table file is empty.
+    selections: list[MenuSyncTableSelection] | None = None
+
+
+class MenuSyncSummaryRequest(BaseModel):
+    menu_ids: list[str] = Field(default_factory=list, min_length=1)
+    date_from: date | None = None
+    date_to: date | None = None
+    include_undated: bool = False
+
+
+class MenuSyncSummaryUnit(BaseModel):
+    d: date | None = None
+    g: list[str | None] | None = None
+    n: int = 0
+    h: str = "0"
+
+
+class MenuSyncSummaryTable(BaseModel):
+    table_name: str
+    available: bool = True
+    date_scoped: bool = True
+    grouped: bool = False
+    decides: bool = True
+    units: list[MenuSyncSummaryUnit] = Field(default_factory=list)
+
+
+class MenuSyncSummaryMenu(BaseModel):
+    menu_id: str
+    date_scoped: bool = True
+    diffable: bool = True
+    import_protected: bool = False
+    tables: list[MenuSyncSummaryTable] = Field(default_factory=list)
+
+
+class MenuSyncSummaryResponse(BaseModel):
+    ok: bool = True
+    summary_version: str
+    runtime_role: str | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    menus: list[MenuSyncSummaryMenu] = Field(default_factory=list)
 
 
 class MenuSyncTableSummary(BaseModel):

@@ -79,7 +79,7 @@ function newerStandaloneVersionResponse() {
 		json: vi.fn().mockResolvedValue({
 			ok: true,
 			agentVersion: '2026.12.08-newer-than-required',
-			agentManageNo: '20261208-0100',
+			agentManageNo: '20261209-0100',
 			installMode: 'standalone',
 			menuSyncSupported: true,
 			menuSyncPolicy: 'enabled',
@@ -465,5 +465,132 @@ describe('MenuSyncView host ops', () => {
 		});
 		expect(await screen.findByText(/누락 날짜 수:/)).toBeTruthy();
 		expect(screen.getByText(/2026-03-14, 2026-03-28/)).toBeTruthy();
+	});
+
+	function reconcileWindow(index: number, from: string, to: string, status: string, extra: Record<string, number> = {}) {
+		return { index, date_from: from, date_to: to, status, compared_rows: 1000, skipped_rows: 1000, sent_rows: 0, applied_rows: 0, bundles: 0, policy_conflicts: 0, remaining_units: 0, seconds: 1, ...extra };
+	}
+
+	const reconcileTotals = { compared_rows: 3000, skipped_rows: 2720, sent_rows: 280, applied_rows: 280, inserted: 280, updated: 0, deleted: 0, bundles: 1, bytes: 40960, policy_conflicts: 0, remaining_units: 0, max_bundle_rows: 280 };
+
+	it('기본 기간은 KST 최근 7일이고 긴 기간은 구간 분할 안내를 보여 준다', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-08T16:30:00Z'));
+		try {
+			(mockedAxios.get as any).mockResolvedValue({
+				data: { ok: true, menus: [{ id: 'sales_purchase', label: '판매/구매', description: '판매', status: 'active' }] },
+			});
+			await renderMenuSyncView();
+			expect(((await screen.findByLabelText('동기화 시작일')) as HTMLInputElement).value).toBe('2026-12-03');
+			expect((screen.getByLabelText('동기화 종료일') as HTMLInputElement).value).toBe('2026-12-09');
+			expect(screen.getByText(/선택 기간 7일 · 한 구간으로 처리합니다/)).toBeTruthy();
+			await changeWithAct(screen.getByLabelText('동기화 시작일'), { target: { value: '2026-08-01' } });
+			await changeWithAct(screen.getByLabelText('동기화 종료일'), { target: { value: '2026-10-29' } });
+			expect(screen.getByText(/선택 기간 90일 · 30일을 초과하는 기간은 자동으로 3개 구간으로 나눠/)).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('양방향 맞춤 결과는 긴 번들 경로 대신 구간·건수 요약과 변경된 표만 보여 준다', async () => {
+		(mockedAxios.get as any).mockResolvedValue({
+			data: { ok: true, menus: [{ id: 'sales_purchase', label: '판매/구매', description: '판매', status: 'active' }] },
+		});
+		getFetchMock()
+			.mockResolvedValueOnce(hostAgentVersionResponse())
+			.mockResolvedValueOnce({
+				ok: true,
+				json: vi.fn().mockResolvedValue({
+					ok: true,
+					action: 'menu-sync-db-reconcile',
+					mode: 'gap_v1',
+					status: 'completed',
+					date_from: '2026-08-01',
+					date_to: '2026-10-29',
+					window_count: 3,
+					current_window: 3,
+					windows: [
+						reconcileWindow(1, '2026-08-01', '2026-08-30', 'no_diff'),
+						reconcileWindow(2, '2026-08-31', '2026-09-29', 'done', { sent_rows: 280, applied_rows: 280, skipped_rows: 720, bundles: 1 }),
+						reconcileWindow(3, '2026-09-30', '2026-10-29', 'no_diff'),
+					],
+					totals: reconcileTotals,
+					undated: { status: 'no_diff', sent_rows: 0, applied_rows: 0, bundles: 0, notes: [] },
+					output: '[INFO] Done: status=completed',
+					nas_import_response: {
+						imported_tables: [
+							{ table_name: 'naver_commerce_order_daily', file_name: 'menus/sales_purchase/a.json', row_count: 280, source_row_count: 280, inserted_row_count: 280 },
+							{ table_name: 'naver_commerce_product_daily', file_name: 'menus/sales_purchase/b.json', row_count: 0, source_row_count: 0, inserted_row_count: 0 },
+						],
+						counts: { source: 280, processed: 280, inserted: 280, updated: 0, unchanged: 0, deleted: 0, excluded: 0, blocked: 0, skipped: 0, failed: 0 },
+					},
+					local_import_response: { imported_tables: [], counts: {} },
+				}),
+			});
+
+		await renderMenuSyncView();
+		await changeWithAct(await screen.findByLabelText('동기화 시작일'), { target: { value: '2026-08-01' } });
+		await changeWithAct(screen.getByLabelText('동기화 종료일'), { target: { value: '2026-10-29' } });
+		await clickWithAct(screen.getByRole('button', { name: '로컬/NAS DB 맞춤 실행' }));
+
+		expect(await screen.findByText(/로컬·NAS DB 맞춤 완료 · 구간 3개 · 실제 반영 280건/)).toBeTruthy();
+		const [, init] = findFetchCall('/menu-sync/reconcile');
+		expect(JSON.parse(String(init.body))).toMatchObject({ menuIds: ['sales_purchase'], dateFrom: '2026-08-01', dateTo: '2026-10-29' });
+		expect(screen.getByText(/비교 대상 3,000건 · 전송 생략 2,720건 · 실제 전송 280건 · 실제 반영 280건/)).toBeTruthy();
+		expect(screen.getByText(/구간 01\/03 · 2026-08-01 ~ 2026-08-30 · 차이 없음 · 전송 생략/)).toBeTruthy();
+		expect(screen.getByText(/구간 02\/03 · 2026-08-31 ~ 2026-09-29 · 완료 · 비교 1,000건 · 전송 280건 · 반영 280건/)).toBeTruthy();
+		expect(screen.getByText(/naver_commerce_order_daily 추가 280건/)).toBeTruthy();
+		expect(screen.queryByText(/naver_commerce_product_daily/)).toBeNull();
+		expect(screen.getByText(/변경 없는 표 1개는 생략했습니다/)).toBeTruthy();
+		expect(screen.queryByText(/로컬 -> NAS 번들|NAS -> 로컬 번들|프로젝트 번들/)).toBeNull();
+		expect(screen.getByText('실행 기록 원문 보기')).toBeTruthy();
+	});
+
+	it('구간 실패 시 멈춘 구간을 알려 주고 그 구간부터 다시 실행한다', async () => {
+		(mockedAxios.get as any).mockResolvedValue({
+			data: { ok: true, menus: [{ id: 'sales_purchase', label: '판매/구매', description: '판매', status: 'active' }] },
+		});
+		getFetchMock()
+			.mockResolvedValueOnce(hostAgentVersionResponse())
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: vi.fn().mockResolvedValue({
+					ok: false,
+					action: 'menu-sync-db-reconcile',
+					status: 'failed',
+					error: 'import_request_failed detail=connection reset',
+					window_count: 3,
+					current_window: 2,
+					windows: [
+						reconcileWindow(1, '2026-08-01', '2026-08-30', 'done', { sent_rows: 10, applied_rows: 10 }),
+						reconcileWindow(2, '2026-08-31', '2026-09-29', 'failed'),
+						reconcileWindow(3, '2026-09-30', '2026-10-29', 'pending', { compared_rows: 0, skipped_rows: 0 }),
+					],
+					totals: { ...reconcileTotals, applied_rows: 10, sent_rows: 10 },
+					local_to_nas_bundlePath: 'C:\\Users\\사용자\\AppData\\Local\\ERP2-Analytics-HostAgent\\artifacts\\menu-sync\\menu_sync_local_to_nas_gap_1.zip',
+				}),
+			})
+			.mockResolvedValueOnce(hostAgentVersionResponse())
+			.mockResolvedValueOnce({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ ok: true, action: 'menu-sync-db-reconcile', status: 'completed', window_count: 2, windows: [], totals: { ...reconcileTotals, applied_rows: 0 } }),
+			});
+
+		await renderMenuSyncView();
+		await changeWithAct(await screen.findByLabelText('동기화 시작일'), { target: { value: '2026-08-01' } });
+		await changeWithAct(screen.getByLabelText('동기화 종료일'), { target: { value: '2026-10-29' } });
+		await clickWithAct(screen.getByRole('button', { name: '로컬/NAS DB 맞춤 실행' }));
+
+		expect(await screen.findByText(/구간 02\/03 \(2026-08-31 ~ 2026-09-29\)에서 멈췄습니다/)).toBeTruthy();
+		expect(screen.getByText(/menu_sync_local_to_nas_gap_1\.zip\)은 원인 확인용으로 보관/)).toBeTruthy();
+		expect(screen.queryByText(/AppData/)).toBeNull();
+		await clickWithAct(screen.getByRole('button', { name: '실패 구간부터 다시 실행' }));
+		await waitFor(() => {
+			const calls = getFetchMock().mock.calls.filter((item: any[]) => String(item[0]).includes('/menu-sync/reconcile'));
+			expect(calls.length).toBe(2);
+			expect(JSON.parse(String(calls[1][1].body))).toMatchObject({ dateFrom: '2026-08-31', dateTo: '2026-10-29' });
+		});
+		expect(await screen.findByText(/양쪽 데이터가 같아 비교만 하고 보내지 않았습니다/)).toBeTruthy();
 	});
 });

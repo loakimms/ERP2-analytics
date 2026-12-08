@@ -12,8 +12,10 @@ from menu_sync_collection import (
     collection_sync_required_files,
     collection_sync_unsupported_tables,
     export_collection_sync_bundle,
+    export_collection_sync_selection,
     import_collection_sync_bundle,
 )
+from menu_sync_summary import build_menu_sync_summary
 from menu_sync_qna import (
     MENU_DESCRIPTION as REVIEW_QNA_DESCRIPTION,
     MENU_ID as REVIEW_QNA_MENU_ID,
@@ -45,6 +47,8 @@ from schemas import (
     MenuSyncManifest,
     MenuSyncMenuItem,
     MenuSyncMenuSummary,
+    MenuSyncSummaryRequest,
+    MenuSyncSummaryResponse,
     MenuSyncTableSummary,
 )
 
@@ -125,6 +129,8 @@ def _sha256_hex(data: bytes) -> str:
 
 def build_menu_sync_bundle(db: Session, payload: MenuSyncExportRequest) -> tuple[MenuSyncManifest, dict[str, bytes]]:
     valid_menu_ids = validate_requested_menu_ids(payload.menu_ids)
+    if payload.selections is not None:
+        return _build_selection_bundle(db, payload, valid_menu_ids)
     files: dict[str, bytes] = {}
     menu_summaries: list[MenuSyncMenuSummary] = []
     for menu_id in valid_menu_ids:
@@ -164,6 +170,57 @@ def build_menu_sync_bundle(db: Session, payload: MenuSyncExportRequest) -> tuple
         source_api_version=(str(os.getenv("ANALYTICS_GIT_SHA") or "").strip() or None),
     )
     return manifest, files
+
+
+def _build_selection_bundle(
+    db: Session,
+    payload: MenuSyncExportRequest,
+    menu_ids: list[str],
+) -> tuple[MenuSyncManifest, dict[str, bytes]]:
+    selections = list(payload.selections or [])
+    unknown = sorted({item.menu_id for item in selections} - set(menu_ids))
+    if unknown:
+        raise ValueError(f"selection_menu_not_requested:{unknown[0]}")
+    files: dict[str, bytes] = {}
+    menu_summaries: list[MenuSyncMenuSummary] = []
+    for menu_id in menu_ids:
+        if menu_id in _COLLECTION_MENU_IDS:
+            summary, menu_files = export_collection_sync_selection(db, menu_id, selections)
+        elif menu_id == PRODUCT_TRACKING_MENU_ID:
+            if not payload.target_dates:
+                raise ValueError("selection_tracking_target_dates_required")
+            summary, menu_files = export_product_tracking_bundle(db, target_dates=payload.target_dates)
+        else:
+            raise ValueError(f"selection_mode_unsupported_menu:{menu_id}")
+        menu_summaries.append(summary)
+        files.update(menu_files)
+    selected_dates = {day for item in selections for day in item.dates}
+    selected_dates.update(payload.target_dates or [])
+    manifest = MenuSyncManifest(
+        schema_version=MENU_SYNC_SCHEMA_VERSION,
+        generated_at=datetime.utcnow(),
+        menus=menu_ids,
+        menu_summaries=menu_summaries,
+        checksums={name: _sha256_hex(data) for name, data in files.items()},
+        target_dates=sorted(selected_dates),
+        source_image_tag=(str(os.getenv("ANALYTICS_IMAGE_TAG") or "").strip() or None),
+        source_api_version=(str(os.getenv("ANALYTICS_GIT_SHA") or "").strip() or None),
+    )
+    return manifest, files
+
+
+def build_menu_sync_summary_for_request(db: Session, payload: MenuSyncSummaryRequest) -> MenuSyncSummaryResponse:
+    menu_ids = validate_requested_menu_ids(payload.menu_ids)
+    operational = receiving_side_is_operational_source()
+    return build_menu_sync_summary(
+        db,
+        menu_ids=menu_ids,
+        date_from=payload.date_from,
+        date_to=payload.date_to,
+        include_undated=payload.include_undated,
+        protected_menu_ids=NAS_PROTECTED_MENU_IDS if operational else (),
+        runtime_role="nas" if operational else (str(os.getenv("ANALYTICS_RUNTIME_ROLE") or "").strip().lower() or None),
+    )
 
 
 def build_bundle_readme(manifest: MenuSyncManifest) -> str:

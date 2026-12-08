@@ -15,6 +15,7 @@ from menu_sync_registry import (
     build_menu_sync_inventory,
     build_bundle_readme,
     build_menu_sync_bundle,
+    build_menu_sync_summary_for_request,
     import_menu_sync_bundle,
     list_menu_sync_items,
     parse_and_validate_bundle,
@@ -27,6 +28,8 @@ from schemas import (
     MenuSyncImportResponse,
     MenuSyncMenusResponse,
     MenuSyncPreviewResponse,
+    MenuSyncSummaryRequest,
+    MenuSyncSummaryResponse,
 )
 
 
@@ -107,6 +110,18 @@ def register_menu_sync_routes(app, *, get_db_dep, after_import: Callable[[list],
                 date_from=payload.date_from,
                 date_to=payload.date_to,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/menu-sync/summary", response_model=MenuSyncSummaryResponse)
+    def menu_sync_summary(
+        payload: MenuSyncSummaryRequest,
+        request: Request,
+        db: Session = Depends(get_db_dep),
+    ):
+        require_role_level(request, minimum="ops_admin")
+        try:
+            return build_menu_sync_summary_for_request(db, payload)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

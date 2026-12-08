@@ -71,8 +71,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.08-query-basis-m3"
-$AgentManageNo = "20261208-0100"
+$AgentVersion = "2026.12.08-menu-sync-l3"
+$AgentManageNo = "20261208-1500"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -1077,6 +1077,10 @@ function Send-MenuSyncBusyResponse($ctx) {
 		Send-Json $ctx 200 (Read-BackgroundStatus)
 		return
 	}
+	if ($method -eq "GET" -and $path -eq "/menu-sync/progress") {
+		Send-Json $ctx 200 (Read-MenuSyncProgress) -Depth 8
+		return
+	}
 	$running = $script:MenuSyncRunContext
 	$runningAction = ""
 	$runningRunId = ""
@@ -1396,11 +1400,14 @@ function Invoke-MenuSyncReconcile([hashtable]$Body) {
 	$menuIds = @(Get-BodyStringArray $Body "menuIds")
 	if ($menuIds.Count -eq 0) { throw "menuIds_required" }
 
+	$progressPath = Get-MenuSyncProgressPath
+	try { Remove-Item -LiteralPath $progressPath -Force -ErrorAction SilentlyContinue } catch {}
 	$args = @(
 		"-LocalApiBaseUrl", $localApiBaseUrl,
 		"-NasApiBaseUrl", $nasApiBaseUrl,
 		"-MenuIdsJson", ($menuIds | ConvertTo-Json -Compress),
-		"-OutDir", "artifacts\menu-sync"
+		"-OutDir", "artifacts\menu-sync",
+		"-ProgressPath", $progressPath
 	)
 	if ($dateFrom) { $args += @("-DateFrom", $dateFrom) }
 	if ($dateTo) { $args += @("-DateTo", $dateTo) }
@@ -1409,10 +1416,35 @@ function Invoke-MenuSyncReconcile([hashtable]$Body) {
 	}
 
 	$result = Invoke-PwshScriptCapture -ScriptPath $menuSyncReconcileScript -ArgumentList $args -Credentials @{ localBearerToken = $localBearerToken; nasBearerToken = $nasBearerToken }
-	if (($result.exitCode ?? 1) -ne 0) {
+	$parsed = $result.parsedJson
+	$handledFailure = (($result.exitCode ?? 1) -eq 1) -and ($parsed -is [hashtable]) -and ([string]$parsed["action"] -eq "menu-sync-db-reconcile")
+	if (($result.exitCode ?? 1) -ne 0 -and -not $handledFailure) {
 		throw ("menu_sync_reconcile_failed: " + [string]($result.output ?? "exit=$($result.exitCode)"))
 	}
+	# A stopped window still returns the per-window record so the screen can show where to resume.
 	return (New-MenuSyncScriptResponse -Action "menu-sync-db-reconcile" -Result $result)
+}
+
+function Get-MenuSyncProgressPath {
+	return (Join-Path (Get-HostAgentStateRoot) "menu-sync-progress.json")
+}
+
+function Read-MenuSyncProgress {
+	$path = Get-MenuSyncProgressPath
+	$running = $script:MenuSyncRunContext
+	$runningAction = if ($running -is [hashtable]) { [string]($running["action"] ?? "") } else { "" }
+	if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+		return @{ ok = $true; status = "none"; running = [bool]$runningAction; runningAction = $runningAction }
+	}
+	try {
+		$progress = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
+		if ($progress -isnot [hashtable]) { throw "invalid" }
+		$progress["running"] = [bool]$runningAction
+		$progress["runningAction"] = $runningAction
+		return $progress
+	} catch {
+		return @{ ok = $true; status = "unreadable"; running = [bool]$runningAction; runningAction = $runningAction }
+	}
 }
 
 function Invoke-MenuSyncTrackingGapAnalyze([hashtable]$Body) {
@@ -13611,7 +13643,7 @@ $prefix = "http://127.0.0.1:$Port/"
 $listener.Prefixes.Add($prefix)
 
 Write-Info "Host agent listening: $prefix"
-Write-Info "Endpoints: GET /health, GET /version, GET /network-info, GET /bridge/start-host-chrome, GET /bridge/collector-background, GET/POST /collector/background/*, POST /start-host-chrome, POST /collector/run-once, POST /stop-host-chrome, POST /menu-sync/export, POST /menu-sync/push, POST /menu-sync/import, POST /menu-sync/reconcile, POST /menu-sync/tracking-gap-analyze, POST /menu-sync/tracking-gap-push, POST /shutdown[?cleanup=1]"
+Write-Info "Endpoints: GET /health, GET /version, GET /network-info, GET /bridge/start-host-chrome, GET /bridge/collector-background, GET/POST /collector/background/*, POST /start-host-chrome, POST /collector/run-once, POST /stop-host-chrome, POST /menu-sync/export, POST /menu-sync/push, POST /menu-sync/import, POST /menu-sync/reconcile, GET /menu-sync/progress, POST /menu-sync/tracking-gap-analyze, POST /menu-sync/tracking-gap-push, POST /shutdown[?cleanup=1]"
 Write-Info "Default CDP port: $CdpPort"
 Write-Info "Repo root: $repoRoot"
 
@@ -13652,6 +13684,11 @@ try {
 			if ($method -eq "OPTIONS") {
 				# preflight
 				Send-Json $ctx 204 @{ ok = $true }
+				continue
+			}
+
+			if ($method -eq "GET" -and $path -eq "/menu-sync/progress") {
+				Send-Json $ctx 200 (Read-MenuSyncProgress) -Depth 8
 				continue
 			}
 

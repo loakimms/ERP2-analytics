@@ -115,6 +115,52 @@ type HostMenuSyncResponse = {
 		imported_tables?: MenuSyncTableSummary[];
 		counts?: MenuSyncCounts;
 	};
+	status?: string | null;
+	mode?: string | null;
+	current_window?: number;
+	window_count?: number;
+	windows?: ReconcileWindow[];
+	totals?: ReconcileTotals;
+	undated?: ReconcileUndated;
+	failed_step?: string | null;
+};
+
+type ReconcileWindow = {
+	index: number;
+	date_from: string;
+	date_to: string;
+	status: string;
+	compared_rows: number;
+	skipped_rows: number;
+	sent_rows: number;
+	applied_rows: number;
+	bundles: number;
+	policy_conflicts: number;
+	remaining_units: number;
+	seconds: number;
+};
+
+type ReconcileTotals = {
+	compared_rows: number;
+	skipped_rows: number;
+	sent_rows: number;
+	applied_rows: number;
+	inserted: number;
+	updated: number;
+	deleted: number;
+	bundles: number;
+	bytes: number;
+	policy_conflicts: number;
+	remaining_units: number;
+	max_bundle_rows: number;
+};
+
+type ReconcileUndated = {
+	status: string;
+	sent_rows: number;
+	applied_rows: number;
+	bundles: number;
+	notes: string[];
 };
 
 type HostAgentVersionInfo = {
@@ -276,7 +322,197 @@ function normalizeHostMenuSyncResponse(value: unknown): HostMenuSyncResponse {
 		nas_import_response: nestedResponse('nas_import_response'),
 		nas_export_response: nestedResponse('nas_export_response'),
 		local_import_response: nestedResponse('local_import_response'),
+		...normalizeReconcileFields(row),
 	};
+}
+
+function numberOf(value: unknown): number {
+	const parsed = Number(value || 0);
+	return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function normalizeReconcileFields(row: Record<string, unknown>): Partial<HostMenuSyncResponse> {
+	if (!Array.isArray(row.windows) && !row.totals) return {};
+	const totals = (row.totals && typeof row.totals === 'object' ? row.totals : {}) as Record<string, unknown>;
+	const undated = (row.undated && typeof row.undated === 'object' ? row.undated : null) as Record<string, unknown> | null;
+	return {
+		status: stringifyUnknown(row.status),
+		mode: stringifyUnknown(row.mode),
+		current_window: numberOf(row.current_window),
+		window_count: numberOf(row.window_count),
+		failed_step: stringifyUnknown(row.failed_step),
+		windows: (Array.isArray(row.windows) ? row.windows : []).map((item) => {
+			const w = (item || {}) as Record<string, unknown>;
+			return {
+				index: numberOf(w.index),
+				date_from: String(w.date_from || ''),
+				date_to: String(w.date_to || ''),
+				status: String(w.status || 'pending'),
+				compared_rows: numberOf(w.compared_rows),
+				skipped_rows: numberOf(w.skipped_rows),
+				sent_rows: numberOf(w.sent_rows),
+				applied_rows: numberOf(w.applied_rows),
+				bundles: numberOf(w.bundles),
+				policy_conflicts: numberOf(w.policy_conflicts),
+				remaining_units: numberOf(w.remaining_units),
+				seconds: numberOf(w.seconds),
+			};
+		}),
+		totals: {
+			compared_rows: numberOf(totals.compared_rows),
+			skipped_rows: numberOf(totals.skipped_rows),
+			sent_rows: numberOf(totals.sent_rows),
+			applied_rows: numberOf(totals.applied_rows),
+			inserted: numberOf(totals.inserted),
+			updated: numberOf(totals.updated),
+			deleted: numberOf(totals.deleted),
+			bundles: numberOf(totals.bundles),
+			bytes: numberOf(totals.bytes),
+			policy_conflicts: numberOf(totals.policy_conflicts),
+			remaining_units: numberOf(totals.remaining_units),
+			max_bundle_rows: numberOf(totals.max_bundle_rows),
+		},
+		undated: undated
+			? {
+					status: String(undated.status || 'pending'),
+					sent_rows: numberOf(undated.sent_rows),
+					applied_rows: numberOf(undated.applied_rows),
+					bundles: numberOf(undated.bundles),
+					notes: Array.isArray(undated.notes) ? undated.notes.map((note) => String(note)) : [],
+			  }
+			: undefined,
+	};
+}
+
+const RECONCILE_WINDOW_STATUS_LABELS: Record<string, string> = {
+	pending: '대기',
+	comparing: '데이터 비교 중',
+	sending_to_nas: 'NAS로 차이 전송 중',
+	sending_to_local: '로컬로 차이 전송 중',
+	verifying: '반영 확인 중',
+	done: '완료',
+	no_diff: '차이 없음 · 전송 생략',
+	done_with_remaining: '완료 (일부 차이 남음)',
+	failed: '실패',
+	running: '진행 중',
+};
+
+function reconcileStatusLabel(status?: string | null): string {
+	return RECONCILE_WINDOW_STATUS_LABELS[String(status || '')] || String(status || '-');
+}
+
+function padWindowNo(value: number): string {
+	return String(Math.max(0, value)).padStart(2, '0');
+}
+
+function formatBytes(bytes: number): string {
+	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+	if (bytes >= 1024) return `${Math.round(bytes / 1024)}KB`;
+	return `${bytes}B`;
+}
+
+function fileNameOf(path?: string | null): string {
+	const text = String(path || '').trim();
+	if (!text) return '';
+	const parts = text.split(/[\\/]/);
+	return parts[parts.length - 1] || text;
+}
+
+function undatedNoteLabel(note: string): string {
+	const [menuId, code] = note.split(':');
+	if (code === 'local_to_nas_skipped_nas_protected') return `${menuId}: NAS 운영 데이터 보호로 로컬 → NAS 전송 생략`;
+	if (code === 'nas_to_local_skipped_local_protected') return `${menuId}: 로컬 데이터 보호로 NAS → 로컬 전송 생략`;
+	return note;
+}
+
+function reconcileErrorMessage(error?: string | null): string {
+	const text = String(error || '').trim();
+	if (!text) return '양방향 DB 맞춤 실행에 실패했습니다.';
+	if (text.includes('menu_sync_summary_unsupported')) {
+		return '상대 서버가 구간 비교 기능이 없는 이전 버전입니다. 로컬과 NAS 서버를 같은 최신 버전으로 맞춘 뒤 다시 실행해 주세요.';
+	}
+	if (text.includes('HOLD_MENU_SYNC_GROUP_TOO_LARGE')) {
+		return '한 날짜의 묶음 데이터가 한 번에 보낼 수 있는 양보다 커서 안전하게 멈췄습니다. 받는 쪽 DB는 변경하지 않았습니다.';
+	}
+	if (text.includes('date_scope_required')) return '날짜 범위가 필요한 메뉴입니다. 시작일과 종료일을 입력해 주세요.';
+	if (text.includes('invalid_date_range')) return '종료일이 시작일보다 빠릅니다.';
+	if (/request_failed|export_request_failed|import_request_failed/.test(text)) {
+		return '서버 연결이 끊겨 해당 구간에서 멈췄습니다. 서버 상태를 확인한 뒤 실패 구간부터 다시 실행해 주세요.';
+	}
+	if (/http_status=|export_http_status=|import_http_status=/.test(text)) {
+		return '서버가 요청을 처리하지 못해 해당 구간에서 멈췄습니다. 실패 구간부터 다시 실행해 주세요.';
+	}
+	return text.length > 240 ? `${text.slice(0, 240)}…` : text;
+}
+
+function ReconcileSummaryPanel({ data, running }: { data: HostMenuSyncResponse; running: boolean }): JSX.Element {
+	const windows = data.windows || [];
+	const totals = data.totals;
+	const windowCount = data.window_count || windows.length;
+	const current = windows.find((item) => item.index === data.current_window);
+	return (
+		<div style={{ display: 'grid', gap: 6 }}>
+			{running && current ? (
+				<div style={{ fontWeight: 700, color: '#bbf7d0' }}>
+					구간 {padWindowNo(current.index)}/{padWindowNo(windowCount)} · {current.date_from} ~ {current.date_to} · {reconcileStatusLabel(current.status)}
+				</div>
+			) : null}
+			{running && !current && data.undated?.status === 'running' ? (
+				<div style={{ fontWeight: 700, color: '#bbf7d0' }}>날짜가 없는 데이터(리뷰·주문 상세 등)를 먼저 한 번 비교하는 중입니다.</div>
+			) : null}
+			{totals ? (
+				<div>
+					비교 대상 {totals.compared_rows.toLocaleString()}건 · 전송 생략 {totals.skipped_rows.toLocaleString()}건 · 실제 전송{' '}
+					{totals.sent_rows.toLocaleString()}건 · 실제 반영 {totals.applied_rows.toLocaleString()}건
+					{totals.applied_rows > 0
+						? ` (추가 ${totals.inserted.toLocaleString()} · 수정 ${totals.updated.toLocaleString()} · 삭제 ${totals.deleted.toLocaleString()})`
+						: ''}
+				</div>
+			) : null}
+			{totals && totals.bundles > 0 ? (
+				<div className="card-caption">
+					보낸 묶음 {totals.bundles.toLocaleString()}개 · 합계 {formatBytes(totals.bytes)} · 한 묶음 최대 {totals.max_bundle_rows.toLocaleString()}건
+				</div>
+			) : null}
+			{totals && totals.policy_conflicts > 0 ? (
+				<div className="card-caption">
+					양쪽에 이미 있지만 내용이 다른 묶음 {totals.policy_conflicts.toLocaleString()}개는 기존 데이터 보호 정책에 따라 덮어쓰지 않고 그대로 두었습니다.
+				</div>
+			) : null}
+			{data.undated && data.undated.status !== 'pending' ? (
+				<div>
+					날짜 없는 데이터: {reconcileStatusLabel(data.undated.status)}
+					{data.undated.applied_rows > 0 ? ` · 실제 반영 ${data.undated.applied_rows.toLocaleString()}건` : ''}
+					{data.undated.notes.map((note) => (
+						<div key={note} className="card-caption">
+							{undatedNoteLabel(note)}
+						</div>
+					))}
+				</div>
+			) : null}
+			{windows.length > 0 ? (
+				<div style={{ display: 'grid', gap: 2, marginTop: 4 }}>
+					{windows.map((item) => (
+						<div key={item.index} style={{ color: item.status === 'failed' ? '#fecaca' : item.status === 'pending' ? '#94a3b8' : '#cbd5e1' }}>
+							구간 {padWindowNo(item.index)}/{padWindowNo(windowCount)} · {item.date_from} ~ {item.date_to} · {reconcileStatusLabel(item.status)}
+							{item.status !== 'pending' && item.compared_rows > 0 ? ` · 비교 ${item.compared_rows.toLocaleString()}건` : ''}
+							{item.sent_rows > 0 ? ` · 전송 ${item.sent_rows.toLocaleString()}건 · 반영 ${item.applied_rows.toLocaleString()}건` : ''}
+						</div>
+					))}
+				</div>
+			) : null}
+		</div>
+	);
+}
+
+function tableHasReportableChange(table: MenuSyncTableSummary): boolean {
+	return (
+		Number(table.inserted_row_count || 0) +
+			Number(table.updated_row_count || 0) +
+			Number(table.deleted_row_count || 0) +
+			Number(table.conflict_group_count || 0) >
+			0 || Boolean(table.blocked_reason) || Boolean(table.skipped_reason)
+	);
 }
 
 function formatDateTime(value?: string | null): string {
@@ -502,14 +738,28 @@ function hasMenuSyncChanges(counts: MenuSyncCounts): boolean {
 	return counts.inserted + counts.updated + counts.deleted > 0;
 }
 
+// Collection dates are KST business days; toISOString() would roll back to yesterday before 09:00 KST.
+function kstDateInputValue(offsetDays = 0): string {
+	const kst = new Date(Date.now() + 9 * 60 * 60 * 1000 + offsetDays * 24 * 60 * 60 * 1000);
+	return kst.toISOString().slice(0, 10);
+}
+
 function todayDateInputValue(): string {
-	return new Date().toISOString().slice(0, 10);
+	return kstDateInputValue(0);
 }
 
 function startOfYearDateInputValue(): string {
-	const now = new Date();
-	return `${now.getFullYear()}-01-01`;
+	return `${todayDateInputValue().slice(0, 4)}-01-01`;
 }
+
+function daysInclusive(from: string, to: string): number {
+	const start = Date.parse(`${from}T00:00:00Z`);
+	const end = Date.parse(`${to}T00:00:00Z`);
+	if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
+	return Math.round((end - start) / (24 * 60 * 60 * 1000)) + 1;
+}
+
+const MENU_SYNC_WINDOW_DAYS = 30;
 
 const DATE_SCOPED_MENU_IDS = new Set([
 	'product_tracking',
@@ -542,7 +792,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 	const [importResult, setImportResult] = useState<MenuSyncImportResponse | null>(null);
 	const [nasApiBaseUrl, setNasApiBaseUrl] = useState<string>('http://192.168.0.50:6188/api');
 	const [hostImportBundleName, setHostImportBundleName] = useState<string>('');
-	const [dateFrom, setDateFrom] = useState<string>(startOfYearDateInputValue());
+	const [dateFrom, setDateFrom] = useState<string>(kstDateInputValue(-6));
 	const [dateTo, setDateTo] = useState<string>(todayDateInputValue());
 	const [loadingMenus, setLoadingMenus] = useState(false);
 	const [previewLoading, setPreviewLoading] = useState(false);
@@ -557,6 +807,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 	const [error, setError] = useState<string | null>(null);
 	const [hostResult, setHostResult] = useState<HostMenuSyncResponse | null>(null);
 	const [hostRunSteps, setHostRunSteps] = useState<string[]>([]);
+	const [reconcileProgress, setReconcileProgress] = useState<HostMenuSyncResponse | null>(null);
 
 	const authHeaders = async (): Promise<Record<string, string>> => {
 		const token = await getIdToken({ forceRefresh: false });
@@ -873,9 +1124,22 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 
 		const { res, data } = await send();
 		if (!res.ok || data?.ok === false) {
-			throw new Error(menuSyncErrorMessage(res.status, data));
+			const failure = new Error(menuSyncErrorMessage(res.status, data)) as Error & { hostData?: HostMenuSyncResponse };
+			failure.hostData = data;
+			throw failure;
 		}
 		return data;
+	};
+
+	const readReconcileProgress = async (): Promise<HostMenuSyncResponse | null> => {
+		try {
+			const res = await fetch(`${HOST_AGENT_ORIGIN}/menu-sync/progress`, { cache: 'no-store' });
+			if (!res.ok) return null;
+			const data = normalizeHostMenuSyncResponse(await res.json().catch(() => ({})));
+			return data.windows || data.totals ? data : null;
+		} catch {
+			return null;
+		}
 	};
 
 	const runHostNasPush = async (): Promise<void> => {
@@ -898,7 +1162,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 			setHostResult(data);
 			setHostImportBundleName(String(data.bundlePath || bundleFileName).trim());
 			notifyCollectionDataChanged('menu_sync_push');
-			setMessage(`호스트에서 NAS push를 완료했습니다.${data.bundlePath ? ` 저장 번들: ${data.bundlePath}` : ''}`);
+			setMessage(`호스트에서 NAS push를 완료했습니다.${data.bundlePath ? ` 저장 번들: ${fileNameOf(data.bundlePath)}` : ''}`);
 		} catch (requestError: any) {
 			setHostResult({
 				ok: false,
@@ -912,17 +1176,34 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 		}
 	};
 
-	const runHostDbReconcile = async (): Promise<void> => {
+	const runHostDbReconcile = async (resumeFrom?: string): Promise<void> => {
 		if (!validateSelection()) return;
+		const runFrom = requiresDateScope ? resumeFrom || dateFrom : '';
+		const runTo = requiresDateScope ? dateTo : '';
+		const totalDays = requiresDateScope ? daysInclusive(runFrom, runTo) : 0;
 		setHostReconcileLoading(true);
 		setError(null);
 		setMessage(null);
+		setHostResult(null);
+		setReconcileProgress(null);
 		setHostRunSteps([
-			'1) 선택 메뉴와 기간을 기준으로 로컬/NAS DB 차이를 계산합니다.',
-			'2) 로컬 -> NAS 보강 번들을 생성하고 NAS에 import합니다.',
-			'3) NAS -> 로컬 보강 번들을 생성하고 로컬에 import합니다.',
-			'4) 반영 테이블과 반영 건수를 집계합니다.',
+			totalDays > MENU_SYNC_WINDOW_DAYS
+				? `1) ${totalDays}일 기간을 최대 ${MENU_SYNC_WINDOW_DAYS}일 구간 ${Math.ceil(totalDays / MENU_SYNC_WINDOW_DAYS)}개로 나눠 순서대로 처리합니다.`
+				: '1) 선택 기간을 한 구간으로 처리합니다.',
+			'2) 구간마다 로컬/NAS DB의 표·날짜별 데이터 지문을 비교합니다. 같으면 보내지 않습니다.',
+			'3) 차이가 있는 데이터만 나눠 보내고, 받는 쪽 기존 데이터는 덮어쓰지 않습니다.',
+			'4) 반영 후 다시 비교해 구간별 결과를 기록합니다. 실패하면 그 구간에서 멈춥니다.',
 		]);
+		let polling = true;
+		const poll = async () => {
+			while (polling) {
+				await sleep(1500);
+				if (!polling) break;
+				const progress = await readReconcileProgress();
+				if (polling && progress) setReconcileProgress(progress);
+			}
+		};
+		void poll();
 		try {
 			const token = await getFreshIdToken();
 			const data = await postHostAgent('/menu-sync/reconcile', {
@@ -931,30 +1212,47 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 				menuIds: selectedIds,
 				localBearerToken: token,
 				nasBearerToken: token,
-				dateFrom: requiresDateScope ? dateFrom : '',
-				dateTo: requiresDateScope ? dateTo : '',
+				dateFrom: runFrom,
+				dateTo: runTo,
 			});
 			setHostResult(data);
-			const localToNas = String((data as any).local_to_nas_bundlePath || '').trim();
-			const nasToLocal = String((data as any).nas_to_local_bundlePath || '').trim();
-			setHostImportBundleName(localToNas || nasToLocal || String(data.bundlePath || '').trim());
 			notifyCollectionDataChanged('menu_sync_reconcile');
-			const toNas = reconcileDirectionCounts(data, 'nas');
-			const toLocal = reconcileDirectionCounts(data, 'local');
-			const total = addMenuSyncCounts(toNas, toLocal);
-			setMessage(
-				hasMenuSyncChanges(total)
-					? `로컬 DB와 NAS DB 양방향 맞춤을 완료했습니다. 로컬 신규 추가 ${toLocal.inserted.toLocaleString()}건 · NAS 신규 추가 ${toNas.inserted.toLocaleString()}건 (수정 ${total.updated.toLocaleString()}건 · 삭제 ${total.deleted.toLocaleString()}건)`
-					: '로컬 DB와 NAS DB 양방향 맞춤을 완료했습니다. 새로 추가하거나 수정한 데이터는 없었습니다.',
-			);
+			const totals = data.totals;
+			if (totals) {
+				const windowCount = data.window_count || 0;
+				const remainingText = totals.remaining_units > 0 ? ` 아직 맞지 않은 묶음 ${totals.remaining_units.toLocaleString()}개가 남았습니다.` : '';
+				setMessage(
+					totals.applied_rows > 0
+						? `로컬·NAS DB 맞춤 완료 · 구간 ${windowCount}개 · 실제 반영 ${totals.applied_rows.toLocaleString()}건 (전송 생략 ${totals.skipped_rows.toLocaleString()}건).${remainingText}`
+						: `로컬·NAS DB 맞춤 완료 · 구간 ${windowCount}개 · 양쪽 데이터가 같아 비교만 하고 보내지 않았습니다.${remainingText}`,
+				);
+			} else {
+				const total = addMenuSyncCounts(reconcileDirectionCounts(data, 'nas'), reconcileDirectionCounts(data, 'local'));
+				setMessage(
+					hasMenuSyncChanges(total)
+						? `로컬·NAS DB 맞춤 완료 · 실제 반영 ${(total.inserted + total.updated + total.deleted).toLocaleString()}건`
+						: '로컬·NAS DB 맞춤 완료 · 새로 반영한 데이터는 없었습니다.',
+				);
+			}
 		} catch (requestError: any) {
-			setHostResult({
-				ok: false,
-				action: 'menu-sync-db-reconcile',
-				error: String(requestError?.message || '양방향 DB 맞춤 실행에 실패했습니다.'),
-			});
-			setError(String(requestError?.message || '양방향 DB 맞춤 실행에 실패했습니다.'));
+			const hostData = (requestError?.hostData || null) as HostMenuSyncResponse | null;
+			const friendly = reconcileErrorMessage(hostData?.error || requestError?.message);
+			if (hostData && (hostData.windows || hostData.totals)) {
+				setHostResult({ ...hostData, ok: false, action: 'menu-sync-db-reconcile' });
+				const failedWindow = (hostData.windows || []).find((item) => item.status === 'failed');
+				setError(
+					failedWindow
+						? `구간 ${padWindowNo(failedWindow.index)}/${padWindowNo(hostData.window_count || 0)} (${failedWindow.date_from} ~ ${failedWindow.date_to})에서 멈췄습니다. ${friendly}`
+						: friendly,
+				);
+				if ((hostData.totals?.applied_rows || 0) > 0) notifyCollectionDataChanged('menu_sync_reconcile');
+			} else {
+				setHostResult({ ok: false, action: 'menu-sync-db-reconcile', error: friendly });
+				setError(friendly);
+			}
 		} finally {
+			polling = false;
+			setReconcileProgress(null);
 			setHostReconcileLoading(false);
 		}
 	};
@@ -1065,7 +1363,7 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 			setHostResult(data);
 			setHostImportBundleName(String(data.bundlePath || targetValue).trim());
 			notifyCollectionDataChanged('menu_sync_host_import');
-			setMessage(`호스트에서 NAS import를 완료했습니다.${data.bundlePath ? ` 사용 번들: ${data.bundlePath}` : ''}`);
+			setMessage(`호스트에서 NAS import를 완료했습니다.${data.bundlePath ? ` 사용 번들: ${fileNameOf(data.bundlePath)}` : ''}`);
 		} catch (requestError: any) {
 			setHostResult({
 				ok: false,
@@ -1162,6 +1460,41 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 								<span style={{ display: 'block', marginBottom: 6, color: '#cbd5e1' }}>종료일</span>
 								<input aria-label="동기화 종료일" className="input" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
 							</label>
+						</div>
+					) : null}
+					{requiresDateScope ? (
+						<div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
+							<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+								{[
+									{ label: '최근 7일', from: kstDateInputValue(-6) },
+									{ label: '최근 14일', from: kstDateInputValue(-13) },
+									{ label: '최근 30일', from: kstDateInputValue(-29) },
+									{ label: '올해 전체', from: startOfYearDateInputValue() },
+								].map((preset) => (
+									<button
+										key={preset.label}
+										type="button"
+										className="btn-ghost"
+										onClick={() => {
+											setDateFrom(preset.from);
+											setDateTo(todayDateInputValue());
+										}}
+									>
+										{preset.label}
+									</button>
+								))}
+							</div>
+							<div className="card-caption">
+								{(() => {
+									const days = daysInclusive(dateFrom, dateTo);
+									if (days === 0) return '시작일과 종료일을 확인해 주세요.';
+									const windows = Math.ceil(days / MENU_SYNC_WINDOW_DAYS);
+									return windows > 1
+										? `선택 기간 ${days}일 · ${MENU_SYNC_WINDOW_DAYS}일을 초과하는 기간은 자동으로 ${windows}개 구간으로 나눠 순서대로 처리합니다.`
+										: `선택 기간 ${days}일 · 한 구간으로 처리합니다.`;
+								})()}{' '}
+								양쪽 데이터가 같은 날짜는 비교만 하고 보내지 않습니다.
+							</div>
 						</div>
 					) : null}
 					<div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 16 }}>
@@ -1274,14 +1607,31 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 								</button>
 							</div>
 							<div className="card-caption">
-								로컬에서 NAS로, NAS에서 로컬로 각각 번들을 생성해 import합니다. 서버 import 정책에 따라 기존 데이터는 보존하고 누락분을 보강합니다.
+								로컬과 NAS의 데이터 지문을 구간별로 비교해, 차이가 있는 데이터만 양방향으로 보냅니다. 서버 import 정책에 따라 기존 데이터는 보존하고 누락분만 보강합니다.
 							</div>
-							{hostReconcileLoading && hostRunSteps.length > 0 ? (
+							{hostReconcileLoading ? (
 								<div style={{ marginTop: 10, display: 'grid', gap: 4, fontSize: 13, color: '#bbf7d0' }}>
 									<strong>현재 진행 중</strong>
-									{hostRunSteps.map((step) => (
-										<div key={step}>{step}</div>
-									))}
+									{reconcileProgress ? (
+										<ReconcileSummaryPanel data={reconcileProgress} running />
+									) : (
+										hostRunSteps.map((step) => <div key={step}>{step}</div>)
+									)}
+								</div>
+							) : null}
+							{!hostReconcileLoading && isReconcileResult && hostResult?.ok === false && (hostResult.windows || []).some((item) => item.status === 'failed') ? (
+								<div style={{ marginTop: 10 }}>
+									<button
+										type="button"
+										className="btn-primary"
+										onClick={() => void runHostDbReconcile((hostResult.windows || []).find((item) => item.status === 'failed')?.date_from)}
+										disabled={selectedIds.length === 0}
+									>
+										실패 구간부터 다시 실행
+									</button>
+									<div className="card-caption" style={{ marginTop: 4 }}>
+										다시 실행하면 실제 DB 상태를 먼저 비교하므로, 이미 반영된 데이터는 다시 보내지 않습니다.
+									</div>
 								</div>
 							) : null}
 						</div>
@@ -1348,35 +1698,46 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 					{hostResult ? (
 						<div style={{ marginTop: 14, padding: 12, borderRadius: 8, backgroundColor: 'rgba(2,6,23,0.45)', color: '#cbd5e1', fontSize: 13 }}>
 							<div><strong>최근 호스트 실행 상태:</strong> {hostResult.ok === false ? '실패' : '성공'}</div>
-							<div><strong>최근 호스트 실행:</strong> {hostResult.action || '-'}</div>
-							<div><strong>프로젝트 번들 경로:</strong> {hostResult.bundlePath || '-'}</div>
+							<div><strong>최근 호스트 실행:</strong> {isReconcileResult ? '로컬/NAS DB 맞춤' : hostResult.action || '-'}</div>
+							{!isReconcileResult ? (
+								<div title={hostResult.bundlePath || ''}>
+									<strong>프로젝트 번들 파일:</strong> {fileNameOf(hostResult.bundlePath) || '-'}
+								</div>
+							) : null}
 							{isReconcileResult ? (
-								<div style={{ marginTop: 10, padding: 10, borderRadius: 8, border: '1px solid rgba(34,197,94,0.25)', backgroundColor: 'rgba(34,197,94,0.06)' }}>
+								<div style={{ marginTop: 10, padding: 10, borderRadius: 8, border: `1px solid ${hostResult.ok === false ? 'rgba(248,113,113,0.35)' : 'rgba(34,197,94,0.25)'}`, backgroundColor: hostResult.ok === false ? 'rgba(248,113,113,0.06)' : 'rgba(34,197,94,0.06)' }}>
 									<div style={{ fontWeight: 800, marginBottom: 8 }}>양방향 DB 맞춤 결과</div>
 									<div>선택 메뉴: {selectedLabels.length > 0 ? selectedLabels.join(', ') : (hostResult.menus || []).join(', ') || '-'}</div>
 									{requiresDateScope ? <div>대상 기간: {hostResult.date_from || dateFrom || '-'} ~ {hostResult.date_to || dateTo || '-'}</div> : null}
-									<div>{'로컬 -> NAS 번들'}: {hostResult.local_to_nas_bundlePath || '-'}</div>
-									<div>{'NAS -> 로컬 번들'}: {hostResult.nas_to_local_bundlePath || '-'}</div>
-									<div style={{ marginTop: 6 }}>
-										<strong>{'로컬 -> NAS (NAS DB 반영):'}</strong> {formatMenuSyncCounts(reconcileToNasCounts)}
-									</div>
-									<div>
-										<strong>{'NAS -> 로컬 (로컬 DB 반영):'}</strong> {formatMenuSyncCounts(reconcileToLocalCounts)}
-									</div>
-									<div>
-										<strong>전체 처리 행 수:</strong> {reconcileTotalCounts.processed.toLocaleString()}건 / <strong>실제 신규 추가:</strong>{' '}
-										{reconcileTotalCounts.inserted.toLocaleString()}건
-										{hasMenuSyncChanges(reconcileTotalCounts) ? '' : ' (새로 반영한 데이터 없음)'}
-									</div>
-									<div>
-										<strong>동기화 상태:</strong> {syncStatusOf(hostImportedTables)}
-									</div>
+									{hostResult.windows || hostResult.totals ? (
+										<div style={{ marginTop: 6 }}>
+											<ReconcileSummaryPanel data={hostResult} running={false} />
+										</div>
+									) : (
+										<>
+											<div style={{ marginTop: 6 }}>
+												<strong>{'로컬 → NAS (NAS DB 반영):'}</strong> {formatMenuSyncCounts(reconcileToNasCounts)}
+											</div>
+											<div>
+												<strong>{'NAS → 로컬 (로컬 DB 반영):'}</strong> {formatMenuSyncCounts(reconcileToLocalCounts)}
+											</div>
+											<div>
+												<strong>실제 반영:</strong> {(reconcileTotalCounts.inserted + reconcileTotalCounts.updated + reconcileTotalCounts.deleted).toLocaleString()}건
+												{hasMenuSyncChanges(reconcileTotalCounts) ? '' : ' (새로 반영한 데이터 없음)'}
+											</div>
+										</>
+									)}
+									{hostResult.ok === false && (hostResult.local_to_nas_bundlePath || hostResult.nas_to_local_bundlePath) ? (
+										<div className="card-caption" style={{ marginTop: 4 }}>
+											실패한 묶음 파일({fileNameOf(hostResult.local_to_nas_bundlePath || hostResult.nas_to_local_bundlePath)})은 원인 확인용으로 보관했으며, 보관 기간이 지나면 자동 정리됩니다.
+										</div>
+									) : null}
 									<div className="card-caption" style={{ marginTop: 4 }}>
 										동기화 완료는 수집 완료가 아닙니다. 각 수집 작업의 완료 여부와 자동 재수집은 수집 메뉴에서 실제 DB 데이터 기준으로 판단합니다.
 									</div>
 								</div>
 							) : null}
-							{hostRunSteps.length > 0 && (hostReconcileLoading || isReconcileResult) ? (
+							{hostRunSteps.length > 0 && hostReconcileLoading && !reconcileProgress ? (
 								<div style={{ marginTop: 10, display: 'grid', gap: 4 }}>
 									<strong>진행 과정</strong>
 									{hostRunSteps.map((step) => (
@@ -1384,7 +1745,11 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 									))}
 								</div>
 							) : null}
-							{hostResult.error ? <div><strong>오류:</strong> {hostResult.error}</div> : null}
+							{hostResult.error ? (
+								<div>
+									<strong>오류:</strong> {isReconcileResult ? reconcileErrorMessage(hostResult.error) : hostResult.error}
+								</div>
+							) : null}
 							{hostResult.detail ? <div><strong>상세:</strong> {hostResult.detail}</div> : null}
 							{typeof hostResult.missing_date_count === 'number' && hostResult.action?.includes('tracking-gap') ? (
 								<div><strong>누락 날짜 수:</strong> {hostResult.missing_date_count}건</div>
@@ -1408,30 +1773,23 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 							) : null}
 							{isReconcileResult ? (
 								<div style={{ marginTop: 10, display: 'grid', gap: 10 }}>
-									<div style={{ display: 'grid', gap: 6 }}>
-										<strong>{'로컬 -> NAS 반영 항목'}</strong>
-										{reconcileLocalToNasTables.length > 0 ? (
-											reconcileLocalToNasTables.map((table) => (
-												<div key={`l2n-${table.table_name}`}>
-													{formatImportTableSummary(table)}
-												</div>
-											))
-										) : (
-											<div>반영할 항목 없음</div>
-										)}
-									</div>
-									<div style={{ display: 'grid', gap: 6 }}>
-										<strong>{'NAS -> 로컬 반영 항목'}</strong>
-										{reconcileNasToLocalTables.length > 0 ? (
-											reconcileNasToLocalTables.map((table) => (
-												<div key={`n2l-${table.table_name}`}>
-													{formatImportTableSummary(table)}
-												</div>
-											))
-										) : (
-											<div>반영할 항목 없음</div>
-										)}
-									</div>
+									{[
+										{ key: 'l2n', title: '로컬 → NAS 반영 표', tables: reconcileLocalToNasTables },
+										{ key: 'n2l', title: 'NAS → 로컬 반영 표', tables: reconcileNasToLocalTables },
+									].map((group) => {
+										const changed = group.tables.filter(tableHasReportableChange);
+										const unchanged = group.tables.length - changed.length;
+										return (
+											<div key={group.key} style={{ display: 'grid', gap: 6 }}>
+												<strong>{group.title}</strong>
+												{changed.map((table) => (
+													<div key={`${group.key}-${table.file_name || table.table_name}`}>{formatImportTableSummary(table)}</div>
+												))}
+												{changed.length === 0 ? <div>새로 반영한 표 없음</div> : null}
+												{unchanged > 0 ? <div className="card-caption">변경 없는 표 {unchanged}개는 생략했습니다.</div> : null}
+											</div>
+										);
+									})}
 								</div>
 							) : hostImportedTables.length > 0 ? (
 								<div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
@@ -1444,9 +1802,12 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 								</div>
 							) : null}
 							{hostResult.output ? (
-								<pre style={{ marginTop: 10, padding: 12, borderRadius: 8, backgroundColor: 'rgba(15,23,42,0.6)', color: '#cbd5e1', whiteSpace: 'pre-wrap' }}>
-									{hostResult.output}
-								</pre>
+								<details style={{ marginTop: 10 }}>
+									<summary style={{ cursor: 'pointer', color: '#94a3b8' }}>실행 기록 원문 보기</summary>
+									<pre style={{ marginTop: 8, padding: 12, borderRadius: 8, backgroundColor: 'rgba(15,23,42,0.6)', color: '#cbd5e1', whiteSpace: 'pre-wrap' }}>
+										{hostResult.output}
+									</pre>
+								</details>
 							) : null}
 						</div>
 					) : null}
