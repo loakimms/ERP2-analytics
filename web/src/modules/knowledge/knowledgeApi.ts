@@ -1333,3 +1333,68 @@ export const REPLY_QUESTIONS: { key: 'reply_appropriate' | 'guidance_accurate' |
 	{ key: 'currently_valid', statement: '현재 제품에도 유효한 정보다' },
 	{ key: 'reference_worthy', statement: '새 답글 작성 시 참고할 가치가 있다' },
 ];
+
+/** 지식 검토함 (Owner 2026-12-09): one lane per approval unit; identical sentences are shown as one row. */
+export type InboxLane = 'CONFLICT' | 'CAUTION' | 'READY' | 'NOT_KNOWLEDGE' | 'DECIDED';
+export type InboxSave = { available: boolean; reason: string | null; store_configured: boolean; single_store: string };
+export type InboxSummary = {
+	lanes: Record<InboxLane, number | null>;
+	lane_sentences: Record<InboxLane, number>;
+	total: number;
+	decisions_known: boolean;
+	save: InboxSave;
+};
+export type InboxRow = {
+	unit_key: string;
+	unit_keys: string[];
+	lane: InboxLane;
+	points: string[];
+	statement: string | null;
+	products: string[];
+	member_count: number;
+	source_replies: number;
+	source_kinds: { review: number; qna: number };
+	claim_type: string | null;
+	values: string[];
+	result_colors: string[];
+};
+export type InboxItems = { lane: InboxLane; total: number; total_units: number; offset: number; limit: number; items: InboxRow[]; save: InboxSave };
+export type InboxGuideEntry = { entry_key: string; source_id: string | null; statement: string | null; original_text: string | null; products: string[] | null; reply_value?: string; guide_values?: string[] };
+export type InboxDetail = {
+	unit_key: string;
+	lane: InboxLane;
+	points: string[];
+	originals: { kind: 'review' | 'qna'; excerpt: { status: string; text?: string; before?: string; after?: string } | null }[];
+	member_count: number;
+	products: string[];
+	values: string[];
+	result_colors: string[];
+	guide_differs: InboxGuideEntry[];
+	guide_related: InboxGuideEntry[];
+	other_replies: unknown;
+	caution_codes: string[];
+	save: InboxSave;
+};
+export const INBOX_LANES: { id: InboxLane; label: string; help: string }[] = [
+	{ id: 'CONFLICT', label: '충돌 확인 필요', help: '답글·Q&A·표준 사용법 앱의 내용이 서로 다릅니다. 이 탭만 꼭 검토하면 됩니다.' },
+	{ id: 'CAUTION', label: '주의 표현', help: '충돌은 없지만 효능·안전·광고 표현이 들어 있습니다. 문장을 읽고 승인합니다.' },
+	{ id: 'READY', label: '승인 대기', help: '충돌도 주의 표현도 없습니다. 목록에서 골라 한 번에 승인합니다.' },
+	{ id: 'NOT_KNOWLEDGE', label: '지식 아님 (자동 제외)', help: '인사·감사·공감·동의 문장이라 검토에서 뺐습니다. 지운 것은 아니며 확인만 하면 됩니다.' },
+];
+export const INBOX_POINT_LABELS: Record<string, string> = {
+	OFFICIAL_VALUE_DIFFERS: '표준 사용법 앱과 값이 다름',
+	OTHER_REPLIES_DIFFER: '다른 답글과 값이 다름',
+	OTHER_REPLIES_MAY_DIFFER: '다른 답글과 비교 불가(참고)',
+	SAME_GROUP_RESULT_DIFFERS: '같은 묶음 안에서 결과 색상이 다름',
+	CHECK_CONFLICTING_VARIANT: '서로 다른 값이 함께 있음',
+	GREETING_OR_AGREEMENT: '인사·감사·동의 문장',
+	OFFICIAL_VALUE_MATCHES: '표준 사용법 앱과 일치',
+	REPLIES_ONLY: '답글 근거만 있음',
+	EFFICACY: '효능 표현',
+	SAFETY_ASSURANCE: '안전 보장 표현',
+	BODY_SYMPTOM_SENSITIVE: '신체 증상 관련',
+	AD_LABELING_EXPRESSION: '광고·표시 기준 표현',
+	UNAPPROVED_COLOR_RESULT: '승인되지 않은 염색 결과',
+	STOP_GUIDANCE_NARROWED: '사용 중단 안내 축소',
+};
+export const INBOX_SAVE_REASON_TEXT = '승인 저장은 NAS에서만 됩니다';

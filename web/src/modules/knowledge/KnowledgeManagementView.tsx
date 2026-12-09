@@ -10,6 +10,7 @@ import { KnowledgeReleaseView } from './KnowledgeReleaseView';
 import { KnowledgeReplyQuickReview } from './KnowledgeReplyQuickReview';
 import { KnowledgeSimpleReviewView } from './KnowledgeSimpleReviewView';
 import { KnowledgeStatusOverview } from './KnowledgeStatusOverview';
+import { KnowledgeInboxView } from './KnowledgeInboxView';
 import { KnowledgeWorkflowView } from './KnowledgeWorkflowView';
 import { ReviewKnowledgeValidationPanel, type KnowledgePanelSection } from '../reviews/ReviewKnowledgeValidationPanel';
 import {
@@ -141,10 +142,14 @@ export function KnowledgeManagementView({ apiBaseUrl, initialTab, initialReviewM
 			<header className="km-header">
 				<div>
 					<h2 className="km-title">지식 관리</h2>
-					<p className="km-subtitle">검증할 지식을 고르고, 근거를 확인한 뒤 검증 완료 또는 보류를 선택합니다.</p>
+					<p className="km-subtitle">충돌하는 지식만 확인하고, 나머지는 목록에서 바로 승인합니다.</p>
 				</div>
 			</header>
-			<KnowledgeWorkflowView get={get} post={post} />
+			<KnowledgeInboxView get={get} post={post} />
+			<details className="km-advanced km-legacy-flow" data-testid="km-legacy-flow">
+				<summary>상세 검토 화면 (기존 단계별 검토)</summary>
+				<KnowledgeWorkflowView get={get} post={post} />
+			</details>
 			<details className="km-advanced" open={advancedOpen} onToggle={(e) => setAdvancedOpen(e.currentTarget.open)} data-testid="km-advanced">
 				<summary>고급 관리 — 정책 결정·공식 가이드 적용성·답글 내용 검토·릴리스·기존 화면</summary>
 				{advancedOpen ? advanced() : null}

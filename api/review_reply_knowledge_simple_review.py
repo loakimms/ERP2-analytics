@@ -31,7 +31,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, HTTPException, Query, Request, Response
+from fastapi import Body, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 import re
@@ -1015,6 +1015,79 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
                          if records is not None and ca.preview_simplify_enabled(db) else None)
         return rk.private_view(request, response, {"simple": simple, "detail": detail | _store(db),
                                                    "board": board, "review_view": view})
+
+    # --- 지식 검토함 (Owner 2026-12-09): lanes for the simplified admin screen ---
+    import review_reply_knowledge_inbox as inbox
+
+    def _save_state(db: Session) -> dict:
+        target = ca.write_target(db)
+        configured = ca.store_configured(db)
+        available = bool(ca.write_enabled() and target.get("allowed") and configured)
+        if available:
+            reason = None
+        elif not ca.write_enabled():
+            reason = "WRITE_SWITCH_OFF"
+        elif not target.get("allowed"):
+            reason = target.get("reason") or "TARGET_NOT_ALLOWED"
+        else:
+            reason = "STORE_NOT_CONFIGURED"
+        return {"available": available, "reason": reason, "store_configured": configured,
+                "single_store": ca.OPERATIONAL_ENVIRONMENT}
+
+    def _inbox(ctx: ca.Context, records: list[dict] | None) -> list[dict]:
+        return inbox.inbox_rows(ctx, records or [], queue_rows, queue_triage, _queue_key)
+
+    @app.get(base + "/inbox", response_model=dict)
+    def knowledge_inbox(request: Request, response: Response, db: Session = Depends(get_db_dep)):
+        require_reader(request)
+        ctx = _ctx(db)
+        records = load_records(db)
+        rows = _inbox(ctx, records)
+        sentences = {lane: len(inbox.grouped([r for r in rows if r["lane"] == lane])) for lane in inbox.LANES}
+        return rk.private_view(request, response, {"lanes": inbox.lane_counts(rows, records is not None), "total": len(rows),
+                                                   "lane_sentences": sentences,
+                                                   "decisions_known": records is not None, "save": _save_state(db)})
+
+    @app.get(base + "/inbox/items", response_model=dict)
+    def knowledge_inbox_items(request: Request, response: Response, db: Session = Depends(get_db_dep),
+                              lane: str = Query(inbox.LANE_CONFLICT), offset: int = Query(0, ge=0),
+                              limit: int = Query(20, ge=1, le=100)):
+        require_reader(request)
+        if lane not in inbox.LANES:
+            raise HTTPException(status_code=400, detail="invalid_inbox_lane")
+        ctx = _ctx(db)
+        records = load_records(db)
+        units = [r for r in _inbox(ctx, records) if r["lane"] == lane]
+        rows = inbox.grouped(units)
+        return rk.private_view(request, response, {"lane": lane, "total": len(rows), "total_units": len(units),
+                                                   "offset": offset, "limit": limit,
+                                                   "items": rows[offset: offset + limit], "save": _save_state(db)})
+
+    @app.get(base + "/inbox/units/{unit_key}", response_model=dict)
+    def knowledge_inbox_unit(unit_key: str, request: Request, response: Response, db: Session = Depends(get_db_dep)):
+        require_reader(request)
+        ctx = _ctx(db)
+        unit = ctx.registry["units"].get(unit_key)
+        if unit is None:
+            raise HTTPException(status_code=404, detail="approval_unit_not_found")
+        records = load_records(db)
+        row = next(r for r in _inbox(ctx, records) if r["unit_key"] == unit_key)
+        return rk.private_view(request, response, inbox.unit_detail(ctx, unit, row, conflict_peer_view) | {"save": _save_state(db)})
+
+    @app.post(base + "/inbox/approve", response_model=dict)
+    def knowledge_inbox_approve(request: Request, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db_dep)):
+        """List approval from the inbox. The approval store is the NAS operational DB only; until that store is set up
+        and this endpoint is connected to it (separate approved step), nothing is written here."""
+        require_reader(request)
+        keys = payload.get("unit_keys")
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys) or len(keys) > 500:
+            raise HTTPException(status_code=400, detail="unit_keys_required")
+        save = _save_state(db)
+        if not save["available"]:
+            raise HTTPException(status_code=409, detail={"code": "INBOX_APPROVE_SAVE_NOT_AVAILABLE", "reason": save["reason"],
+                                                         "single_store": save["single_store"]})
+        raise HTTPException(status_code=501, detail={"code": "INBOX_APPROVE_NOT_CONNECTED",
+                                                     "detail": "NAS approval store connection is a separate step"})
 
     @app.get(base + "/reuse-summary", response_model=dict)
     def simple_review_reuse_summary(request: Request, response: Response, db: Session = Depends(get_db_dep)):

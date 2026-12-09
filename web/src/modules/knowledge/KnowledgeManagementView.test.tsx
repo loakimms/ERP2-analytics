@@ -140,6 +140,8 @@ const BOARD_FIXTURE = {
 
 const httpError = (status: number, detail?: unknown) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: detail === undefined ? 'Internal Server Error' : { detail } } });
 
+const INBOX_SAVE_OFF = { available: false, reason: 'WRITE_SWITCH_OFF', store_configured: false, single_store: 'NAS_OPERATIONAL' };
+const INBOX_SUMMARY_FIXTURE = { lanes: { CONFLICT: 0, CAUTION: 0, READY: 0, NOT_KNOWLEDGE: 0, DECIDED: null }, lane_sentences: { CONFLICT: 0, CAUTION: 0, READY: 0, NOT_KNOWLEDGE: 0, DECIDED: 0 }, total: 0, decisions_known: false, save: INBOX_SAVE_OFF };
 function makeGet(overrides: Record<string, () => Promise<unknown>> = {}, seen: unknown[] = []): KnowledgeGet {
 	const routes: Record<string, () => Promise<unknown>> = {
 		'/reviews/reply-knowledge/permission': async () => ({ authenticated: true, can_validate: true, role: 'ops_admin', required_role: 'ops_admin' }),
@@ -153,6 +155,8 @@ function makeGet(overrides: Record<string, () => Promise<unknown>> = {}, seen: u
 		'/reviews/reply-knowledge/official-sources': async () => SOURCES,
 		'/reviews/reply-knowledge/simple-review/board': async () => BOARD_FIXTURE,
 		'/reviews/reply-knowledge/simple-review/board/items': async () => ({ status: 'PENDING', hold_kind: null, total: 0, offset: 0, limit: 20, items: [], store_configured: true, write_enabled: false }),
+		'/reviews/reply-knowledge/simple-review/inbox': async () => INBOX_SUMMARY_FIXTURE,
+		'/reviews/reply-knowledge/simple-review/inbox/items': async () => ({ lane: 'CONFLICT', total: 0, total_units: 0, offset: 0, limit: 20, items: [], save: INBOX_SAVE_OFF }),
 		...overrides,
 	};
 	return (async (url: string, config?: Record<string, any>) => {

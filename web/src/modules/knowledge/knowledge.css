@@ -1114,3 +1114,24 @@
 .km-quick-checks label { display: inline-flex; align-items: center; gap: 4px; }
 .km-quick-all { font-weight: 700; }
 .km-quick-error { color: #ff8a80; font-size: 12px; }
+
+/* 지식 검토함 (2026-12-09) */
+.km-inbox { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.km-inbox-head h3 { margin: 0 0 4px; font-size: 16px; }
+.km-inbox-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.km-inbox-tab { border: 1px solid #d0d5dd; background: #fff; border-radius: 999px; padding: 6px 14px; cursor: pointer; font-size: 13px; }
+.km-inbox-tab.is-selected { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+.km-inbox-bulk { display: flex; align-items: center; gap: 8px; }
+.km-inbox-table td { vertical-align: top; }
+.km-inbox-text { max-width: 520px; line-height: 1.5; }
+.km-inbox-points { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.km-inbox-actions { white-space: nowrap; }
+.km-inbox-actions .km-btn { margin-left: 4px; }
+.km-inbox-detail-row td { background: #f8fafc; }
+.km-inbox-detail { display: flex; flex-direction: column; gap: 8px; padding: 4px 8px; }
+.km-inbox-block h4 { margin: 0 0 4px; font-size: 13px; }
+.km-inbox-block ul { margin: 0; padding-left: 18px; }
+.km-inbox-block li { margin-bottom: 4px; line-height: 1.5; }
+.km-inbox-block mark { background: #fef3c7; }
+.km-inbox-pager { display: flex; align-items: center; gap: 10px; }
+.km-legacy-flow > summary { cursor: pointer; }
