@@ -5,6 +5,17 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-09 10:55 · Claude Code · Block L3 이어받기 확인 (Cursor 종료 후 독립 검증)
+- 상태: 완료 (코드 변경 없음, Block L3는 Cursor가 16:20 종료)
+- 브랜치/커밋: `canonical/main` — Cursor 17:05 후속 기록(미커밋으로 남아 있던 Registry·로그)을 `952a0f4`로 커밋, 이 항목은 다음 커밋. 원격 푸시는 사용자 확인 대기, 로컬 `main`은 `8c9b31e`에 그대로(Hook이 `git branch -f` 차단)
+- 한 일: 12-08 13:54 이어받기 요청 시 Cursor가 폴더를 수정 중이어서 대기 → `101ee5c` 커밋 후 독립 시험(파일 수정 없음). 오늘 로컬·NAS 비교 재확인
+- 변경 파일: 이 로그(그리고 Cursor가 작성한 17:05 항목·`governance/RESOURCE_REGISTRY.json` 커밋만)
+- 검증: API `test_menu_sync_summary`+`test_menu_sync_api` 31 OK(호스트 Python에 fastapi 없어 api 이미지 114055 임시 컨테이너 `--network none`, 소스 읽기 전용 연결), `menu_sync_reconcile_gap.test.py` ALL PASS, vitest MenuSyncView 18/18, typecheck·verify-host-agent-release PASS. 12-09 비교: 로컬·NAS 실행 태그 143010, CODE MATCH fd773a7ca65a8cd0(737/737)·IMAGE MATCH·POLICY DIFFERENT(의도)
+- 묻지 않고 진행한 결정: Cursor 미커밋 후속 기록 커밋(내용이 Registry와 일치, 상태 완료)
+- 남은 문제 / 다음 작업:
+  - `scripts/analytics_compare_local_nas.ps1`를 기본값으로 실행하면 이 저장소의 `releases/`를 봐서 CODE UNKNOWN이 나옴. 실행 기준 폴더(`runtime-root.json` → `D:\dev\ERP2-analytics-release-seo-20261130`)를 `-RepoRoot`로 줘야 MATCH. 기본값을 runtime-root에서 읽도록 고치는 것은 후속 검토
+  - 오늘 06:00 광고 상품 순위·06:20 구매 키워드 NAS 예약 수집 관찰은 미확인
+
 ## 2026-12-08 17:05 · Cursor · Block L3 후속: NAS 수집 PC Host Agent 확인
 - 상태: 완료
 - 브랜치/커밋: `canonical/main` (Registry·이 로그만) → 원격 푸시 + `main` fast-forward
