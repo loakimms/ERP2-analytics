@@ -73,12 +73,15 @@ OWNER_DECISION_VALUES = {
         "decision_text_sha256": hashlib.sha256(
             "레드 후 브라운은 당일에도 되고 다음날에도 된다. 레드 2시간, 브라운 2시간은 각 단계 사용 시간.".encode("utf-8")).hexdigest(),
         "values": {"INTERVAL": {"INTERVAL_TERM=SAME_DAY", "INTERVAL_TERM=NEXT_DAY", "INTERVAL_TERM=SAME_DAY+NEXT_DAY"},
-                   "DURATION": {"HOURS=2"}},
+                   # Owner 2026-12-09: at least 2 hours, 2-3 hours by person (archived: {"HOURS=2"})
+                   "DURATION": {"HOURS=2", "HOURS=2.5", "HOURS=3", "HOURS=2-3", "HOURS=2-2.5", "HOURS=2.5-3"}},
         # Owner 2026-12-09: a color goal ("진한 갈색을 원하면 레드 후 브라운") is a sample-color usage, not a conflict
         # (archived: {"D12_EXCEPTION_COLOR", "D12_EXCEPTION_REVERSE_ORDER"})
         "conflict_flags": {"D12_EXCEPTION_REVERSE_ORDER"},
         "outside_flags": {"D12_EXCEPTION_OTHER_INTERVAL", "D12_EXCEPTION_PREFERENCE"},
-        "outside_qualifiers": {"PREFERENCE", "VALUE_RANGE_QUALIFIER"},
+        # Owner 2026-12-09: "2시간 이상" is within the decision (archived: {"PREFERENCE", "VALUE_RANGE_QUALIFIER"});
+        # a range on another value still fails the pinned values above (e.g. HOURS=48)
+        "outside_qualifiers": {"PREFERENCE"},
     },
 }
 REVISION_COLOR_RE = re.compile(r"갈색|흑갈색|붉|오렌지|주황|검정|검은|색상|색감|컬러|진하게|연하게|밝게")
@@ -899,6 +902,11 @@ def _validate_evidence_item(ctx: Context, unit: dict, item: dict, products: list
             "conflict_status": unit.get("conflict_status")}
 
 
+def is_henna(unit: dict) -> bool:
+    products = list(unit.get("products") or [])
+    return bool(products) and all(POLICY_GROUP.get(p) == "HENNA" for p in products)
+
+
 def official_value_conflicts(ctx: Context, unit: dict, aspects: set[str], condition_status: str | None = None) -> list[dict]:
     """Same product + same aspect + an official value that differs. Absence from the guide is not a conflict, and a
     conditional unit is not compared with an unconditional standard."""
@@ -927,6 +935,9 @@ def official_value_conflicts(ctx: Context, unit: dict, aspects: set[str], condit
                     stating.append(e["entry_key"])
                 else:
                     differing[e["entry_key"]] = sorted(same)
+        if differing and not stating and a == "DURATION" and is_henna(unit) and cv.henna_duration_ok(v) and any(
+                cv.henna_duration_ok(x) for xs in differing.values() for x in xs):
+            continue  # Owner 2026-12-09: a 2-3 hour henna duration is the guide's 2 hours
         if differing and not stating:
             out.append({"value": v, "entries": differing})
     return out
@@ -945,7 +956,9 @@ def _check_revision_scope(unit: dict, statement: str, approved: list[str]) -> No
             unit_values.update(f"INTERVAL_TERM={p}" for p in v.split("=", 1)[1].split("+"))
     found["values"] = sorted(v for v in cv.values_in_text(statement)
                              if not cv.value_stated(v, unit_values) or value_aspect(unit, v) not in approved)
-    found["qualifiers"] = sorted(set(REVISION_QUALIFIER_RE.findall(statement)))
+    found["qualifiers"] = sorted(q for q in set(REVISION_QUALIFIER_RE.findall(statement))
+                                 # Owner 2026-12-09: "2시간 이상" is the henna minimum time, not a widened claim
+                                 if not ("DURATION" in approved and is_henna(unit) and re.fullmatch(r"[23]\s*시간\s*이상", q)))
     found = {k: v for k, v in found.items() if v}
     if found:
         raise ApprovalError(409, "CLAIM_APPROVAL_REVISION_OUT_OF_SCOPE", found)

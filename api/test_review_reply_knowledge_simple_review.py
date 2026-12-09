@@ -310,8 +310,11 @@ class SimpleReviewTest(ClaimApprovalApiBase):
         unit, peer, texts = self.duration_pair(["HOURS=48"], "레드 후 최대 48시간 안에 해주셔야 브라운이 본연의 색을")
         self.assertEqual(self.conflict_of(unit, peer, texts)["status"], cc.NOT_SUBSTANTIVE)
         unit, peer, texts = self.duration_pair(["HOURS=2", "HOURS=3"], "레드 2시간~길게는 3시간까지")
+        # Owner 2026-12-09: henna time is at least 2 hours, 2-3 hours by person; 2 h vs 3 h is not a conflict
+        self.assertEqual(self.conflict_of(unit, peer, texts)["status"], cc.NOT_SUBSTANTIVE)
+        unit, peer, texts = self.duration_pair(["HOURS=4"], "레드 4시간 이상 두셔야 합니다")
         self.assertEqual(self.conflict_of(unit, peer, texts)["status"], cc.SUBSTANTIVE)
-        unit, peer, texts = self.duration_pair(["HOURS=3"], "레드 2시간~길게는 3시간까지")
+        unit, peer, texts = self.duration_pair(["HOURS=4"], "레드 4시간 이상 두셔야 합니다")
         self.assertEqual(self.conflict_of(unit, peer, {})["status"], cc.UNVERIFIED)
         self.assertEqual(self.conflict_of(dict(unit, conflict_status="NONE"), peer, texts)["status"], cc.NONE)
 

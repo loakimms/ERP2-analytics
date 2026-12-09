@@ -136,6 +136,22 @@ def values_in_text(text: str) -> set[str]:
     return out
 
 
+# Owner 2026-12-09 (docs/sujata-ai-knowledge/OWNER_DECISION_COLOR_MIXING_20261209.md, 사용 시간): henna waiting time
+# is not fixed; it is at least 2 hours and 2-3 hours depending on the person. Such a duration is the guide's 2 hours,
+# not another value.
+HENNA_DURATION_MIN_HOURS = 2.0
+HENNA_DURATION_MAX_HOURS = 3.0
+
+
+def henna_duration_ok(value: str) -> bool:
+    m = re.match(r"^HOURS=(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?$", str(value or ""))
+    if not m:
+        return False
+    lo = float(m.group(1))
+    hi = float(m.group(2)) if m.group(2) else lo
+    return HENNA_DURATION_MIN_HOURS <= lo <= hi <= HENNA_DURATION_MAX_HOURS
+
+
 def value_stated(value: str, stated: set[str]) -> bool:
     if value in stated:
         return True

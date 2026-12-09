@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 
 import review_reply_knowledge_claim_approval as ca
-from review_reply_knowledge_claim_values import value_stated, values_in_text
+from review_reply_knowledge_claim_values import henna_duration_ok, value_stated, values_in_text
 
 NONE = "NONE"
 NOT_SUBSTANTIVE = "NOT_SUBSTANTIVE"
@@ -133,6 +133,11 @@ def _peer_result(ctx: ca.Context, unit: dict, peer: dict) -> dict:
         status = UNVERIFIED if set(unit["aspects"]) & set(peer["aspects"]) else PEER_AGREES
         return out | {"status": status, "basis": "NO_SHARED_VALUE_ASPECT"}
     differing = sorted(v for a in shared for v in theirs[a] if v not in mine[a])
+    if ca.is_henna(unit) and ca.is_henna(peer):
+        # Owner 2026-12-09: henna time is at least 2 hours, 2-3 hours by person; 2 h vs 3 h is not a conflict
+        mine_d = mine.get("DURATION") or set()
+        if mine_d and all(henna_duration_ok(x) for x in mine_d):
+            differing = [v for v in differing if not (ca.value_aspect(peer, v) == "DURATION" and henna_duration_ok(v))]
     if not differing:
         return out | {"status": PEER_AGREES, "basis": "SAME_VALUES"}
     official = _official_values(ctx, peer)

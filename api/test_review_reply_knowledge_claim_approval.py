@@ -908,7 +908,7 @@ class D12RegressionTest(ClaimApprovalApiBase):
             self.assertNotIn("OK", codes)
             self.assertTrue(codes <= exception_codes, codes)
         self.assertIn("CLAIM_APPROVAL_REPLY_EXCEPTED_BY_DECISION", set().union(*by_kind["EXCEPTION"]))
-        self.assertIn("CLAIM_APPROVAL_OUTSIDE_DECISION_SCOPE", set().union(*by_kind["EXCEPTION"]))
+        # Owner 2026-12-09: "2시간 이상" ranges are inside the decision, so no remaining exception fails on scope alone
         for codes in by_kind["OUT_OF_SCOPE_PRODUCT"]:
             self.assertEqual(codes, {"CLAIM_APPROVAL_OUTSIDE_POLICY_SCOPE"})
         self.assertEqual(set().union(*by_kind["APPLIES"]), {"OK"})

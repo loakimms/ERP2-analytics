@@ -213,3 +213,23 @@ class InboxApiTest(ClaimApprovalApiBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HennaDurationOwnerDecisionTest(unittest.TestCase):
+    """Owner 2026-12-09: henna time is not fixed; at least 2 hours, 2-3 hours depending on the person."""
+
+    def test_two_to_three_hours_is_the_guide_time(self):
+        import review_reply_knowledge_claim_values as cv
+        for v in ("HOURS=2", "HOURS=2.5", "HOURS=3", "HOURS=2-3"):
+            self.assertTrue(cv.henna_duration_ok(v), v)
+        for v in ("HOURS=1", "HOURS=4", "HOURS=1-2", "HOURS=2-4", "HOURS=48", "MINUTES=120", "DAYS=2"):
+            self.assertFalse(cv.henna_duration_ok(v), v)
+
+    def test_a_minimum_time_wording_is_allowed_in_an_admin_sentence_for_henna_only(self):
+        ca = inbox.ca
+        henna = {"products": ["P_HENNA_RED"], "values": ["HOURS=2"], "aspects": ["DURATION"]}
+        ca._check_revision_scope(henna, "레드는 2시간 이상 둡니다", ["DURATION"])
+        with self.assertRaises(ca.ApprovalError):
+            ca._check_revision_scope(henna, "레드는 최대 2시간 둡니다", ["DURATION"])
+        with self.assertRaises(ca.ApprovalError):
+            ca._check_revision_scope(dict(henna, products=["P_HAIRPACK_DAMAGE_CARE"]), "2시간 이상 둡니다", ["DURATION"])
