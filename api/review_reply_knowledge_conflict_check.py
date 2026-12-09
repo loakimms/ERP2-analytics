@@ -136,7 +136,8 @@ def _peer_result(ctx: ca.Context, unit: dict, peer: dict) -> dict:
     if ca.is_henna(unit) and ca.is_henna(peer):
         # Owner 2026-12-09: henna time is at least 2 hours, 2-3 hours by person; 2 h vs 3 h is not a conflict
         # Owner 2026-12-09: same day or next day are both right (next day recommended); not an interval conflict
-        same_or_next = {"INTERVAL_TERM=SAME_DAY", "INTERVAL_TERM=NEXT_DAY", "INTERVAL_TERM=SAME_DAY+NEXT_DAY"}
+        same_or_next = {"INTERVAL_TERM=SAME_DAY", "INTERVAL_TERM=NEXT_DAY", "INTERVAL_TERM=SAME_DAY+NEXT_DAY",
+                        "DAYS=1", "DAYS=2", "DAYS=1-2"}  # Owner 2026-12-09: 1~2일 후 is the same comparison
         if (mine.get("INTERVAL") or set()) and (mine.get("INTERVAL") or set()) <= same_or_next:
             differing = [v for v in differing if not (ca.value_aspect(peer, v) == "INTERVAL" and v in same_or_next)]
         mine_d = mine.get("DURATION") or set()

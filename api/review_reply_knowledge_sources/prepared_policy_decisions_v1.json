@@ -1,6 +1,6 @@
 {
  "version": "prepared_policy_decisions_v1",
- "content_sha256": "8e7d2358977bf0d40d2f2f48875c0bd761609d61ddd8c3df50757c47bde00d05",
+ "content_sha256": "46be1a628eeac6d5f8aa54fe32fc5470db1cc13f600adce18efff99664caf79d",
  "decisions": [
   {
    "question_id": "D12",
@@ -9,7 +9,7 @@
    "request_id": "owner-d12-20261025-human-supplement-v1",
    "decision": "HUMAN_SUPPLEMENT",
    "decision_text": "레드 후 브라운은 당일에도 되고 다음날에도 된다. 레드 2시간, 브라운 2시간은 각 단계 사용 시간.",
-   "note": "책임자 결정 원문(2026-10-25, owner_decisions_b2_2_4 sha256 ea56189d4dc99520)을 그대로 등록. 레드 후 브라운은 당일 또는 다음날 진행 가능, 레드 2시간·브라운 2시간은 각 단계 사용 시간. 다른 간격의 승인 아님. 과거 D12 표시 문장 전체의 승인 아님. 작성 주체가 확인되지 않은 답글을 사람 답글로 확정하지 않음. 2026-12-09 책임자 결정(혼합 비율·색상은 표본, docs/sujata-ai-knowledge/OWNER_DECISION_COLOR_MIXING_20261209.md)으로 색상 목표 조건(\"진한 갈색을 원하면\")만으로 예외였던 답글 25건은 적용 대상으로 옮김.",
+   "note": "책임자 결정 원문(2026-10-25, owner_decisions_b2_2_4 sha256 ea56189d4dc99520)을 그대로 등록. 레드 후 브라운은 당일 또는 다음날 진행 가능, 레드 2시간·브라운 2시간은 각 단계 사용 시간. 다른 간격의 승인 아님. 과거 D12 표시 문장 전체의 승인 아님. 작성 주체가 확인되지 않은 답글을 사람 답글로 확정하지 않음. 2026-12-09 책임자 결정(혼합 비율·색상은 표본, docs/sujata-ai-knowledge/OWNER_DECISION_COLOR_MIXING_20261209.md)으로 색상 목표 조건(\"진한 갈색을 원하면\")만으로 예외였던 답글 25건은 적용 대상으로 옮김. 같은 날 책임자 결정(다음날 추천, 1~2일 후·48시간 이내도 같은 비교 시간)으로 \"레드 후 1~2일 후 브라운\" 답글 1건도 적용 대상으로 옮김.",
    "products": [
     "HENNA"
    ],
@@ -19,16 +19,15 @@
    "condition_key": "as_stated",
    "evidence": [],
    "exception_knowledge_ids": [
-    "rrk:naver_review:4889445960",
     "rrk:naver_review:4936108100",
     "rrk:naver_review:4968335609",
     "rrk:naver_review:4979729958"
    ],
-   "exceptions_sha256": "11a78fd1d9fe036f92e83b37c1115bc9f9201d1587a7a2c659483fdd272a98ce",
+   "exceptions_sha256": "f20173b41a74995cfccd267d0cd03b8729ba097b2b4220c9e487bc77bdf6c969",
    "linked_reply_sha256_map_sha256": "94eec55ddccf9b5bcd908174c825733a8d7df961ecc2587d6591f3aa9d6e95c0",
    "expected_applications": {
-    "APPLIES": 58,
-    "EXCEPTION": 4,
+    "APPLIES": 59,
+    "EXCEPTION": 3,
     "OUT_OF_SCOPE_PRODUCT": 1
    },
    "owner_decision": {

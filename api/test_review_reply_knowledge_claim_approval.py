@@ -875,6 +875,21 @@ class D12RegressionTest(ClaimApprovalApiBase):
         self.assertEqual(Counter(kind.values()), Counter(d["expected_applications"]))
         before = self.k1_rows_sha()
         outcome = {}
+        # Owner 2026-12-09: the "1~2일 후" reply now applies; its recommendation is read from the reply text
+        moved = "rrk:naver_review:4889445960"
+        real_excerpts = ca.source_excerpts
+        moved_text = ("레드 하고 물로만 헹구시어 바로 브라운 당일에 진행하셔도 되시며, "
+                      "레드 후 1~2일 정도 후 브라운 염색해주셔도 좋습니다.")
+
+        def excerpts(db, members):
+            out = real_excerpts(db, members)
+            for m in members:
+                if m["knowledge_id"] == moved:
+                    out[ca._member_ref(m)] = {"status": "OK", "text": moved_text}
+            return out
+        patcher = patch.object(ca, "source_excerpts", excerpts)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for u in self.reg["units"].values():
             if "D12" not in u["policy_links"]:
                 continue
@@ -922,7 +937,8 @@ class D12RegressionTest(ClaimApprovalApiBase):
             for m in u["members"]:
                 flags = {f for f in m.get("context_flags") or [] if f in (
                     # Owner 2026-12-09: a next-day preference is inside D12 now (archived: also D12_EXCEPTION_PREFERENCE)
-                    "D12_EXCEPTION_OTHER_INTERVAL", "D12_EXCEPTION_REVERSE_ORDER")}
+                    # Owner 2026-12-09: 1~2일 / 48시간 이내 are inside D12 too (archived: also D12_EXCEPTION_OTHER_INTERVAL)
+                    "D12_EXCEPTION_REVERSE_ORDER",)}
                 if not flags or "D12" not in u["policy_links"]:
                     continue
                 approved = sorted(set(u["aspects"]) & D12_ASPECTS) or ["INTERVAL"]
@@ -931,7 +947,8 @@ class D12RegressionTest(ClaimApprovalApiBase):
                 r = self.client.post(f"{URL}/verify", json=p, headers=ADMIN).json()
                 self.assertFalse(r["ok"], (u["unit_key"], sorted(flags)))
                 seen.update(flags)
-        self.assertTrue(seen)
+        # no linked unit carries a reverse order today; the flag itself must stay a conflict
+        self.assertIn("D12_EXCEPTION_REVERSE_ORDER", ca.OWNER_DECISION_VALUES["D12"]["conflict_flags"])
 
 
 class AdminFlowTest(ClaimApprovalApiBase):

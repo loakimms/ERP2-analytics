@@ -79,10 +79,10 @@ class PolicyArtifactTest(unittest.TestCase):
         for phrase in ("2026-10-25", "다른 간격의 승인 아님", "과거 D12 표시 문장 전체의 승인 아님", "사람 답글로 확정하지 않음"):
             self.assertIn(phrase, d["note"])
         # Owner 2026-12-09 amendment: color-goal-only exceptions (25) apply; 4 remain (preference / not traced)
-        self.assertEqual(len(d["exception_knowledge_ids"]), 4)
+        self.assertEqual(len(d["exception_knowledge_ids"]), 3)
         self.assertEqual(d["amended_on"], "2026-12-09")
         self.assertLessEqual(set(d["exception_knowledge_ids"]), {m["knowledge_id"] for m in q["linked_replies"]})
-        self.assertEqual(d["expected_applications"], {"APPLIES": 58, "EXCEPTION": 4, "OUT_OF_SCOPE_PRODUCT": 1})
+        self.assertEqual(d["expected_applications"], {"APPLIES": 59, "EXCEPTION": 3, "OUT_OF_SCOPE_PRODUCT": 1})
         self.assertEqual(policy.prepared_payload(d)["supersedes_record_id"], policy.ROOT)
         self.assertNotIn("reviewer", json.dumps(d, ensure_ascii=False))
 
@@ -396,10 +396,10 @@ class PolicyApiTest(unittest.TestCase):
                 view = resp.json()
         self.assertEqual((view["registered"], view["stored"], view["policy_write_enabled"]), (False, False, False))
         # Owner 2026-12-09: 25 replies excepted only for a color goal moved to APPLIES
-        self.assertEqual(view["preview"]["applications"], {"APPLIES": 58, "EXCEPTION": 4, "OUT_OF_SCOPE_PRODUCT": 1})
+        self.assertEqual(view["preview"]["applications"], {"APPLIES": 59, "EXCEPTION": 3, "OUT_OF_SCOPE_PRODUCT": 1})
         body = view["payload"]
         self.assertEqual((body["request_id"], body["supersedes_record_id"], body["products"], len(body["exception_knowledge_ids"])),
-                         ("owner-d12-20261025-human-supplement-v1", policy.ROOT, ["HENNA"], 4))
+                         ("owner-d12-20261025-human-supplement-v1", policy.ROOT, ["HENNA"], 3))
         self.assertTrue(body["note"])
         with SessionLocal() as db:
             self.assertEqual(db.query(ReviewReplyKnowledgePolicyDecision).count(), 0)

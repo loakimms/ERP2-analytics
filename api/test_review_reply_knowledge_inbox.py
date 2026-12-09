@@ -241,3 +241,14 @@ class HennaDurationOwnerDecisionTest(unittest.TestCase):
             self.assertFalse(ca.same_day_preferred(t), t)
         for t in ("당일에 하시는 게 더 좋습니다", "당일 바로 하시는 것이 가장 잘 됩니다", "당일 추천드립니다"):
             self.assertTrue(ca.same_day_preferred(t), t)
+
+    def test_a_24_or_48_hour_value_is_a_wait_only_when_written_as_one(self):
+        """Owner 2026-12-09: "1~2일 후", "48시간 이내" are the same waiting comparison as the next day."""
+        ca = inbox.ca
+        rx = ca.WAIT_HOURS_RE
+        for t in ("레드 후 48시간 이내 브라운", "24시간 후 브라운", "최대 48시간 안에 해주셔야"):
+            self.assertTrue(rx.search(t), t)
+        for t in ("레드는 48시간 두세요", "24시간 염색"):
+            self.assertFalse(rx.search(t), t)
+        self.assertTrue({"DAYS=1", "DAYS=2", "DAYS=1-2"} <= ca.OWNER_DECISION_VALUES["D12"]["values"]["INTERVAL"])
+        self.assertEqual(ca.OWNER_DECISION_VALUES["D12"]["outside_flags"], set())

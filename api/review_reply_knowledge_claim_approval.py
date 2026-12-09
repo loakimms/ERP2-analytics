@@ -72,7 +72,10 @@ OWNER_DECISION_VALUES = {
     "D12": {
         "decision_text_sha256": hashlib.sha256(
             "레드 후 브라운은 당일에도 되고 다음날에도 된다. 레드 2시간, 브라운 2시간은 각 단계 사용 시간.".encode("utf-8")).hexdigest(),
-        "values": {"INTERVAL": {"INTERVAL_TERM=SAME_DAY", "INTERVAL_TERM=NEXT_DAY", "INTERVAL_TERM=SAME_DAY+NEXT_DAY"},
+        # Owner 2026-12-09: "1~2일 후", "48시간 이내" are the same comparison (waiting after the red dyes darker than
+        # continuing the same day) -> inside the decision (archived INTERVAL: SAME_DAY, NEXT_DAY, SAME_DAY+NEXT_DAY)
+        "values": {"INTERVAL": {"INTERVAL_TERM=SAME_DAY", "INTERVAL_TERM=NEXT_DAY", "INTERVAL_TERM=SAME_DAY+NEXT_DAY",
+                                "DAYS=1", "DAYS=2", "DAYS=1-2"},
                    # Owner 2026-12-09: at least 2 hours, 2-3 hours by person (archived: {"HOURS=2"})
                    "DURATION": {"HOURS=2", "HOURS=2.5", "HOURS=3", "HOURS=2-3", "HOURS=2-2.5", "HOURS=2.5-3"}},
         # Owner 2026-12-09: a color goal ("진한 갈색을 원하면 레드 후 브라운") is a sample-color usage, not a conflict
@@ -80,7 +83,8 @@ OWNER_DECISION_VALUES = {
         "conflict_flags": {"D12_EXCEPTION_REVERSE_ORDER"},
         # Owner 2026-12-09: next day is recommended (red oxidises first, brown then dyes darker; same as an experienced
         # practitioner) -> a next-day preference is inside the decision (archived: {..OTHER_INTERVAL, ..PREFERENCE})
-        "outside_flags": {"D12_EXCEPTION_OTHER_INTERVAL"},
+        # Owner 2026-12-09 (1~2일 / 48시간 이내 included; archived: {"D12_EXCEPTION_OTHER_INTERVAL"})
+        "outside_flags": set(),
         # Owner 2026-12-09: "2시간 이상" is within the decision (archived: {"PREFERENCE", "VALUE_RANGE_QUALIFIER"});
         # a range on another value still fails the pinned values above (e.g. HOURS=48)
         "outside_qualifiers": set(),  # Owner 2026-12-09 next-day recommendation (archived: {"PREFERENCE"})
@@ -881,7 +885,8 @@ def _validate_evidence_item(ctx: Context, unit: dict, item: dict, products: list
                 raise ApprovalError(409, "CLAIM_APPROVAL_CONFLICTS_POLICY", {"policy_exceptions": conflicting})
             qualifiers = {q for m in members for q in m.get("scope_qualifiers") or []}
             values = [v for v in unit.get("values") or [] if value_aspect(unit, v) in set(aspects) & set(pinned["values"])
-                      and v not in pinned["values"][value_aspect(unit, v)]]
+                      and v not in pinned["values"][value_aspect(unit, v)]
+                      and not (qid == "D12" and v in D12_WAIT_HOURS and _wait_hours_stated(ctx, members, v))]
             not_decided = sorted(flags & pinned["outside_flags"]) + sorted(qualifiers & pinned["outside_qualifiers"])
             if values or not_decided:
                 raise ApprovalError(409, "CLAIM_APPROVAL_OUTSIDE_DECISION_SCOPE", {"values": values, "not_decided": not_decided})
@@ -909,19 +914,25 @@ def _validate_evidence_item(ctx: Context, unit: dict, item: dict, products: list
 # recommended (same as an experienced practitioner). A recommendation toward the next day is inside D12; a
 # recommendation of the same day is not, and a sentence that cannot be read is not guessed.
 OWNER_PREFERENCES = {"D12": {"modalities": {"PREFERRED", "COMPARATIVE"}, "value_part": "NEXT_DAY"}}
+# a REQUIRED reading is accepted only when the same reply also says the same day works ("당일에 진행하셔도 되시며")
+SAME_DAY_OK_RE = re.compile(r"당일[^.!?\n]{0,25}(?:되|가능|괜찮)")
 SAME_DAY_PREFERRED_RE = re.compile(r"당일[^.!?\n]{0,20}(?:더|가장|제일)\s*(?:좋|추천|진하|잘)|당일(?:에|날)?\s*(?:하시는\s*(?:게|것이)\s*)?(?:추천|권장)")
 
 
 def _owner_preference_ok(ctx: "Context", qid: str, unit: dict, members: list[dict], modality: str) -> bool:
     pref = OWNER_PREFERENCES.get(qid)
-    if not pref or modality not in pref["modalities"] or not is_henna(unit):
+    required = modality == "REQUIRED"
+    if not pref or (modality not in pref["modalities"] and not required) or not is_henna(unit):
         return False
     terms = [v.split("=", 1)[1] for v in unit.get("values") or [] if v.startswith("INTERVAL_TERM=")]
-    if not any(pref["value_part"] in t.split("+") for t in terms):
+    later = set(unit.get("values") or []) & (D12_WAIT_DAYS | D12_WAIT_HOURS)  # Owner 2026-12-09: 1~2일 / 48시간 이내
+    if not any(pref["value_part"] in t.split("+") for t in terms) and not later:
         return False
     excerpts = source_excerpts(ctx.db, members)
     texts = [(excerpts.get(_member_ref(m)) or {}) for m in members]
     if any(t.get("status") != "OK" for t in texts):
+        return False
+    if required and not all(SAME_DAY_OK_RE.search(t.get("text") or "") for t in texts):
         return False
     return not any(same_day_preferred(t.get("text") or "") for t in texts)
 
@@ -929,6 +940,24 @@ def _owner_preference_ok(ctx: "Context", qid: str, unit: dict, members: list[dic
 def same_day_preferred(text: str) -> bool:
     # "당일 또는 다음날(더 추천)" / "당일 보다는 다음날 더 추천" recommend the next day, not the same day
     return any("다음" not in m.group(0) and "보다" not in m.group(0) for m in SAME_DAY_PREFERRED_RE.finditer(text))
+
+
+# Owner 2026-12-09: whatever wait is written ("다음날", "1~2일 후", "48시간 이내"), it is the comparison with
+# continuing the same day. A 24/48-hour value is read as such a wait only when the reply writes it as a wait
+# (이내/안에/후/뒤/지나), never as a dyeing time.
+D12_WAIT_DAYS = {"DAYS=1", "DAYS=2", "DAYS=1-2"}
+D12_WAIT_HOURS = {"HOURS=24", "HOURS=48", "HOURS=24-48"}
+WAIT_HOURS_RE = re.compile(r"(24|48)\s*시간\s*(?:이내|안에|안|내|후|뒤|지나|까지)")
+
+
+def _wait_hours_stated(ctx: "Context", members: list[dict], value: str) -> bool:
+    nums = set(re.findall(r"\d+", value.split("=", 1)[1]))
+    excerpts = source_excerpts(ctx.db, members)
+    texts = [excerpts.get(_member_ref(m)) or {} for m in members]
+    if any(t.get("status") != "OK" for t in texts):
+        return False
+    found = {m.group(1) for t in texts for m in WAIT_HOURS_RE.finditer(t.get("text") or "")}
+    return bool(nums) and nums <= found
 
 
 def is_henna(unit: dict) -> bool:
@@ -989,7 +1018,10 @@ def _check_revision_scope(unit: dict, statement: str, approved: list[str]) -> No
                                  # Owner 2026-12-09: "2시간 이상" is the henna minimum time, not a widened claim
                                  if not ("DURATION" in approved and is_henna(unit) and re.fullmatch(r"[23]\s*시간\s*이상", q))
                                  # Owner 2026-12-09: "다음날 (더) 추천" — the next day dyes darker after the red oxidises
-                                 and not ("INTERVAL" in approved and is_henna(unit) and re.fullmatch(r"더\s*(?:추천|좋)", q)))
+                                 and not ("INTERVAL" in approved and is_henna(unit) and re.fullmatch(r"더\s*(?:추천|좋)", q))
+                                 # Owner 2026-12-09: "1~2일 정도", "48시간 이내" are the same waiting comparison
+                                 and not ("INTERVAL" in approved and is_henna(unit) and re.fullmatch(
+                                     r"(?:24|48)\s*시간\s*(?:이내|안에|까지)|[12]\s*일\s*(?:이내|정도|까지|안에)", q)))
     found = {k: v for k, v in found.items() if v}
     if found:
         raise ApprovalError(409, "CLAIM_APPROVAL_REVISION_OUT_OF_SCOPE", found)
