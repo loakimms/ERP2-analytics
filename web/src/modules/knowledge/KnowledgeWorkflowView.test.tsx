@@ -265,7 +265,7 @@ function setup(store: Store = WRITE_OFF, opts: SetupOptions = {}) {
 		if (url.endsWith('/verify')) return { data: { ok: true, scope: { member_count: 3 } } };
 		return { data: { ok: true, duplicate: false, claim_approval: { approval_id: 'rca_1', decision: (body as any).decision, member_claims: [1, 2, 3] }, release_state: 'NOT_RELEASED', ai_usage: 'MEASUREMENT_UNAVAILABLE' } };
 	}) as any;
-	const ui = <KnowledgeManagementView apiBaseUrl="" getOverride={get} postOverride={post} />;
+	const ui = <KnowledgeManagementView apiBaseUrl="" getOverride={get} postOverride={post} initialLegacyOpen />;
 	render(opts.wrap ? opts.wrap(ui) : ui);
 	return { calls, gets, groupCalls };
 }

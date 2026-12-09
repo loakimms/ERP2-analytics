@@ -145,6 +145,31 @@ class InboxApiTest(ClaimApprovalApiBase):
         again = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5]}, headers=ADMIN).json()["results"][0]
         self.assertIn(again["status"], ("NOT_APPROVABLE", "DUPLICATE"), again)
 
+    def test_a_conflicting_unit_can_be_excluded_or_held_from_the_row(self):
+        # the 5:5 fixture needs the detailed review: it cannot be list-approved but it can be excluded
+        r = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5], "action": "EXCLUDE", "reason": "INCORRECT",
+                                                     "note": "사용법 앱 5:5 기준이 맞음"}, headers=ADMIN)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["results"][0]["status"], "SAVED", r.json())
+        with SessionLocal() as db:
+            rows = db.query(inbox.ca.ReviewReplyKnowledgeClaimApproval).filter_by(approval_unit_key=U_RATIO_5_5).all()
+        self.assertEqual([(x.decision, x.exclusion_reason) for x in rows], [("EXCLUDED", "INCORRECT")])
+        self.assertIn("사용법 앱 5:5 기준이 맞음", rows[0].note)
+        self.assertEqual(self.lanes()[U_RATIO_5_5]["lane"], inbox.LANE_DECIDED)
+        # a decided unit is not decided again from the inbox
+        again = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5], "action": "HOLD", "reason": "EVIDENCE_CONFLICTED"}, headers=ADMIN)
+        self.assertEqual(again.json()["results"][0]["status"], inbox.LIST_NOT_APPROVABLE)
+
+    def test_hold_needs_a_known_reason(self):
+        bad = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5], "action": "HOLD", "reason": "X"}, headers=ADMIN)
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5], "action": "DELETE"}, headers=ADMIN).status_code, 400)
+        r = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5], "action": "HOLD", "reason": "EVIDENCE_CONFLICTED"}, headers=ADMIN)
+        self.assertEqual(r.json()["results"][0]["status"], "SAVED", r.json())
+        with SessionLocal() as db:
+            row = db.query(inbox.ca.ReviewReplyKnowledgeClaimApproval).filter_by(approval_unit_key=U_RATIO_5_5).one()
+        self.assertEqual((row.decision, row.hold_reason), ("HOLD", "EVIDENCE_CONFLICTED"))
+
     def test_detailed_review_units_are_not_saved_from_the_list(self):
         r = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5]}, headers=ADMIN)
         self.assertEqual(r.status_code, 200, r.text)

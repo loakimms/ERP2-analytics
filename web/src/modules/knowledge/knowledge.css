@@ -1135,3 +1135,9 @@
 .km-inbox-block mark { background: #fef3c7; }
 .km-inbox-pager { display: flex; align-items: center; gap: 10px; }
 .km-legacy-flow > summary { cursor: pointer; }
+.km-inbox-decide { border-top: 1px solid #e5e7eb; margin-top: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.km-inbox-decide h4 { margin: 0; font-size: 13px; }
+.km-inbox-decide-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.km-inbox-decide-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.km-inbox-decide-form input { min-width: 260px; }
+.km-btn.is-selected { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }

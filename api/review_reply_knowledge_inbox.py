@@ -240,6 +240,45 @@ def list_approval_payload(unit: dict, triage: dict | None, lane: str | None) -> 
     return {"status": LIST_OK, "payload": p}
 
 
+ACTION_APPROVE = "APPROVE"
+ACTION_EXCLUDE = "EXCLUDE"
+ACTION_HOLD = "HOLD"
+ACTIONS = (ACTION_APPROVE, ACTION_EXCLUDE, ACTION_HOLD)
+# reasons the inbox offers (subset of the contract's lists, Owner 2026-12-09 stage 1)
+INBOX_EXCLUSION_REASONS = ("INCORRECT", "NOT_PRODUCT_KNOWLEDGE", "CUSTOMER_EXPERIENCE_ONLY", "OUTSIDE_SCOPE", "DUPLICATE")
+INBOX_HOLD_REASONS = ("EVIDENCE_CONFLICTED", "OWNER_DECISION_REQUIRED", "RISK_REVIEW_PENDING", "CONDITION_UNRESOLVED",
+                      "PRODUCT_UNRESOLVED", "EVIDENCE_MISSING")
+DECISION_NOTE = {ACTION_EXCLUDE: "검토함 제외", ACTION_HOLD: "검토함 보류"}
+
+
+def decision_payload(ctx: ca.Context, unit: dict, records: list[dict], action: str, reason: str, note: str = "") -> dict:
+    """A whole-unit HOLD or EXCLUDED record (no evidence needed by the contract) sent through the single write path.
+    Any unit may be held or excluded, whatever its lane (Owner 2026-12-09 stage 1: decide conflicts in the row)."""
+    import review_reply_knowledge_simple_review as sr
+
+    if action == ACTION_EXCLUDE and reason not in INBOX_EXCLUSION_REASONS:
+        return {"status": "INVALID_REASON"}
+    if action == ACTION_HOLD and reason not in INBOX_HOLD_REASONS:
+        return {"status": "INVALID_REASON"}
+    aspects = list(unit.get("aspects") or [])
+    p = {
+        "approval_unit_key": unit["unit_key"], "target_kind": ca.TARGET_UNIT, "claim_ref": None,
+        "decision": ca.EXCLUDED if action == ACTION_EXCLUDE else ca.HOLD,
+        "approved_aspects": [], "held_aspects": aspects if action == ACTION_HOLD else [],
+        "excluded_aspects": aspects if action == ACTION_EXCLUDE else [],
+        "products": list(unit["products"]), "condition_key": unit["condition_key"],
+        "supersedes_record_id": sr._supersedes(unit, records),
+        "seen": {"unit_sha256": unit["unit_sha256"], "k2_records_digest_sha256": ctx.digest["sha256"]},
+        "note": (DECISION_NOTE[action] + (": " + note.strip() if note and note.strip() else ""))[:500],
+    }
+    if action == ACTION_EXCLUDE:
+        p["exclusion_reason"] = reason
+    else:
+        p["hold_reason"] = reason
+    p["request_id"] = "inbox:" + ca._sha(f"{action}:{reason}:{unit['unit_key']}:{unit['unit_sha256']}:{p['supersedes_record_id']}")[:32]
+    return {"status": LIST_OK, "payload": p}
+
+
 def reset_cache() -> None:
     with _LOCK:
         _CACHE.update({"key": None, "rows": None})

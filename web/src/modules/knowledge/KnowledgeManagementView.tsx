@@ -53,14 +53,18 @@ type ConflictMode = (typeof CONFLICT_MODES)[number]['id'];
 type Props = {
 	apiBaseUrl: string;
 	initialTab?: KnowledgeTabId;
+	/** opens the old step-by-step screen at start (tests of that screen) */
+	initialLegacyOpen?: boolean;
 	initialReviewMode?: ReviewMode;
 	getOverride?: KnowledgeGet;
 	postOverride?: KnowledgePost;
 };
 
-export function KnowledgeManagementView({ apiBaseUrl, initialTab, initialReviewMode = 'simple', getOverride, postOverride }: Props): JSX.Element {
+export function KnowledgeManagementView({ apiBaseUrl, initialTab, initialReviewMode = 'simple', getOverride, postOverride, initialLegacyOpen = false }: Props): JSX.Element {
 	const auth = useMaybeAuth();
 	const [advancedOpen, setAdvancedOpen] = useState(initialTab !== undefined);
+	// the old step-by-step screen loads its own data; only when opened (Owner 2026-12-09: first screen was slow)
+	const [legacyOpen, setLegacyOpen] = useState(initialLegacyOpen);
 	const [tab, setTab] = useState<KnowledgeTabId>(initialTab ?? 'status');
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [reviewMode, setReviewMode] = useState<ReviewMode>(initialReviewMode);
@@ -146,9 +150,9 @@ export function KnowledgeManagementView({ apiBaseUrl, initialTab, initialReviewM
 				</div>
 			</header>
 			<KnowledgeInboxView get={get} post={post} />
-			<details className="km-advanced km-legacy-flow" data-testid="km-legacy-flow">
+			<details className="km-advanced km-legacy-flow" data-testid="km-legacy-flow" open={legacyOpen} onToggle={(e) => setLegacyOpen(e.currentTarget.open)}>
 				<summary>상세 검토 화면 (기존 단계별 검토)</summary>
-				<KnowledgeWorkflowView get={get} post={post} />
+				{legacyOpen ? <KnowledgeWorkflowView get={get} post={post} /> : null}
 			</details>
 			<details className="km-advanced" open={advancedOpen} onToggle={(e) => setAdvancedOpen(e.currentTarget.open)} data-testid="km-advanced">
 				<summary>고급 관리 — 정책 결정·공식 가이드 적용성·답글 내용 검토·릴리스·기존 화면</summary>

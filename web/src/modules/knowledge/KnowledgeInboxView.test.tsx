@@ -98,9 +98,44 @@ describe('KnowledgeInboxView', () => {
 	it('marks rows that need the detailed review instead of offering a list approval', async () => {
 		render(<KnowledgeInboxView get={makeGet(SAVE_ON)} />);
 		fireEvent.click(await screen.findByTestId('km-inbox-tab-CAUTION'));
-		expect(await screen.findByTestId('km-inbox-needs-detail')).toHaveTextContent('상세 검토 필요');
+		expect(await screen.findByTestId('km-inbox-needs-detail')).toHaveTextContent('판단하기');
 		expect(screen.queryByTestId('km-inbox-approve')).not.toBeInTheDocument();
 		expect(screen.getByRole('checkbox', { name: '선택' })).toBeDisabled();
+	});
+
+	it('excludes or holds a row that cannot be list-approved, with a reason', async () => {
+		const sent: any[] = [];
+		const post = (async (url: string, body: unknown) => {
+			sent.push({ url, body });
+			return { data: { results: [], counts: { SAVED: 1 } } };
+		}) as KnowledgePost;
+		render(<KnowledgeInboxView get={makeGet(SAVE_ON)} post={post} />);
+		fireEvent.click(await screen.findByTestId('km-inbox-tab-CAUTION'));
+		fireEvent.click(await screen.findByTestId('km-inbox-needs-detail'));
+		const panel = await screen.findByTestId('km-inbox-decide');
+		expect(within(panel).queryByTestId('km-inbox-decide-approve')).not.toBeInTheDocument();
+		fireEvent.click(within(panel).getByTestId('km-inbox-decide-exclude'));
+		fireEvent.change(within(panel).getByTestId('km-inbox-decide-note'), { target: { value: '사용법 앱 기준이 맞음' } });
+		fireEvent.click(within(panel).getByTestId('km-inbox-decide-save'));
+		await waitFor(() =>
+			expect(sent).toEqual([{ url: `${I}/approve`, body: { unit_keys: ['u2'], action: 'EXCLUDE', reason: 'INCORRECT', note: '사용법 앱 기준이 맞음' } }]),
+		);
+		expect(await screen.findByTestId('km-inbox-message')).toHaveTextContent('제외 저장 1건');
+	});
+
+	it('does not send a hold off the NAS store', async () => {
+		const sent: unknown[] = [];
+		const post = (async (url: string, body: unknown) => {
+			sent.push(body);
+			return { data: {} };
+		}) as KnowledgePost;
+		render(<KnowledgeInboxView get={makeGet()} post={post} />);
+		fireEvent.click(await screen.findByTestId('km-inbox-open'));
+		const panel = await screen.findByTestId('km-inbox-decide');
+		fireEvent.click(within(panel).getByTestId('km-inbox-decide-hold'));
+		fireEvent.click(within(panel).getByTestId('km-inbox-decide-save'));
+		expect(await screen.findByTestId('km-inbox-message')).toHaveTextContent('승인 저장은 NAS에서만 됩니다');
+		expect(sent).toEqual([]);
 	});
 
 	it('lists auto-excluded greetings without approve controls', async () => {

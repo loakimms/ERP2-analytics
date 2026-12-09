@@ -1019,7 +1019,21 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
     # --- 지식 검토함 (Owner 2026-12-09): lanes for the simplified admin screen ---
     import review_reply_knowledge_inbox as inbox
 
-    def _save_state(db: Session) -> dict:
+    _SAVE_CACHE: dict = {"at": 0.0, "value": None}
+
+    def _save_state(db: Session, fresh: bool = False) -> dict:
+        """Shown on every inbox screen; the full gate (writer probe, K2 digest) is re-read at most once a minute for
+        display. The write path itself always re-checks every gate."""
+        import time as _time
+
+        now = _time.monotonic()
+        if not fresh and _SAVE_CACHE["value"] is not None and now - _SAVE_CACHE["at"] < 60:
+            return _SAVE_CACHE["value"]
+        value = _save_state_now(db)
+        _SAVE_CACHE.update({"at": now, "value": value})
+        return value
+
+    def _save_state_now(db: Session) -> dict:
         target = ca.write_target(db)
         configured = ca.store_configured(db)
         available = bool(ca.write_enabled() and target.get("allowed") and configured)
@@ -1036,6 +1050,25 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
 
     def _inbox(ctx: ca.Context, records: list[dict] | None) -> list[dict]:
         return inbox.inbox_rows(ctx, records or [], queue_rows, queue_triage, _queue_key)
+
+    def _warm_inbox() -> None:
+        """Compute the lanes once in the background at API start so the first screen does not wait for it."""
+        import os as _os
+
+        if str(_os.getenv("ANALYTICS_TESTING") or "").strip():
+            return
+        try:
+            from db import SessionLocal
+
+            with SessionLocal() as db:
+                ctx = ca.Context(db)
+                if ctx.registry.get("available"):
+                    _inbox(ctx, load_records(db))
+                    _save_state(db)
+        except Exception:
+            pass
+
+    threading.Thread(target=_warm_inbox, name="knowledge-inbox-warm", daemon=True).start()
 
     @app.get(base + "/inbox", response_model=dict)
     def knowledge_inbox(request: Request, response: Response, db: Session = Depends(get_db_dep)):
@@ -1084,7 +1117,16 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
         keys = payload.get("unit_keys")
         if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys) or len(keys) > 200:
             raise HTTPException(status_code=400, detail="unit_keys_required")
-        save = _save_state(db)
+        action = str(payload.get("action") or inbox.ACTION_APPROVE)
+        reason = str(payload.get("reason") or "")
+        note = str(payload.get("note") or "")
+        if action not in inbox.ACTIONS:
+            raise HTTPException(status_code=400, detail="invalid_inbox_action")
+        if action == inbox.ACTION_EXCLUDE and reason not in inbox.INBOX_EXCLUSION_REASONS:
+            raise HTTPException(status_code=400, detail={"code": "EXCLUSION_REASON_REQUIRED", "allowed": list(inbox.INBOX_EXCLUSION_REASONS)})
+        if action == inbox.ACTION_HOLD and reason not in inbox.INBOX_HOLD_REASONS:
+            raise HTTPException(status_code=400, detail={"code": "HOLD_REASON_REQUIRED", "allowed": list(inbox.INBOX_HOLD_REASONS)})
+        save = _save_state(db, fresh=True)
         if not save["available"] or save_approval is None:
             raise HTTPException(status_code=409, detail={"code": "INBOX_APPROVE_SAVE_NOT_AVAILABLE", "reason": save["reason"],
                                                          "single_store": save["single_store"]})
@@ -1099,7 +1141,12 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
             if unit is None:
                 results.append({"unit_key": key, "status": "NOT_FOUND"})
                 continue
-            item = inbox.list_approval_payload(unit, t, lanes.get(key))
+            if action == inbox.ACTION_APPROVE:
+                item = inbox.list_approval_payload(unit, t, lanes.get(key))
+            elif lanes.get(key) == inbox.LANE_DECIDED:
+                item = {"status": inbox.LIST_NOT_APPROVABLE}
+            else:
+                item = inbox.decision_payload(ctx, unit, records, action, reason, note)
             if item["status"] != inbox.LIST_OK:
                 results.append({"unit_key": key, "status": item["status"], "code": item.get("code")})
                 continue

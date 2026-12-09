@@ -102,28 +102,30 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 	const [message, setMessage] = useState<{ tone: 'info' | 'warn' | 'error'; text: string } | null>(null);
 	const approvable = lane !== 'NOT_KNOWLEDGE' && lane !== 'DECIDED';
 
-	async function approve(keys: string[], save: boolean) {
+	async function approve(keys: string[], save: boolean, decision?: InboxDecision) {
 		if (!keys.length) return;
 		if (!save || !post) {
 			setMessage({ tone: 'warn', text: `${INBOX_SAVE_REASON_TEXT}. 선택한 ${fmt(keys.length)}건은 저장하지 않았습니다.` });
 			return;
 		}
 		try {
-			const res = await post<InboxApproveResult>(`${INBOX}/approve`, { unit_keys: keys });
+			const res = await post<InboxApproveResult>(`${INBOX}/approve`, decision ? { unit_keys: keys, ...decision } : { unit_keys: keys });
 			const c = res.data?.counts || {};
 			const saved = (c.SAVED || 0) + (c.DUPLICATE || 0);
 			const detail = (c.NEEDS_DETAILED_REVIEW || 0) + (c.NOT_APPROVABLE || 0);
 			const rejected = (c.REJECTED || 0) + (c.NOT_FOUND || 0);
-			const parts = [`승인 저장 ${fmt(saved)}건`];
+			const verb = decision?.action === 'EXCLUDE' ? '제외' : decision?.action === 'HOLD' ? '보류' : '승인';
+			const parts = [`${verb} 저장 ${fmt(saved)}건`];
 			if (detail) parts.push(`상세 검토 필요 ${fmt(detail)}건`);
 			if (rejected) parts.push(`저장 거부 ${fmt(rejected)}건`);
 			setMessage({ tone: rejected ? 'warn' : 'info', text: parts.join(' · ') });
 			setPicked({});
+			setOpen(null);
 			list.reload();
 			onSaved();
 		} catch (err) {
 			const e = classifyKnowledgeError(err);
-			setMessage({ tone: 'error', text: `승인하지 못했습니다: ${e.code === 'INBOX_APPROVE_SAVE_NOT_AVAILABLE' ? INBOX_SAVE_REASON_TEXT : e.code || e.kind}` });
+			setMessage({ tone: 'error', text: `저장하지 못했습니다: ${e.code === 'INBOX_APPROVE_SAVE_NOT_AVAILABLE' ? INBOX_SAVE_REASON_TEXT : e.code || e.kind}` });
 		}
 	}
 
@@ -225,9 +227,15 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 																승인
 															</button>
 														) : approvable ? (
-															<span className="km-muted" data-testid="km-inbox-needs-detail" title="아래 '상세 검토 화면'에서 확인 후 승인합니다">
-																상세 검토 필요
-															</span>
+															<button
+																type="button"
+																className="km-btn"
+																data-testid="km-inbox-needs-detail"
+																title="원문을 보고 제외·보류를 정합니다"
+																onClick={() => setOpen(k)}
+															>
+																판단하기
+															</button>
 														) : null}
 													</td>
 												</tr>
@@ -235,6 +243,14 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 													<tr className="km-inbox-detail-row">
 														<td colSpan={approvable ? 6 : 5}>
 															<Detail get={get} unitKey={r.unit_keys[0] ?? r.unit_key} groupSize={r.unit_keys.length} />
+															{approvable ? (
+																<DecidePanel
+																	canApprove={okKeys(r).length > 0}
+																	saveAvailable={l.save.available}
+																	onApprove={() => approve(okKeys(r), l.save.available)}
+																	onDecide={(d) => approve(r.unit_keys, l.save.available, d)}
+																/>
+															) : null}
 														</td>
 													</tr>
 												) : null}
@@ -321,5 +337,95 @@ function Detail({ get, unitKey, groupSize }: { get: KnowledgeGet; unitKey: strin
 				</div>
 			)}
 		</KmResource>
+	);
+}
+
+type InboxDecision = { action: 'EXCLUDE' | 'HOLD'; reason: string; note?: string };
+
+const EXCLUDE_REASONS: [string, string][] = [
+	['INCORRECT', '사용법 앱이 맞음 (답글 내용이 틀림)'],
+	['NOT_PRODUCT_KNOWLEDGE', '제품 지식이 아님'],
+	['CUSTOMER_EXPERIENCE_ONLY', '고객 경험담일 뿐'],
+	['OUTSIDE_SCOPE', '안내 범위 밖'],
+	['DUPLICATE', '다른 지식과 중복'],
+];
+const HOLD_REASONS: [string, string][] = [
+	['EVIDENCE_CONFLICTED', '근거끼리 달라 나중에 판단'],
+	['OWNER_DECISION_REQUIRED', '대표(소유자) 결정 필요'],
+	['RISK_REVIEW_PENDING', '위험 표현 확인 필요'],
+	['CONDITION_UNRESOLVED', '적용 조건이 불분명'],
+	['PRODUCT_UNRESOLVED', '어느 제품인지 불분명'],
+	['EVIDENCE_MISSING', '근거 부족'],
+];
+
+/** In-row decision (Owner 2026-12-09 stage 1): approve where the list approval allows it, otherwise exclude or hold
+ * with a reason. Conditional approval and owner-decision approval are stage 2. */
+function DecidePanel({ canApprove, saveAvailable, onApprove, onDecide }: { canApprove: boolean; saveAvailable: boolean; onApprove: () => void; onDecide: (d: InboxDecision) => void }) {
+	const [mode, setMode] = useState<'EXCLUDE' | 'HOLD' | null>(null);
+	const [reason, setReason] = useState('');
+	const [note, setNote] = useState('');
+	const reasons = mode === 'EXCLUDE' ? EXCLUDE_REASONS : HOLD_REASONS;
+	return (
+		<div className="km-inbox-decide" data-testid="km-inbox-decide">
+			<h4>판단</h4>
+			<div className="km-inbox-decide-buttons">
+				{canApprove ? (
+					<button type="button" className="km-btn" data-testid="km-inbox-decide-approve" onClick={onApprove}>
+						승인
+					</button>
+				) : (
+					<span className="km-muted">이 지식은 지금 규칙으로 승인할 수 없습니다(조건부·소유자 승인은 다음 단계).</span>
+				)}
+				<button
+					type="button"
+					className={`km-btn${mode === 'EXCLUDE' ? ' is-selected' : ''}`}
+					data-testid="km-inbox-decide-exclude"
+					onClick={() => {
+						setMode('EXCLUDE');
+						setReason('INCORRECT');
+					}}
+				>
+					답글 제외
+				</button>
+				<button
+					type="button"
+					className={`km-btn${mode === 'HOLD' ? ' is-selected' : ''}`}
+					data-testid="km-inbox-decide-hold"
+					onClick={() => {
+						setMode('HOLD');
+						setReason('EVIDENCE_CONFLICTED');
+					}}
+				>
+					보류
+				</button>
+			</div>
+			{mode ? (
+				<div className="km-inbox-decide-form">
+					<label>
+						사유{' '}
+						<select data-testid="km-inbox-decide-reason" value={reason} onChange={(e) => setReason(e.target.value)}>
+							{reasons.map(([v, t]) => (
+								<option key={v} value={v}>
+									{t}
+								</option>
+							))}
+						</select>
+					</label>
+					<label>
+						메모(선택){' '}
+						<input data-testid="km-inbox-decide-note" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} placeholder="예: 사용법 앱 5:5 기준이 맞음" />
+					</label>
+					<button
+						type="button"
+						className="km-btn"
+						data-testid="km-inbox-decide-save"
+						title={saveAvailable ? undefined : INBOX_SAVE_REASON_TEXT}
+						onClick={() => onDecide({ action: mode, reason, note: note.trim() || undefined })}
+					>
+						{mode === 'EXCLUDE' ? '제외 저장' : '보류 저장'}
+					</button>
+				</div>
+			) : null}
+		</div>
 	);
 }
