@@ -94,6 +94,19 @@ describe('KnowledgeBlockedView', () => {
 		});
 	});
 
+	it('opens the rows right under the clicked group and closes them again', async () => {
+		render(<KnowledgeBlockedView get={makeGet()} />);
+		const btn = await screen.findByTestId('km-blocked-open-PRODUCT_UNRESOLVED');
+		fireEvent.click(btn);
+		await screen.findAllByTestId('km-blocked-row');
+		const groupRow = screen.getAllByTestId('km-blocked-group')[0]!;
+		expect(groupRow.nextElementSibling?.querySelector('[data-testid="km-blocked-row"]')).not.toBeNull();
+		expect(btn).toHaveTextContent('접기');
+		fireEvent.click(btn);
+		expect(screen.queryAllByTestId('km-blocked-row')).toHaveLength(0);
+		expect(btn).toHaveTextContent('열기');
+	});
+
 	it('shows the source reply on demand', async () => {
 		render(<KnowledgeBlockedView get={makeGet()} />);
 		fireEvent.click(await screen.findByTestId('km-blocked-open-PRODUCT_UNRESOLVED'));

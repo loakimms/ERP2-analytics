@@ -49,7 +49,8 @@ export function KnowledgeBlockedView({ get, post, onSaved }: { get: KnowledgeGet
 							</thead>
 							<tbody>
 								{s.groups.map((g) => (
-									<tr key={g.group} data-testid="km-blocked-group" className={group === g.group ? 'is-open' : undefined}>
+									<React.Fragment key={g.group}>
+									<tr data-testid="km-blocked-group" className={group === g.group ? 'is-open' : undefined}>
 										<td>
 											<strong>{g.label}</strong>
 											<div className="km-muted">{BLOCKED_GROUP_HELP[g.group]}</div>
@@ -71,25 +72,30 @@ export function KnowledgeBlockedView({ get, post, onSaved }: { get: KnowledgeGet
 											</button>
 										</td>
 									</tr>
+									{group === g.group ? (
+										<tr className="km-inbox-detail-row km-blocked-group-detail">
+											<td colSpan={5}>
+												<GroupRows
+													key={`${group}:${offset}`}
+													get={get}
+													post={post}
+													group={group}
+													allowed={g.admin_reason_allowed}
+													reasonMin={s.reason_min}
+													offset={offset}
+													setOffset={setOffset}
+													onSaved={() => {
+														summary.reload();
+														onSaved?.();
+													}}
+												/>
+											</td>
+										</tr>
+									) : null}
+									</React.Fragment>
 								))}
 							</tbody>
 						</table>
-						{group ? (
-							<GroupRows
-								key={`${group}:${offset}`}
-								get={get}
-								post={post}
-								group={group}
-								allowed={!!s.groups.find((g) => g.group === group)?.admin_reason_allowed}
-								reasonMin={s.reason_min}
-								offset={offset}
-								setOffset={setOffset}
-								onSaved={() => {
-									summary.reload();
-									onSaved?.();
-								}}
-							/>
-						) : null}
 					</>
 				)}
 			</KmResource>
