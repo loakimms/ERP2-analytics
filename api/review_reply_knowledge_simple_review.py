@@ -14,6 +14,12 @@ a recommended full-scope approval:
 REUSE links an official entry only on an exact match (unconditional unit and entry, same application mode, every
 extracted value written in the entry); everything else is left to the admin in the detailed form.
 
+The evidence link and the conflict check run independently and both results are returned (`linked_evidence`,
+`conflict`). A linked entry does not skip the conflict check: a substantive or unverifiable conflict
+(review_reply_knowledge_conflict_check) holds the unit whatever the link covers; a candidate whose every peer is shown
+not to conflict is released. A result color written in a member sentence but not extracted as an aspect is held
+apart from the linked aspects (UNEXTRACTED_RESULT_COLOR).
+
 Never writes and never records a confirmation. The dry run assumes the human checklists are ticked only to reach the
 remaining machine checks; the response lists those checklists as still required. Saving goes through the unchanged
 POST /claim-approvals with the admin's own ticks.
@@ -28,9 +34,12 @@ from pathlib import Path
 from fastapi import Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
+import re
+
 import review_reply_knowledge_board_class as board_class
 import review_reply_knowledge_claim_approval as ca
 import review_reply_knowledge_claim_risk as risk_module
+import review_reply_knowledge_conflict_check as conflict_check
 
 REUSE = "REUSE_EXISTING"
 PRACTICE = "PRACTICE_REVIEW"
@@ -48,6 +57,12 @@ R_CHECK_FAILED = "CHECK_FAILED"
 R_UNAPPROVED_DURATION_COLOR = "UNAPPROVED_DURATION_OR_COLOR"
 R_BUNDLE_MIXED = "BUNDLE_MEMBERS_DIFFER"
 R_CLAIM_DECISION_DIFFERS = "CLAIM_DECISION_DIFFERS"
+R_CONFLICT_SUBSTANTIVE = "CONFLICT_SUBSTANTIVE"
+R_UNEXTRACTED_COLOR = "UNEXTRACTED_RESULT_COLOR"
+# a dye result color stated in a sentence ("진한 갈색으로 염색이 잘 되실") is a separate claim from a linked duration
+_COLOR_WORDS = (r"(?:진한|짙은|연한|밝은|어두운|자연스러운|선명한)?\s*(?:흑갈색|적갈색|갈색|브라운\s*빛|브라운\s*색|붉은\s*빛|붉은\s*색|"
+                r"빨간\s*색|주황\s*빛|주황\s*색|오렌지\s*빛|오렌지\s*색|와인\s*빛|와인\s*색|검은\s*색|검정\s*색|흑색|흑발|구릿빛|밤색|미색)")
+COLOR_RESULT_TEXT = re.compile(_COLOR_WORDS + r"\s*(?:으로|로|빛으로|색으로)?\s*(?:염색|발색|물들|나오|나와|나옵|표현|커버|덮|변하|바뀌)")
 # a duration or a result color resting on company practice alone is never approved from the simple screen
 PRACTICE_LOCKED_ASPECTS = ("DURATION", "RESULT_COLOR")
 
@@ -67,6 +82,8 @@ SUGGESTED_HOLD = {
     R_CONDITION_UNRESOLVED: "CONDITION_UNRESOLVED",
     R_OWNER_DECISION_HOLD: "POLICY_NOT_REGISTERED",
     R_CONFLICT_CANDIDATE: "EVIDENCE_CONFLICTED",
+    R_CONFLICT_SUBSTANTIVE: "EVIDENCE_CONFLICTED",
+    R_UNEXTRACTED_COLOR: "RISK_REVIEW_PENDING",
     R_LOCKED_ASPECT: "RISK_REVIEW_PENDING",
     R_COLOR_CONDITION: "RISK_REVIEW_PENDING",
     R_BUNDLE_UNTRACEABLE: "EVIDENCE_MISSING",
@@ -285,11 +302,14 @@ def recommended_payload(ctx: ca.Context, unit: dict, records: list[dict], eviden
     }
 
 
-def human_confirmations(risk: dict, evidence: list[dict]) -> dict:
+def human_confirmations(risk: dict, evidence: list[dict], machine: list[str] | tuple = ()) -> dict:
     codes = risk_module.review_required_codes(risk)
     return {
         "expert_review": list(ca.EXPERT_REVIEW_ITEMS) if any(e["type"] == ca.EV_EXPERT for e in evidence) else [],
-        "risk_review": {c: list(risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST)) for c in codes},
+        "risk_review": {c: [i for i in risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST) if i not in machine]
+                        for c in codes},
+        "machine_confirmed": sorted({i for c in codes for i in risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST)}
+                                    & set(machine)),
     }
 
 
@@ -319,25 +339,40 @@ def triage_unit(ctx: ca.Context, unit: dict, records: list[dict], admin_claims: 
         return base | {"triage": DETAILED, "reasons": reasons, "suggested_hold_reason": SUGGESTED_HOLD[reasons[0]],
                        "locked_codes": sorted({c["code"] for c in risk["categories"]
                                                if c["level"] in (risk_module.LEVEL_AUTO_BLOCK, risk_module.LEVEL_HOLD_ONLY)}),
-                       "check": None, "payload": None, "confirmations": None, "expression": None}
+                       "check": None, "payload": None, "confirmations": None, "expression": None,
+                       "linked_evidence": None, "conflict": None}
     expr = expression_choice(unit)
     expression = {"modality": expr["modality"], "assertion_role": expr["assertion_role"]}
     evidence = _accepted_evidence(ctx, unit, risk, expression)
+    conflict = conflict_check.assess(ctx, unit)
+    base = base | {"linked_evidence": list(evidence), "conflict": conflict}
     covered = {a for e in evidence for a in e["aspects"]}
     uncovered = [a for a in unit["aspects"] if a not in covered]
+    # a conflict holds the unit whatever the evidence covers; durations / colors without an official or owner source
+    # are decided by a person in the detailed review
+    held = []
+    if conflict["status"] == conflict_check.SUBSTANTIVE:
+        held.append(R_CONFLICT_SUBSTANTIVE)
+    elif conflict["status"] == conflict_check.UNVERIFIED:
+        held.append(R_CONFLICT_CANDIDATE)
+    if set(uncovered) & set(PRACTICE_LOCKED_ASPECTS):
+        held.append(R_UNAPPROVED_DURATION_COLOR)
+    colored = []
+    if "RESULT_COLOR" not in unit["aspects"]:
+        excerpts = ca.source_excerpts(ctx.db, unit["members"])
+        colored = [ref for ref, e in excerpts.items() if e.get("status") == "OK" and COLOR_RESULT_TEXT.search(e["text"])]
+    if colored:
+        held.append(R_UNEXTRACTED_COLOR)
+        base = base | {"separate_review": {"claim": "RESULT_COLOR", "member_refs": colored}}
+    if held:
+        return base | {"triage": DETAILED, "reasons": held, "suggested_hold_reason": SUGGESTED_HOLD[held[0]],
+                       "locked_codes": [], "check": None, "payload": None, "confirmations": None, "expression": expr}
     triage = REUSE
     if uncovered:
-        # differing variants of the same topic, and durations / colors without an official or owner source, are
-        # decided by a person in the detailed review
-        held = [r for r, hit in ((R_CONFLICT_CANDIDATE, unit.get("conflict_status") == "CONFLICT_CANDIDATE"),
-                                 (R_UNAPPROVED_DURATION_COLOR, bool(set(uncovered) & set(PRACTICE_LOCKED_ASPECTS)))) if hit]
-        if held:
-            return base | {"triage": DETAILED, "reasons": held, "suggested_hold_reason": SUGGESTED_HOLD[held[0]],
-                           "locked_codes": [], "check": None, "payload": None, "confirmations": None, "expression": expr}
         evidence = evidence + [{"type": ca.EV_EXPERT, "aspects": uncovered}]
         triage = PRACTICE
     payload = recommended_payload(ctx, unit, records, evidence)
-    confirmations = human_confirmations(risk, evidence)
+    confirmations = human_confirmations(risk, evidence, ca.machine_confirmed_items(ctx, unit, risk, ca.TARGET_UNIT, differences))
     ok, code, detail = _dry_run(ctx, payload, records, confirmations)
     if not ok:
         return base | {"triage": DETAILED, "reasons": [R_CHECK_FAILED], "suggested_hold_reason": CHECK_FAILED_HOLD.get(code, "RISK_REVIEW_PENDING"),
@@ -351,7 +386,7 @@ def triage_unit(ctx: ca.Context, unit: dict, records: list[dict], admin_claims: 
 
 
 _QUEUE_LOCK = threading.Lock()
-_QUEUE: dict = {"key": None, "rows": None}
+_QUEUE: dict = {"key": None, "rows": None, "triage": None}
 
 
 def _queue_key(ctx: ca.Context, records: list[dict]) -> tuple:
@@ -359,7 +394,8 @@ def _queue_key(ctx: ca.Context, records: list[dict]) -> tuple:
     # a changed source reply makes a stored approval stale (REVIEW_REQUIRED), so the reply hashes are part of the key
     replies = ca._jsha(sorted(ctx.reply_hashes().items())) if records else None
     return (ctx.registry.get("file_sha256"), ctx.digest["sha256"], len(records),
-            max((r["approval_id"] for r in records), default=""), tuple(latest_policy), replies)
+            max((r["approval_id"] for r in records), default=""), tuple(latest_policy), replies,
+            ca.preview_simplify_enabled(ctx.db))
 
 
 def _unit_scope_state(scopes: list[dict]) -> str:
@@ -378,9 +414,11 @@ def queue_rows(ctx: ca.Context, records: list[dict]) -> list[dict]:
         if _QUEUE["key"] == key:
             return _QUEUE["rows"]
     rows = []
+    triages = {}
     admin_claims = ca.admin_claims_index()
     for k, unit in ctx.registry["units"].items():
         t = triage_unit(ctx, unit, records, admin_claims)
+        triages[k] = t
         st = ca.unit_state(ctx, records, k) if records else {"approval_state": "UNDECIDED", "unit_decided": False, "claims_decided": 0, "scopes": []}
         # a unit stays in the simple queue until the whole unit is decided; single-claim decisions do not cover the rest
         rows.append({"unit_key": k, "triage": t["triage"], "reasons": t["reasons"], "risk_overall": t["risk_overall"],
@@ -401,8 +439,15 @@ def queue_rows(ctx: ca.Context, records: list[dict]) -> list[dict]:
             r["board_class"] = board_class.confirm_non_claim(ctx.registry["units"][r["unit_key"]], r["board_class"], excerpts,
                                                              ca._member_ref)
     with _QUEUE_LOCK:
-        _QUEUE.update({"key": key, "rows": rows})
+        _QUEUE.update({"key": key, "rows": rows, "triage": triages})
     return rows
+
+
+def queue_triage(ctx: ca.Context, records: list[dict]) -> dict[str, dict]:
+    """Triage result per unit, from the same cache as queue_rows."""
+    queue_rows(ctx, records)
+    with _QUEUE_LOCK:
+        return _QUEUE["triage"] or {}
 
 
 QUEUE_STATES = ("UNDECIDED", "DECIDED", "ALL")
@@ -489,6 +534,343 @@ def board_items(rows: list[dict], status: str, hold_kind: str | None) -> list[di
     return [r for _k, r in sorted(out, key=lambda x: x[0])]
 
 
+# Browsing groups of held units (same cause, product family and claim type). A group is a filter for the list only:
+# there is no group decision, and every unit is still decided on its own.
+def board_group(row: dict, kind: str | None) -> dict:
+    bc = row.get("board_class") or {}
+    if kind == HOLD_SCOPE:
+        cause = "+".join(bc.get("scope_basis") or []) or HOLD_SCOPE
+    elif kind == HOLD_BLOCKED:
+        cause = "+".join(bc.get("risk_codes") or []) or HOLD_BLOCKED
+    elif kind == HOLD_NON_CLAIM:
+        cause = bc.get("non_claim_basis") or HOLD_NON_CLAIM
+    elif kind == HOLD_JUDGEMENT:
+        cause = (row.get("reasons") or [HOLD_JUDGEMENT])[0]
+    else:
+        cause = kind or row["triage"]
+    families = sorted(bc.get("listing_families") or {})
+    ident = {"cause": cause, "families": families, "claim_type": row.get("claim_type")}
+    return ident | {"group_key": "bg1:" + ca._sha(json.dumps(ident, sort_keys=True, ensure_ascii=False))[:16]}
+
+
+def board_groups(rows: list[dict], status: str, hold_kind: str | None) -> list[dict]:
+    groups: dict[str, dict] = {}
+    for r in board_items(rows, status, hold_kind):
+        g = board_group(r, r["hold_kind"])
+        acc = groups.setdefault(g["group_key"], g | {"units": 0, "claims": 0})
+        acc["units"] += 1
+        acc["claims"] += r["member_count"] or 0
+    return sorted(groups.values(), key=lambda g: (-g["units"], g["group_key"]))
+
+
+# Review card facts (read-only). Machine checks are shown next to the admin ticks and never replace one: the Owner
+# allowed only a Shadow test of these two items (2026-11-22 D-2); the ticks, payload and validation are unchanged.
+MACHINE_CONFIRMED = "CONFIRMED"
+MACHINE_NEEDS_PERSON = "NEEDS_PERSON"
+OFFICIAL_EXACT = "EXACT_MATCH"
+OFFICIAL_DIFFERS = "DIFFERS"
+OFFICIAL_NOT_COMPARABLE = "NOT_COMPARABLE"
+OFFICIAL_NO_VALUE = "NO_VALUE"
+CONFLICT_PEERS_SHOWN = 3
+SAME_FACT_SHOWN = 5
+
+
+def machine_product_check(unit: dict, differences: list[str]) -> dict:
+    """CONFIRMED only when every independent product signal agrees; any disagreement is listed for the admin."""
+    why = []
+    scope = unit.get("product_scope") or {}
+    products = set(unit.get("products") or [])
+    if scope.get("status") != "RESOLVED":
+        why.append(f"SCOPE_{scope.get('status') or 'NONE'}")
+    if not products or any(p.startswith("FAM_") or p == "UNKNOWN" for p in products):
+        why.append("PRODUCT_NOT_SPECIFIC")
+    if len(scope.get("listing_candidates") or []) > 1:
+        why.append("MULTIPLE_LISTING_CANDIDATES")
+    if len({m.get("listing_id") for m in unit.get("members") or [] if m.get("listing_id")}) > 1:
+        why.append("MEMBERS_FROM_DIFFERENT_LISTINGS")
+    text_products = set(unit.get("n0_products") or [])
+    if text_products and text_products != products:
+        why.append("TEXT_PRODUCTS_DIFFER_FROM_SCOPE")
+    if "PRODUCTS" in differences:
+        why.append("MEMBER_PRODUCT_DIFFERENCE")
+    return {"verdict": MACHINE_NEEDS_PERSON if why else MACHINE_CONFIRMED, "reasons": why,
+            "listing_ids": sorted({m.get("listing_id") for m in unit.get("members") or [] if m.get("listing_id")})}
+
+
+def machine_official_check(ctx: ca.Context, unit: dict) -> dict:
+    """EXACT_MATCH: every value aspect is written exactly in an official entry and no entry states another value.
+    Absence from the guide is NOT_COMPARABLE, never a match."""
+    value_aspects = [a for a in unit["aspects"] if a in ca.VALUE_ASPECTS]
+    if not value_aspects or not unit.get("values"):
+        return {"verdict": OFFICIAL_NO_VALUE, "entries": [], "differing": []}
+    conflicts = ca.official_value_conflicts(ctx, unit, set(value_aspects))
+    if conflicts:
+        return {"verdict": OFFICIAL_DIFFERS, "entries": [], "differing": conflicts}
+    matched, entries = set(), []
+    for cand in ca.evidence_candidates(ctx, unit):
+        hit = _value_matched_aspects(ctx, unit, cand)
+        if hit:
+            matched |= set(hit)
+            entries.append({"source_id": cand["source_id"], "entry_key": cand["entry_key"], "aspects": hit})
+    if set(value_aspects) - matched:
+        return {"verdict": OFFICIAL_NOT_COMPARABLE, "entries": entries, "differing": []}
+    return {"verdict": OFFICIAL_EXACT, "entries": entries, "differing": []}
+
+
+def fact_signature(unit: dict) -> tuple:
+    return (unit.get("claim_type"), tuple(sorted(unit.get("products") or [])), unit.get("condition_key"),
+            tuple(sorted(unit.get("values") or [])), tuple(sorted(unit.get("result_colors") or [])),
+            unit.get("polarity"), tuple(sorted(unit.get("aspects") or [])))
+
+
+_FACT_INDEX: dict = {"key": None, "value": None}
+
+
+def _fact_index(ctx: ca.Context) -> dict[tuple, list[str]]:
+    units = ctx.registry["units"]
+    key = (ctx.registry.get("file_sha256"), id(units), len(units))
+    if _FACT_INDEX["key"] != key:
+        index: dict[tuple, list[str]] = {}
+        for k, u in ctx.registry["units"].items():
+            index.setdefault(fact_signature(u), []).append(k)
+        _FACT_INDEX.update({"key": key, "value": index})
+    return _FACT_INDEX["value"]
+
+
+def same_fact_units(ctx: ca.Context, unit: dict, records: list[dict] | None) -> dict:
+    """Other units stating the same fact (type, products, condition, values, colors, polarity, aspects) and their
+    latest whole-unit decisions. Shown for comparison only; nothing is reused or approved from it."""
+    others = [k for k in _fact_index(ctx).get(fact_signature(unit), []) if k != unit["unit_key"]]
+    decided = []
+    if records is not None:
+        for k in others:
+            latest = [r for r in ca.latest_by_scope(ca.unit_records(records, k)).values() if r["target_kind"] == ca.TARGET_UNIT]
+            for r in latest:
+                decided.append({"unit_key": k, "decision": r["decision"], "created_at": r.get("created_at"),
+                                "state": ca.derive_state(ctx, r).get("state"), "products": r.get("products")})
+    decided.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+    return {"units": len(others), "decisions_known": records is not None, "decided": decided[:SAME_FACT_SHOWN],
+            "decided_total": len(decided)}
+
+
+# Reuse of an earlier whole-unit decision (isolated preview only, Owner 2026-11-23 A안).
+# C1: an approved unit of the same fact with an identical source sentence; C2: same fact, other wording;
+# C3: an approved unit of the same claim type and products whose condition or value differs; C4: the same fact was held,
+# excluded or revoked; C5: nothing decided to compare with. A one-click offer exists only for an undecided C1/C2 unit the
+# simple flow can approve, when the earlier approval is current, unlimited, original wording, and its ticks cover every
+# tick this unit asks for. The offer is this unit's own payload and goes through validate_request like any decision.
+REUSE_C1, REUSE_C2, REUSE_C3, REUSE_C4, REUSE_C5 = "C1", "C2", "C3", "C4", "C5"
+REUSE_CLASSES = (REUSE_C1, REUSE_C2, REUSE_C3, REUSE_C4, REUSE_C5)
+REUSE_NOTE_PREFIX = "PREVIEW_REUSE_FROM:"
+_NOT_REUSABLE = (ca.HOLD, ca.EXCLUDED, ca.REVOKED)
+_REUSE_INDEX: dict = {"key": None, "value": None}
+
+
+def reuse_signature(unit: dict) -> tuple:
+    """Same fact plus how it is said and what it depends on (Owner 2026-11-27: product, condition, claim, value,
+    expression strength, qualifiers/exceptions and policy links must all match before an earlier approval is reused)."""
+    return fact_signature(unit) + (
+        unit.get("mode"), unit.get("detected_modality"), unit.get("detected_assertion_role"),
+        json.dumps(unit.get("scope_qualifiers") or [], sort_keys=True, ensure_ascii=False),
+        json.dumps(unit.get("policy_links") or [], sort_keys=True, ensure_ascii=False))
+
+
+def _evidence_signature(evidence: list[dict] | None) -> list:
+    return sorted(json.dumps({k: e.get(k) for k in ("type", "source_id", "entry_key", "question_id", "decision_id")}
+                             | {"aspects": sorted(e.get("aspects") or [])}, sort_keys=True) for e in evidence or [])
+
+
+def _family_signature(unit: dict) -> tuple:
+    return (unit.get("claim_type"), tuple(sorted(unit.get("products") or [])))
+
+
+def _reuse_index(ctx: ca.Context, records: list[dict]) -> dict:
+    key = _queue_key(ctx, records)
+    if _REUSE_INDEX["key"] == key:
+        return _REUSE_INDEX["value"]
+    units = ctx.registry["units"]
+    by_fact: dict[tuple, list[dict]] = {}
+    by_family: dict[tuple, list[dict]] = {}
+    for r in ca.latest_by_scope(records).values():
+        u = units.get(r["approval_unit_key"])
+        if r["target_kind"] != ca.TARGET_UNIT or u is None:
+            continue
+        expr = r.get("approved_expression") or {}
+        info = {"approval_id": r["approval_id"], "unit_key": r["approval_unit_key"], "decision": r["decision"],
+                "current": ca.derive_state(ctx, r)["state"] == r["decision"], "created_at": r.get("created_at"),
+                "quotes": {m.get("quote_sha256") for m in r.get("member_claims") or []} - {None},
+                "risk_review": r.get("risk_review") or {}, "expert_review": r.get("expert_review"),
+                "modalities": r.get("approved_modalities") or [], "roles": r.get("approved_roles") or [],
+                "evidence": _evidence_signature(r.get("evidence")),
+                "unlimited": (expr.get("source") == ca.EXPRESSION_ORIGINAL and not expr.get("condition_limit")
+                              and not expr.get("excluded_qualifiers") and not r.get("held_aspects")
+                              and not r.get("excluded_aspects"))}
+        by_fact.setdefault(reuse_signature(u), []).append(info)
+        by_family.setdefault(_family_signature(u), []).append(info)
+    value = {"by_fact": by_fact, "by_family": by_family}
+    _REUSE_INDEX.update({"key": key, "value": value})
+    return value
+
+
+def reuse_class(ctx: ca.Context, unit: dict, records: list[dict]) -> tuple[str, dict | None]:
+    index = _reuse_index(ctx, records)
+    peers = [p for p in index["by_fact"].get(reuse_signature(unit), []) if p["unit_key"] != unit["unit_key"]]
+    blocked = [p for p in peers if p["decision"] in _NOT_REUSABLE]
+    if blocked:
+        return REUSE_C4, blocked[0]
+    approved = sorted((p for p in peers if p["decision"] in ca.APPROVING and p["current"]),
+                      key=lambda p: str(p["created_at"] or ""), reverse=True)
+    if approved:
+        mine = {m.get("text_sha256") for m in unit["members"]} - {None}
+        same_text = [p for p in approved if p["quotes"] & mine]
+        return (REUSE_C1, same_text[0]) if same_text else (REUSE_C2, approved[0])
+    family = [p for p in index["by_family"].get(_family_signature(unit), [])
+              if p["unit_key"] != unit["unit_key"] and p["decision"] in ca.APPROVING and p["current"]]
+    if family:
+        return REUSE_C3, family[0]
+    return REUSE_C5, None
+
+
+def _ticks_covered(confirmations: dict, peer: dict) -> bool:
+    peer_risk = peer["risk_review"] or {}
+    peer_machine = set((peer_risk.get(ca.MACHINE_CONFIRMED_KEY) or {}).get("items") or [])
+    for code, items in confirmations["risk_review"].items():
+        done = set(peer_risk.get(code) or []) | peer_machine
+        if any(i not in done for i in items):
+            return False
+    return not confirmations["expert_review"] or bool(peer["expert_review"])
+
+
+def reuse_block_reason(unit: dict, triage: dict, decided: bool, peer: dict, differences: list | None = None) -> str | None:
+    """Why a same-fact unit may not take the one-click path; None only when every gate passes. High risk, conflicts,
+    owner-decision holds, missing evidence and unresolved product or condition always go to the normal review."""
+    conf, payload = triage.get("confirmations"), triage.get("payload")
+    if decided:
+        return "ALREADY_DECIDED"
+    if triage.get("triage") == DETAILED or not payload or not conf or triage.get("reasons"):
+        return "NEEDS_DETAILED_REVIEW"
+    if unit.get("conflict_status") not in (None, "NONE"):
+        return "CONFLICT_CANDIDATE"
+    if unit.get("registration_hold_links"):
+        return "OWNER_DECISION_HOLD"
+    if not payload.get("evidence"):
+        return "EVIDENCE_MISSING"
+    if differences is None:
+        differences = member_differences(unit, ca.admin_claims_index(), risk_module.assess(unit))
+    if machine_product_check(unit, differences)["verdict"] != MACHINE_CONFIRMED:
+        return "PRODUCT_NOT_CONFIRMED"
+    if not peer["unlimited"] or peer["decision"] != payload["decision"]:
+        return "EARLIER_APPROVAL_LIMITED"
+    if peer.get("evidence") != _evidence_signature(payload.get("evidence")):
+        return "EVIDENCE_DIFFERS"
+    if not _ticks_covered(conf, peer):
+        return "EARLIER_TICKS_DO_NOT_COVER"
+    if conf.get("expression_choice"):
+        if not (peer["modalities"] and peer["roles"]):
+            return "EXPRESSION_NOT_DECIDED"
+    else:
+        scope = payload.get("expression_scope") or {}
+        if peer["modalities"] != [scope.get("modality")] or peer["roles"] != [scope.get("assertion_role")]:
+            return "EXPRESSION_DIFFERS"
+    return None
+
+
+def reuse_offer(ctx: ca.Context, unit: dict, records: list[dict], triage: dict, decided: bool) -> dict:
+    cls, peer = reuse_class(ctx, unit, records)
+    out = {"class": cls, "peer": None if peer is None else {k: peer[k] for k in ("approval_id", "unit_key", "decision", "created_at")},
+           "offer": None, "offer_blocked": None}
+    if cls not in (REUSE_C1, REUSE_C2):
+        return out
+    reason = reuse_block_reason(unit, triage, decided, peer)
+    conf, payload = triage.get("confirmations"), triage.get("payload")
+    if reason:
+        return out | {"offer_blocked": reason}
+    body = dict(payload)
+    body["risk_review"] = {c: {i: True for i in items} for c, items in conf["risk_review"].items()}
+    if conf["expert_review"]:
+        body["expert_review"] = {k: True for k in conf["expert_review"]}
+    if conf.get("expression_choice"):
+        body["expression_scope"] = {"modality": peer["modalities"][0], "assertion_role": peer["roles"][0]}
+    body["note"] = REUSE_NOTE_PREFIX + peer["approval_id"]
+    try:
+        ca.validate_request(ctx, body, records=records)
+    except ca.ApprovalError as exc:
+        return out | {"offer_blocked": exc.code}
+    return out | {"offer": body}
+
+
+def quick_row(ctx: ca.Context, unit: dict, records: list[dict], row: dict) -> dict:
+    """Isolated preview list row: what the admin confirms and the unchanged save body, so a pending unit can be decided
+    from the list. Ticks still come from the admin; the server checks the body again on verify and save."""
+    base = {"aspects": unit.get("aspects") or [], "values": unit.get("values") or [],
+            "condition_status": unit.get("condition_status"), "result_colors": unit.get("result_colors") or []}
+    if row["status"] != ST_PENDING:
+        return base | {"approvable": False}
+    t = triage_unit(ctx, unit, records)
+    conf = t.get("confirmations")
+    if t.get("triage") == DETAILED or not t.get("payload") or not conf:
+        return base | {"approvable": False}
+    conf = dict(conf, groups=conf.get("groups") or confirmation_groups(conf, t["payload"].get("evidence") or []))
+    differences = member_differences(unit, ca.admin_claims_index(), risk_module.assess(unit))
+    machine = {"products": machine_product_check(unit, differences)["verdict"],
+               "official_values": machine_official_check(ctx, unit)["verdict"],
+               "conflict": "NONE" if unit.get("conflict_status") in (None, "NONE") else "CANDIDATE"}
+    simple_ok = (machine["products"] == MACHINE_CONFIRMED and machine["official_values"] == OFFICIAL_EXACT
+                 and machine["conflict"] == "NONE" and t["payload"]["decision"] == ca.APPROVED
+                 and not conf.get("expert_review") and not unit.get("registration_hold_links") and not t.get("reasons"))
+    return base | {"approvable": True, "payload": t["payload"], "confirmations": conf,
+                   "expression": t.get("expression"), "bundle": t.get("bundle"), "evidence_types": sorted(
+                       {e.get("type") for e in t["payload"].get("evidence") or []} - {None}),
+                   "machine": machine, "simple_ok": simple_ok,
+                   "reuse": reuse_offer(ctx, unit, records, t, False)}
+
+
+def reuse_summary(ctx: ca.Context, records: list[dict]) -> dict:
+    """C1~C5 counts over every unit, and how many undecided C1/C2 units the simple flow could approve (candidates; the
+    one-click offer itself is checked again when a unit is opened)."""
+    triages = queue_triage(ctx, records)
+    decided = {r["unit_key"]: r["decided"] for r in queue_rows(ctx, records)}
+    counts = {c: 0 for c in REUSE_CLASSES}
+    candidates = 0
+    for k, unit in ctx.registry["units"].items():
+        cls, peer = reuse_class(ctx, unit, records)
+        counts[cls] += 1
+        if cls in (REUSE_C1, REUSE_C2) and reuse_block_reason(unit, triages.get(k) or {}, bool(decided.get(k)), peer) is None:
+            candidates += 1
+    return {"classes": counts, "one_click_candidates": candidates, "total_units": len(ctx.registry["units"]),
+            "decided_units": sum(1 for v in decided.values() if v), "preview_only": True}
+
+
+def conflict_peer_view(ctx: ca.Context, unit: dict) -> dict:
+    """Units of the same conflict topic that state another value or color, with one source excerpt each."""
+    if unit.get("conflict_status") != "CONFLICT_CANDIDATE":
+        return {"total": 0, "shown": []}
+    mine = (set(unit.get("values") or []), set(unit.get("result_colors") or []))
+    peers = [u for u in ctx.registry["units"].values()
+             if u.get("conflict_topic_key") == unit.get("conflict_topic_key") and u["unit_key"] != unit["unit_key"]
+             and (set(u.get("values") or []), set(u.get("result_colors") or [])) != mine]
+    peers.sort(key=lambda u: (-len(u["members"]), u["unit_key"]))
+    shown = peers[:CONFLICT_PEERS_SHOWN]
+    firsts = {u["unit_key"]: u["members"][0] for u in shown if u["members"]}
+    excerpts = ca.source_excerpts(ctx.db, list(firsts.values())) if firsts else {}
+    return {"total": len(peers), "shown": [
+        {"unit_key": u["unit_key"], "products": u.get("products"), "condition_status": u.get("condition_status"),
+         "values": u.get("values"), "result_colors": u.get("result_colors"), "member_count": len(u["members"]),
+         "excerpt": excerpts.get(ca._member_ref(firsts[u["unit_key"]])) if u["unit_key"] in firsts else None}
+        for u in shown]}
+
+
+def review_view(ctx: ca.Context, unit: dict, records: list[dict] | None) -> dict:
+    risk = risk_module.assess(unit)
+    differences = member_differences(unit, ca.admin_claims_index(), risk)
+    return {"machine_checks": {"products": machine_product_check(unit, differences),
+                               "official_values": machine_official_check(ctx, unit),
+                               "replaces_admin_ticks": False},
+            "review_codes": risk_module.review_required_codes(risk),
+            "same_fact": same_fact_units(ctx, unit, records),
+            "conflict_peers": conflict_peer_view(ctx, unit)}
+
+
 ANALYSIS_SNAPSHOT_FILE = "evidence_analysis_snapshot_v1.json"
 
 
@@ -572,6 +954,7 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
     @app.get(base + "/board/items", response_model=dict)
     def simple_review_board_items(request: Request, response: Response, db: Session = Depends(get_db_dep),
                                   status: str = Query(ST_PENDING), hold_kind: str | None = Query(None),
+                                  group: str | None = Query(None, max_length=40),
                                   offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
         require_reader(request)
         if status not in BOARD_STATUSES or (hold_kind is not None and (status != ST_HOLD or hold_kind not in HOLD_KINDS)):
@@ -582,6 +965,8 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
             return rk.private_view(request, response, {"status": status, "hold_kind": hold_kind, "total": None, "offset": offset,
                                                        "limit": limit, "items": []} | _store(db))
         rows = board_items(queue_rows(ctx, records or []), status, hold_kind)
+        if group:
+            rows = [r for r in rows if board_group(r, r["hold_kind"])["group_key"] == group]
         page = [dict(r) for r in rows[offset: offset + limit]]
         firsts = {r["unit_key"]: ctx.registry["units"][r["unit_key"]]["members"][0] for r in page
                   if ctx.registry["units"][r["unit_key"]]["members"]}
@@ -589,8 +974,25 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
         for r in page:
             m = firsts.get(r["unit_key"])
             r["preview"] = excerpts.get(ca._member_ref(m)) if m else None
-        return rk.private_view(request, response, {"status": status, "hold_kind": hold_kind, "total": len(rows), "offset": offset,
-                                                   "limit": limit, "items": page} | _store(db))
+        if records is not None and ca.preview_simplify_enabled(db):
+            for r in page:
+                r["quick"] = quick_row(ctx, ctx.registry["units"][r["unit_key"]], records, r)
+        return rk.private_view(request, response, {"status": status, "hold_kind": hold_kind, "group": group, "total": len(rows),
+                                                   "offset": offset, "limit": limit, "items": page} | _store(db))
+
+    @app.get(base + "/board/groups", response_model=dict)
+    def simple_review_board_groups(request: Request, response: Response, db: Session = Depends(get_db_dep),
+                                   status: str = Query(ST_HOLD), hold_kind: str | None = Query(None),
+                                   limit: int = Query(30, ge=1, le=200)):
+        require_reader(request)
+        if status != ST_HOLD or hold_kind is None or hold_kind not in HOLD_KINDS or hold_kind == HOLD_ADMIN:
+            raise HTTPException(status_code=400, detail="invalid_board_filter")
+        ctx = _ctx(db)
+        records = load_records(db)
+        groups = board_groups(queue_rows(ctx, records or []), status, hold_kind)
+        return rk.private_view(request, response, {"status": status, "hold_kind": hold_kind, "total_groups": len(groups),
+                                                   "total_units": sum(g["units"] for g in groups), "groups": groups[:limit],
+                                                   "group_decision": False} | _store(db))
 
     @app.get(base + "/units/{unit_key}", response_model=dict)
     def simple_review_unit(unit_key: str, request: Request, response: Response, db: Session = Depends(get_db_dep)):
@@ -607,8 +1009,23 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
         row = next(r for r in queue_rows(ctx, records or []) if r["unit_key"] == unit_key)
         status, kind = board_status(row)
         board = {"status": status, "hold_kind": kind, "decisions_known": records is not None}
-        return rk.private_view(request, response, {"simple": triage_unit(ctx, unit, records or []), "detail": detail | _store(db),
-                                                   "board": board})
+        simple = triage_unit(ctx, unit, records or [])
+        view = review_view(ctx, unit, records)
+        view["reuse"] = (reuse_offer(ctx, unit, records, simple, row["decided"])
+                         if records is not None and ca.preview_simplify_enabled(db) else None)
+        return rk.private_view(request, response, {"simple": simple, "detail": detail | _store(db),
+                                                   "board": board, "review_view": view})
+
+    @app.get(base + "/reuse-summary", response_model=dict)
+    def simple_review_reuse_summary(request: Request, response: Response, db: Session = Depends(get_db_dep)):
+        require_reader(request)
+        if not ca.preview_simplify_enabled(db):
+            raise HTTPException(status_code=404, detail="preview_simplify_not_enabled")
+        ctx = _ctx(db)
+        records = load_records(db)
+        if records is None:
+            raise HTTPException(status_code=503, detail="CLAIM_APPROVAL_STORE_NOT_CONFIGURED")
+        return rk.private_view(request, response, reuse_summary(ctx, records))
 
 
 def summarize(rows: list[dict]) -> dict:

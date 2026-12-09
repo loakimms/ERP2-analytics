@@ -277,6 +277,31 @@ def _env_on(name: str) -> bool:
     return str(os.getenv(name) or "").strip().lower() in ("1", "true", "yes", "y", "on")
 
 
+# Owner 2026-11-23 A안: review simplification is tried only in the isolated preview. Without the flag, or on any database
+# that is not an isolated test DB, every check below is the unchanged contract.
+PREVIEW_SIMPLIFY_ENV = "REVIEW_KNOWLEDGE_PREVIEW_SIMPLIFY"
+MACHINE_CONFIRMED_KEY = "machine_confirmed"
+
+
+def preview_simplify_enabled(db) -> bool:
+    if not _env_on(PREVIEW_SIMPLIFY_ENV) or db is None:
+        return False
+    return isolated_target(db.get_bind().url)["isolated"]
+
+
+def machine_confirmed_items(ctx: "Context", unit: dict, risk: dict, target: str,
+                            differences: list[str] | None = None) -> list[str]:
+    """Checklist items the machine product check settles for a whole-unit decision (preview only)."""
+    if target != TARGET_UNIT or not preview_simplify_enabled(getattr(ctx, "db", None)):
+        return []
+    import review_reply_knowledge_simple_review as simple_review
+
+    if differences is None:
+        differences = simple_review.member_differences(unit, admin_claims_index(), risk)
+    check = simple_review.machine_product_check(unit, differences)
+    return ["products"] if check["verdict"] == simple_review.MACHINE_CONFIRMED else []
+
+
 def database_identity(bind) -> str | None:
     """sha256 of the PostgreSQL cluster system identifier + database name; None when it cannot be read."""
     if bind.dialect.name != "postgresql":
@@ -1135,16 +1160,21 @@ def validate_request(ctx: Context, payload: dict, *, records: list[dict]) -> dic
         # each review code is a checklist the admin ticks; any unconfirmed item (information insufficient) blocks the
         # approval: the admin holds instead. Typed text never counts as a confirmation.
         rr = payload.get("risk_review") or {}
+        machine = set(machine_confirmed_items(ctx, unit, risk, target)) if need_review else set()
         missing_items = {}
         for c in need_review:
             got = rr.get(c) if isinstance(rr, dict) else None
-            items = risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST)
+            items = [i for i in risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST) if i not in machine]
             miss = [i for i in items if not (isinstance(got, dict) and got.get(i) is True)]
             if miss:
                 missing_items[c] = miss
         if missing_items:
             raise ApprovalError(400, "RISK_REVIEW_INCOMPLETE", missing_items)
-        risk_review = {c: sorted(risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST)) for c in need_review} or None
+        risk_review = {c: sorted(i for i in risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST) if i not in machine)
+                       for c in need_review} or None
+        used = sorted(machine & {i for c in need_review for i in risk_module.REVIEW_CHECKLISTS.get(c, risk_module.DEFAULT_CHECKLIST)})
+        if risk_review and used:
+            risk_review[MACHINE_CONFIRMED_KEY] = {"items": used, "check": "machine_product_check"}
         for qid in unit.get("policy_links") or []:
             st = ctx.question_state(qid)
             q_aspects = set(approved)

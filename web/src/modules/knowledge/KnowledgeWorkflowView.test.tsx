@@ -176,28 +176,83 @@ const LIST_KEYS: Record<string, string[]> = {
 	EXCLUDED: [],
 };
 
-type SetupOptions = { verified?: number; analysisAvailable?: boolean; analysisMissing?: boolean; aiUsage?: unknown; wrap?: (ui: React.ReactElement) => React.ReactElement };
+const REVIEW_VIEW = {
+	machine_checks: {
+		products: { verdict: 'CONFIRMED', reasons: [], listing_ids: ['L1'] },
+		official_values: { verdict: 'EXACT_MATCH', entries: [{ source_id: 'guide', entry_key: 'html:ratio:red_brown', aspects: ['RATIO'] }], differing: [] },
+		replaces_admin_ticks: false,
+	},
+	review_codes: ['CONDITION_NOT_STATED'],
+	same_fact: { units: 0, decisions_known: true, decided: [], decided_total: 0 },
+	conflict_peers: { total: 0, shown: [] },
+};
+const CONFLICT_VIEW = {
+	...REVIEW_VIEW,
+	machine_checks: {
+		...REVIEW_VIEW.machine_checks,
+		products: { verdict: 'NEEDS_PERSON', reasons: ['MEMBERS_FROM_DIFFERENT_LISTINGS'], listing_ids: ['L1', 'L2'] },
+		official_values: { verdict: 'NOT_COMPARABLE', entries: [], differing: [] },
+	},
+	same_fact: { units: 2, decisions_known: true, decided: [{ unit_key: 'au1:other', decision: 'APPROVED', created_at: '2026-11-01T00:00:00Z', state: 'APPROVED', products: [] }], decided_total: 1 },
+	conflict_peers: {
+		total: 4,
+		shown: [{ unit_key: 'au1:peer', products: ['P_HENNA_RED'], condition_status: 'NOT_STATED', values: ['RATIO=3:7'], result_colors: null, member_count: 2, excerpt: { status: 'OK', text: '레드와 브라운은 3:7로 섞어 주세요.' } }],
+	},
+};
+const GROUPS: Record<string, { group_key: string; cause: string; families: string[]; claim_type: string | null; units: number; claims: number }[]> = {
+	NEEDS_JUDGEMENT: [
+		{ group_key: 'bg1:aaaa', cause: 'CONDITION_NOT_STATED', families: ['FAM_HENNA_POWDER'], claim_type: 'MIXING_RATIO', units: 7, claims: 20 },
+		{ group_key: 'bg1:bbbb', cause: 'CONDITION_NOT_STATED', families: [], claim_type: 'DURATION', units: 3, claims: 5 },
+	],
+	SCOPE_UNRESOLVED: [{ group_key: 'bg1:cccc', cause: 'PRODUCT_FAMILY_ONLY', families: ['FAM_HENNA_POWDER', 'FAM_HERB_HAIRPACK'], claim_type: 'MIXING_RATIO', units: 1, claims: 3 }],
+	BLOCKED: [{ group_key: 'bg1:dddd', cause: 'STOP_GUIDANCE_NARROWED', families: ['FAM_HENNA_POWDER'], claim_type: 'MIXING_RATIO', units: 1, claims: 3 }],
+	NON_CLAIM: [{ group_key: 'bg1:eeee', cause: 'CUSTOMER_EXPERIENCE_ECHO', families: ['FAM_HENNA_POWDER'], claim_type: 'MIXING_RATIO', units: 1, claims: 3 }],
+};
+
+type SetupOptions = {
+	verified?: number;
+	analysisAvailable?: boolean;
+	analysisMissing?: boolean;
+	aiUsage?: unknown;
+	reviewView?: Record<string, unknown>;
+	noReviewView?: boolean;
+	unitOver?: Record<string, Record<string, unknown>>;
+	simpleOver?: Record<string, Record<string, unknown>>;
+	reuseSummary?: unknown;
+	rowOver?: Record<string, unknown>;
+	wrap?: (ui: React.ReactElement) => React.ReactElement;
+};
 
 function setup(store: Store = WRITE_OFF, opts: SetupOptions = {}) {
 	const calls: { url: string; body: any }[] = [];
 	const gets: { url: string; params?: any }[] = [];
+	const groupCalls: any[] = [];
 	const routes: Record<string, (params?: any) => unknown> = {
 		[`${B}/permission`]: () => ({ authenticated: true, can_validate: true, role: 'ops_admin', required_role: 'ops_admin' }),
 		[`${S}/board`]: () => board(store, opts.verified),
 		[`${S}/analysis-snapshot`]: () => analysis(opts.analysisAvailable ?? true),
 		[`${S}/board/items`]: (params) => {
 			const known = store.store_configured || !['VERIFIED', 'REVIEW_REQUIRED', 'EXCLUDED'].includes(params?.status);
-			const keys = LIST_KEYS[params?.hold_kind ? `${params.status}:${params.hold_kind}` : params?.status] || [];
-			return { status: params?.status, hold_kind: params?.hold_kind ?? null, total: known ? keys.length : null, offset: 0, limit: 20, items: known ? keys.map((k) => row(k)) : [], ...store };
+			const all = LIST_KEYS[params?.hold_kind ? `${params.status}:${params.hold_kind}` : params?.status] || [];
+			const keys = params?.group === 'bg1:bbbb' ? [] : all;
+			return { status: params?.status, hold_kind: params?.hold_kind ?? null, group: params?.group ?? null, total: known ? keys.length : null, offset: 0, limit: 20, items: known ? keys.map((k) => row(k, params?.status === 'PENDING' ? (opts.rowOver ?? {}) : {})) : [], ...store };
 		},
+	};
+	routes[`${S}/board/groups`] = (params) => {
+		groupCalls.push(params);
+		const g = GROUPS[params?.hold_kind];
+		if (!g) throw Object.assign(new Error('400'), { response: { status: 400, data: { detail: 'invalid_board_filter' } } });
+		return { status: 'HOLD', hold_kind: params.hold_kind, total_groups: g.length, total_units: g.reduce((n, x) => n + x.units, 0), groups: g, group_decision: false, ...store };
 	};
 	for (const key of Object.keys(SIMPLE))
 		routes[`${S}/units/${encodeURIComponent(key)}`] = () => ({
-			simple: SIMPLE[key],
-			detail: detail(key, store, store.store_configured ? (key === 'au1:verified' ? [{ approval_id: 'rca_0', decision: 'APPROVED', target_kind: 'APPROVAL_UNIT', created_at: '2026-11-01T00:00:00Z', derived: { state: 'APPROVED' } }] : []) : null),
+			simple: { ...SIMPLE[key], ...(opts.simpleOver?.[key] ?? {}) },
+			detail: { ...detail(key, store, store.store_configured ? (key === 'au1:verified' ? [{ approval_id: 'rca_0', decision: 'APPROVED', target_kind: 'APPROVAL_UNIT', created_at: '2026-11-01T00:00:00Z', derived: { state: 'APPROVED' } }] : []) : null), ...(opts.unitOver?.[key] ?? {}) },
 			board: { ...BOARD_STATUS[key], decisions_known: store.store_configured },
+			...(opts.noReviewView ? {} : { review_view: opts.reviewView?.[key] ?? REVIEW_VIEW }),
 		});
 	if (opts.analysisMissing) delete routes[`${S}/analysis-snapshot`];
+	if (opts.reuseSummary !== undefined) routes[`${S}/reuse-summary`] = () => opts.reuseSummary;
 	if (opts.aiUsage !== undefined) routes[`${B}/ai-usage-status`] = () => opts.aiUsage;
 	const get = (async (url: string, config?: Record<string, any>) => {
 		gets.push({ url, params: config?.params });
@@ -212,7 +267,7 @@ function setup(store: Store = WRITE_OFF, opts: SetupOptions = {}) {
 	}) as any;
 	const ui = <KnowledgeManagementView apiBaseUrl="" getOverride={get} postOverride={post} />;
 	render(opts.wrap ? opts.wrap(ui) : ui);
-	return { calls, gets };
+	return { calls, gets, groupCalls };
 }
 
 async function openReview(key: string) {
@@ -379,13 +434,13 @@ describe('KnowledgeWorkflowView (runtime board, read-only analysis panel)', () =
 		await openReference('km-flow-pending');
 		const review = await openReview('au1:reuse');
 		for (const step of [
-			'1. 검증할 지식',
-			'2. 적용 제품 및 조건',
-			'3. 근거 요약',
-			'4. 기존 승인 또는 충돌 여부',
-			'5. 제조사·시험·인증 증빙',
-			'6. 근거 평가',
-			'7. 관리자 결정',
+			'1. 핵심 주장',
+			'2. 제품·조건',
+			'3. 기존 승인 비교',
+			'4. 근거',
+			'5. 충돌 원문',
+			'6. 사람이 판단해야 하는 이유',
+			'7. 승인 영향 범위와 결정',
 		]) {
 			expect(within(review).getByRole('heading', { name: step })).toBeInTheDocument();
 		}
@@ -473,6 +528,162 @@ describe('KnowledgeWorkflowView (runtime board, read-only analysis panel)', () =
 		expect(await within(adv).findByTestId('km-release-unavailable')).toHaveTextContent('AI 사용 현황 없음 · 측정 불가');
 		fireEvent.click(within(adv).getByRole('button', { name: '지식 현황' }));
 		expect(await within(adv).findByRole('button', { name: '릴리스 및 AI 활용' })).toBeInTheDocument();
+	});
+
+	// Block 6 (2026-11-22): the review card adds read-only comparison facts; ticks and the saved contract are unchanged.
+	it('shows the machine checks only as reference next to the unchanged ticks', async () => {
+		const { calls } = setup(WRITE_ON);
+		await openReference('km-flow-pending');
+		const review = await openReview('au1:reuse');
+		expect(within(review).getByTestId('km-flow-machine-product')).toHaveTextContent('참고 · 체크를 대신하지 않음');
+		expect(within(review).getByTestId('km-flow-machine-product')).toHaveTextContent('모두 일치');
+		expect(within(review).getByTestId('km-flow-official')).toHaveTextContent('공식 가이드에 같은 값이 그대로 적혀 있음');
+		expect(within(review).getByTestId('km-flow-same-fact')).toHaveTextContent('같은 내용을 말하는 다른 지식: 없음');
+		expect(within(review).getByTestId('km-flow-why')).toHaveTextContent('조건이 적혀 있지 않은 주장');
+		expect(within(review).getByTestId('km-flow-why')).toHaveTextContent('정책·효능·안전·광고 표현은 책임자가 최종 판단');
+		expect(within(review).getByTestId('km-flow-impact')).toHaveTextContent('이 판정에 들어가는 주장 3개');
+		expect(within(review).getByTestId('km-flow-conflict')).toHaveTextContent('충돌은 확인되지 않았습니다');
+		expect(within(review).getByTestId('km-flow-others')).toHaveTextContent('같은 내용의 다른 답글 1건');
+		const boxes = within(review).getAllByRole('checkbox');
+		expect(boxes).toHaveLength(2);
+		fireEvent.click(within(review).getByTestId('km-flow-submit'));
+		expect(calls).toEqual([]);
+		for (const box of boxes) fireEvent.click(box);
+		fireEvent.click(within(review).getByTestId('km-flow-submit'));
+		await screen.findByTestId('km-flow-flash');
+		expect(calls[1]!.body.risk_review).toEqual({ CONDITION_NOT_STATED: { source_context: true, products: true } });
+		expect(calls[1]!.body).not.toHaveProperty('machine_checks');
+		expect(within(review).queryByTestId('km-flow-reuse')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('km-reuse-summary')).not.toBeInTheDocument();
+	});
+
+	// Isolated preview (Owner A안): the server settles products by the machine check and offers same-fact reuse.
+	it('drops the products tick only when the server settled it by the machine check', async () => {
+		const settled = { expert_review: [], risk_review: { CONDITION_NOT_STATED: ['source_context'] }, expression_choice: false, machine_confirmed: ['products'] };
+		const { calls } = setup(WRITE_ON, { simpleOver: { 'au1:reuse': { confirmations: settled } } });
+		await openReference('km-flow-pending');
+		const review = await openReview('au1:reuse');
+		expect(within(review).getByTestId('km-flow-machine-product-settled')).toHaveTextContent('자동 대조 완료 — 체크 생략');
+		expect(within(review).queryByTestId('km-flow-machine-product')).not.toBeInTheDocument();
+		const boxes = within(review).getAllByRole('checkbox');
+		expect(boxes).toHaveLength(1);
+		fireEvent.click(boxes[0]!);
+		fireEvent.click(within(review).getByTestId('km-flow-submit'));
+		await screen.findByTestId('km-flow-flash');
+		expect(calls[1]!.body.risk_review).toEqual({ CONDITION_NOT_STATED: { source_context: true } });
+	});
+
+	it('saves a same-fact reuse offer with one click through verify then save', async () => {
+		const offer = { ...payload('au1:reuse'), request_id: 'server_rid', risk_review: { CONDITION_NOT_STATED: { source_context: true, products: true } }, note: 'PREVIEW_REUSE_FROM:rca_9' };
+		const reuse = { class: 'C2', peer: { approval_id: 'rca_9', unit_key: 'au1:other', decision: 'APPROVED', created_at: '2026-11-01T00:00:00Z' }, offer, offer_blocked: null };
+		const summary = { classes: { C1: 1, C2: 2, C3: 3, C4: 4, C5: 5 }, one_click_candidates: 2, total_units: 15, decided_units: 1, preview_only: true };
+		const { calls } = setup(WRITE_ON, { reviewView: { 'au1:reuse': { ...REVIEW_VIEW, reuse } }, reuseSummary: summary });
+		expect(await screen.findByTestId('km-reuse-summary')).toHaveTextContent('한 번 클릭 후보 2건');
+		await openReference('km-flow-pending');
+		const review = await openReview('au1:reuse');
+		expect(within(review).getByTestId('km-flow-reuse')).toHaveTextContent('같은 내용이 다른 문장으로 이미 승인됨');
+		fireEvent.click(within(review).getByTestId('km-flow-reuse-submit'));
+		await screen.findByTestId('km-flow-flash');
+		expect(calls.map((c) => c.url)).toEqual([`${B}/claim-approvals/verify`, `${B}/claim-approvals`]);
+		expect(calls[0]!.body).toEqual(calls[1]!.body);
+		expect(calls[1]!.body).toMatchObject({ approval_unit_key: 'au1:reuse', note: 'PREVIEW_REUSE_FROM:rca_9', risk_review: offer.risk_review });
+		expect(calls[1]!.body.request_id).not.toBe('server_rid');
+	});
+
+	it('approves a pending unit from its list row with the admin ticks, without opening the review', async () => {
+		const quick = {
+			aspects: ['RATIO'], values: ['RATIO=5:5'], condition_status: 'NOT_STATED', result_colors: [], approvable: true,
+			payload: payload('au1:reuse'), confirmations: REUSE.confirmations, expression: null, bundle: { claims_in_record: 3, source_replies: 3 },
+			reuse: { class: 'C5', peer: null, offer: null, offer_blocked: null },
+			evidence_types: ['OFFICIAL_K2'], machine: { products: 'CONFIRMED', official_values: 'EXACT_MATCH', conflict: 'NONE' }, simple_ok: true,
+		};
+		const summary = { classes: { C1: 0, C2: 0, C3: 0, C4: 0, C5: 15 }, one_click_candidates: 0, total_units: 15, decided_units: 0, preview_only: true };
+		const { calls } = setup(WRITE_ON, { reuseSummary: summary, rowOver: { quick } });
+		expect(await screen.findByTestId('km-quick-note')).toBeInTheDocument();
+		const row = (await screen.findAllByTestId('km-flow-row'))[0]!;
+		expect(screen.getByRole('heading', { name: '자동 검증 통과 · 관리자 승인 대기' })).toBeInTheDocument();
+		expect(within(row).getByTestId('km-quick-facts')).toHaveTextContent('조건');
+		expect(within(row).getByTestId('km-quick-facts')).toHaveTextContent('간편 승인 가능');
+		expect(within(row).getByTestId('km-quick-machine')).toHaveTextContent('기계 검증 결과 (체크 없음): 제품 일치');
+		expect(within(row).queryByRole('checkbox', { name: '모두 확인' })).not.toBeInTheDocument();
+		const approve = within(row).getByTestId('km-quick-approve');
+		const boxes = within(row).getAllByRole('checkbox');
+		expect(boxes).toHaveLength(2);
+		fireEvent.click(boxes[0]!);
+		expect(approve).toBeDisabled();
+		fireEvent.click(boxes[1]!);
+		expect(approve).toBeEnabled();
+		fireEvent.click(approve);
+		expect(await screen.findByTestId('km-flow-flash')).toHaveTextContent('승인되었습니다');
+		expect(screen.queryByTestId('km-flow-review')).not.toBeInTheDocument();
+		expect(calls.map((c) => c.url)).toEqual([`${B}/claim-approvals/verify`, `${B}/claim-approvals`]);
+		expect(calls[1]!.body).toMatchObject({ approval_unit_key: 'au1:reuse', decision: 'APPROVED' });
+		expect(calls[1]!.body.risk_review).toEqual({ CONDITION_NOT_STATED: { source_context: true, products: true } });
+	});
+
+	it('explains why a same-fact unit cannot be reused and keeps the normal ticks', async () => {
+		const reuse = { class: 'C1', peer: { approval_id: 'rca_9', unit_key: 'au1:other', decision: 'APPROVED_WITH_LIMIT', created_at: null }, offer: null, offer_blocked: 'EARLIER_APPROVAL_LIMITED' };
+		setup(WRITE_ON, { reviewView: { 'au1:reuse': { ...REVIEW_VIEW, reuse } } });
+		await openReference('km-flow-pending');
+		const review = await openReview('au1:reuse');
+		expect(within(review).getByTestId('km-flow-reuse-blocked')).toHaveTextContent('기존 승인이 제한 승인이거나 범위가 좁음');
+		expect(within(review).queryByTestId('km-flow-reuse-submit')).not.toBeInTheDocument();
+		expect(within(review).getAllByRole('checkbox')).toHaveLength(2);
+	});
+
+	it('shows conflicting originals, same-fact decisions and why a person must decide, without internal keys', async () => {
+		setup(WRITE_OFF, {
+			reviewView: { 'au1:judge': CONFLICT_VIEW },
+			unitOver: { 'au1:judge': { unit: { ...unit('au1:judge'), conflict_status: 'CONFLICT_CANDIDATE', conflict_peer_count: 4 } } },
+		});
+		const review = await openReview('au1:judge');
+		const conflict = within(review).getByTestId('km-flow-conflict');
+		expect(conflict).toHaveTextContent('값이나 결과 색상이 다른 지식이 4건');
+		expect(conflict).toHaveTextContent('답글이 많은 순서로 1건만');
+		expect(within(conflict).getAllByTestId('km-flow-conflict-peer')).toHaveLength(1);
+		expect(conflict).toHaveTextContent('레드와 브라운은 3:7로 섞어 주세요.');
+		expect(within(review).getByTestId('km-flow-machine-product')).toHaveTextContent('사람 확인 필요 — 답글들이 서로 다른 상품 페이지에서 옴');
+		expect(within(review).getByTestId('km-flow-official')).toHaveTextContent('일치로 보지 않음');
+		expect(within(review).getByTestId('km-flow-same-fact')).toHaveTextContent('같은 내용을 말하는 다른 지식 2건 — 저장된 판정 1건: 승인');
+		expect(within(review).getByTestId('km-flow-same-fact')).toHaveTextContent('옮기지 않습니다');
+		expect(within(review).getByTestId('km-flow-impact')).toHaveTextContent('다른 지식 2건은 이 판정에 포함되지 않습니다');
+		expect(within(review).getByTestId('km-flow-blocked')).toHaveTextContent('해결에 필요한 것:');
+		expect(within(review).getByTestId('km-flow-evidence-none')).toHaveTextContent('이유는 6단계');
+		expect(review.textContent).not.toMatch(/au1:|bg1:|K1|K2|N0/);
+	});
+
+	it('keeps the review usable when the server sends no comparison facts', async () => {
+		setup(WRITE_OFF, { noReviewView: true });
+		await openReference('km-flow-pending');
+		const review = await openReview('au1:reuse');
+		expect(within(review).getByTestId('km-flow-official')).toHaveTextContent('확인 불가');
+		expect(within(review).getByTestId('km-flow-same-fact')).toHaveTextContent('확인 불가');
+		expect(within(review).getByTestId('km-flow-why')).toHaveTextContent('확인 불가');
+		expect(within(review).queryByTestId('km-flow-machine-product')).not.toBeInTheDocument();
+	});
+
+	it('browses held knowledge by cause groups as a list filter only, with no group decision', async () => {
+		const { gets, groupCalls } = setup(WRITE_ON);
+		const groups = await screen.findByTestId('km-flow-groups');
+		expect(groupCalls[0]).toMatchObject({ status: 'HOLD', hold_kind: 'NEEDS_JUDGEMENT' });
+		const chips = within(groups).getAllByTestId('km-flow-group');
+		expect(chips).toHaveLength(2);
+		expect(chips[0]).toHaveTextContent('헤나 염색제');
+		expect(chips[0]).toHaveTextContent('7건');
+		expect(chips[1]).toHaveTextContent('상품군 정보 없음');
+		expect(within(groups).getByRole('button', { name: '전체 10건' })).toHaveAttribute('aria-pressed', 'true');
+		expect(screen.getByTestId('km-flow-groups-note')).toHaveTextContent('판정은 지식마다 따로 합니다 (묶음 일괄 승인 없음)');
+		fireEvent.click(chips[1]!);
+		await waitFor(() => expect(gets.filter((g) => g.url === `${S}/board/items`).at(-1)?.params).toMatchObject({ hold_kind: 'NEEDS_JUDGEMENT', group: 'bg1:bbbb', offset: 0 }));
+		expect(await screen.findByText('이 상태의 지식이 없습니다.')).toBeInTheDocument();
+		fireEvent.click(within(groups).getByRole('button', { name: '전체 10건' }));
+		expect(await screen.findAllByTestId('km-flow-row')).toHaveLength(1);
+		expect(gets.filter((g) => g.url === `${S}/board/items`).at(-1)?.params).not.toHaveProperty('group');
+		expect(screen.queryByRole('button', { name: /일괄/ })).not.toBeInTheDocument();
+		expect(screen.getByTestId('km-flow').textContent).not.toMatch(/bg1:/);
+		fireEvent.click(within(screen.getByRole('group', { name: '보류 종류' })).getByRole('button', { name: '관리자 보류' }));
+		await waitFor(() => expect(screen.queryByTestId('km-flow-groups')).not.toBeInTheDocument());
+		expect(groupCalls.some((p) => p.hold_kind === 'ADMIN_HOLD')).toBe(false);
 	});
 
 	it('refetches the board under the new identity when the signed-in user changes', async () => {

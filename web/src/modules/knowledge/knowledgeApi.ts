@@ -869,6 +869,8 @@ export type SimpleConfirmations = {
 	risk_review: Record<string, string[]>;
 	expression_choice: boolean;
 	groups?: ConfirmationGroup[];
+	/** Isolated preview only: items settled by the machine product check instead of a tick. */
+	machine_confirmed?: string[];
 };
 
 export type BundlePreview = {
@@ -1003,11 +1005,37 @@ export type BoardClass = {
 	families_mixed: boolean;
 };
 
-export type BoardItem = SimpleQueueItem & { status: BoardStatus; hold_kind: HoldKind | null; source_replies: number; board_class?: BoardClass | null };
+export type BoardItem = SimpleQueueItem & {
+	status: BoardStatus;
+	hold_kind: HoldKind | null;
+	source_replies: number;
+	board_class?: BoardClass | null;
+	quick?: QuickRow;
+};
+
+/** Isolated preview only: list-row facts and the unchanged save body for deciding a pending unit from the list. */
+export type QuickRow = {
+	aspects: string[];
+	values: string[];
+	condition_status: string | null;
+	result_colors: string[];
+	approvable: boolean;
+	payload?: Record<string, unknown> & { decision: string };
+	confirmations?: SimpleConfirmations;
+	expression?: { modality: string; assertion_role: string } | null;
+	bundle?: { claims_in_record: number; source_replies: number } | null;
+	evidence_types?: string[];
+	/** Machine results shown instead of ticks; never recorded as an admin confirmation. */
+	machine?: { products: 'CONFIRMED' | 'NEEDS_PERSON'; official_values: MachineOfficialCheck['verdict']; conflict: 'NONE' | 'CANDIDATE' };
+	/** Product, official value and conflict checks all passed (display class only; the server still verifies the save). */
+	simple_ok?: boolean;
+	reuse?: ReuseOffer;
+};
 
 export type BoardList = {
 	status: BoardStatus;
 	hold_kind: HoldKind | null;
+	group?: string | null;
 	total: number | null;
 	offset: number;
 	limit: number;
@@ -1017,7 +1045,97 @@ export type BoardList = {
 	write_target?: WriteTarget;
 };
 
-export type BoardUnit = SimpleReviewUnit & { board?: { status: BoardStatus; hold_kind: HoldKind | null; decisions_known: boolean } };
+/** Read-only facts for the review card. Machine checks are shown beside the ticks and never replace one. */
+export type MachineProductCheck = { verdict: 'CONFIRMED' | 'NEEDS_PERSON'; reasons: string[]; listing_ids: string[] };
+export type MachineOfficialCheck = {
+	verdict: 'EXACT_MATCH' | 'DIFFERS' | 'NOT_COMPARABLE' | 'NO_VALUE';
+	entries: { source_id: string; entry_key: string; aspects: string[] }[];
+	differing: { value: string; entries: Record<string, string[]> }[];
+};
+export type ConflictPeer = {
+	unit_key: string;
+	products: string[] | null;
+	condition_status: string | null;
+	values: string[] | null;
+	result_colors: string[] | null;
+	member_count: number;
+	excerpt: SourceExcerpt | null;
+};
+export type ReviewView = {
+	machine_checks: { products: MachineProductCheck; official_values: MachineOfficialCheck; replaces_admin_ticks: false };
+	review_codes: string[];
+	same_fact: {
+		units: number;
+		decisions_known: boolean;
+		decided: { unit_key: string; decision: string; created_at: string | null; state: string | null; products: string[] | null }[];
+		decided_total: number;
+	};
+	conflict_peers: { total: number; shown: ConflictPeer[] };
+	reuse?: ReuseOffer | null;
+};
+
+export type ReuseClass = 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
+/** Isolated preview only: an earlier unit-level approval of the same fact offered as a one-click save body. */
+export type ReuseOffer = {
+	class: ReuseClass;
+	peer: { approval_id: string; unit_key: string; decision: string; created_at: string | null } | null;
+	offer: Record<string, unknown> | null;
+	offer_blocked: string | null;
+};
+export type ReuseSummary = {
+	classes: Record<ReuseClass, number>;
+	one_click_candidates: number;
+	total_units: number;
+	decided_units: number;
+	preview_only: true;
+};
+
+export const REUSE_CLASS_LABELS: Record<ReuseClass, string> = {
+	C1: '같은 내용·같은 문장이 이미 승인됨',
+	C2: '같은 내용이 다른 문장으로 이미 승인됨',
+	C3: '같은 제품·주장 종류의 다른 값이 승인됨 (참고만)',
+	C4: '같은 내용이 보류·제외·철회됨',
+	C5: '비교할 기존 승인 없음',
+};
+export const REUSE_BLOCKED_LABELS: Record<string, string> = {
+	ALREADY_DECIDED: '이미 판정된 지식',
+	NEEDS_DETAILED_REVIEW: '서버 판정상 상세 검토 필요',
+	EARLIER_APPROVAL_LIMITED: '기존 승인이 제한 승인이거나 범위가 좁음',
+	EARLIER_TICKS_DO_NOT_COVER: '기존 승인에서 확인한 항목이 이 지식의 확인 항목을 모두 덮지 않음',
+	EXPRESSION_NOT_DECIDED: '기존 승인의 표현 범위가 정해지지 않음',
+	EXPRESSION_DIFFERS: '기존 승인과 표현 강도가 다름',
+	EVIDENCE_DIFFERS: '기존 승인과 근거가 다름',
+	EVIDENCE_MISSING: '근거 부족',
+	CONFLICT_CANDIDATE: '값이 다른 답글이 있음',
+	OWNER_DECISION_HOLD: '책임자 결정 보류 범위',
+	PRODUCT_NOT_CONFIRMED: '제품이 자동으로 확정되지 않음',
+};
+
+export type BoardUnit = SimpleReviewUnit & {
+	board?: { status: BoardStatus; hold_kind: HoldKind | null; decisions_known: boolean };
+	review_view?: ReviewView;
+};
+
+/** Browsing group of held units (cause · product family · claim type). A list filter only; no group decision. */
+export type BoardGroup = { group_key: string; cause: string; families: string[]; claim_type: string | null; units: number; claims: number };
+export type BoardGroupList = { status: BoardStatus; hold_kind: HoldKind; total_groups: number; total_units: number; groups: BoardGroup[]; group_decision: false };
+
+export const MACHINE_PRODUCT_REASON_LABELS: Record<string, string> = {
+	SCOPE_FAMILY_ONLY: '판매 상품군만 확인됨',
+	SCOPE_UNRESOLVED: '판매 상품을 확정하지 못함',
+	SCOPE_NONE: '상품 페이지 정보 없음',
+	PRODUCT_NOT_SPECIFIC: '특정 제품이 아님',
+	MULTIPLE_LISTING_CANDIDATES: '상품 페이지 후보가 여러 개',
+	MEMBERS_FROM_DIFFERENT_LISTINGS: '답글들이 서로 다른 상품 페이지에서 옴',
+	TEXT_PRODUCTS_DIFFER_FROM_SCOPE: '문장 속 제품과 상품 페이지 제품이 다름',
+	MEMBER_PRODUCT_DIFFERENCE: '답글마다 제품이 다름',
+};
+export const OFFICIAL_CHECK_LABELS: Record<MachineOfficialCheck['verdict'], string> = {
+	EXACT_MATCH: '공식 가이드에 같은 값이 그대로 적혀 있음',
+	DIFFERS: '공식 가이드 값과 다름',
+	NOT_COMPARABLE: '공식 가이드에서 같은 조건의 값을 찾지 못함 (일치로 보지 않음)',
+	NO_VALUE: '비교할 수치·값 없음',
+};
 
 /** A board list the admin can open: one server status, optionally narrowed to the given hold kinds. */
 export type FlowListSpec = { status: BoardStatus; holdKinds: HoldKind[] | null; title: string; desc: string };
@@ -1070,7 +1188,7 @@ export const FLOW_CARDS: { id: FlowCardId; label: string; help: string; list: Fl
 ];
 
 export const REFERENCE_LISTS: Record<'PENDING' | 'NON_CLAIM' | 'REVIEW_REQUIRED' | 'EXCLUDED', FlowListSpec> = {
-	PENDING: { status: 'PENDING', holdKinds: null, title: '자동 승인 가능 후보 — 관리자 결정 없음 (참고)', desc: '서버 규칙상 승인 가능한 후보일 뿐 승인된 것이 아닙니다. 하나씩 승인하도록 요청하지 않습니다.' },
+	PENDING: { status: 'PENDING', holdKinds: null, title: '자동 검증 통과 · 관리자 승인 대기', desc: '서버 자동 검증을 통과했지만 아직 관리자가 승인하지 않은 지식입니다. 승인된 것이 아닙니다.' },
 	NON_CLAIM: {
 		status: 'HOLD',
 		holdKinds: ['NON_CLAIM'],
