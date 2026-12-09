@@ -1,7 +1,9 @@
 """Simple review V1: read-only triage over the unchanged claim-approval contract (TEST_ONLY K1/K2 fixtures)."""
 import unittest
+from unittest import mock
 
 import review_reply_knowledge_claim_approval as ca
+import review_reply_knowledge_conflict_check as cc
 import review_reply_knowledge_simple_review as sr
 from db import SessionLocal, engine
 from test_review_reply_knowledge_claim_approval import (
@@ -39,7 +41,15 @@ class SimpleReviewTest(ClaimApprovalApiBase):
         p["risk_review"] = {c: {i: True for i in items} for c, items in conf["risk_review"].items()}
         return p
 
+    def without_conflict(self):
+        """The 5:5 fixture unit has an unconditioned 3:7 peer that no guide entry states, so the conflict check holds
+        it; tests of the K2 save contract set the conflict result aside."""
+        p = mock.patch.object(sr.conflict_check, "assess", lambda ctx, unit: {"status": cc.NONE, "candidate": False, "peers": []})
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_official_entry_with_k2_is_reuse_and_saves_through_the_unchanged_contract(self):
+        self.without_conflict()
         self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
         s = self.unit(U_RATIO_5_5)["simple"]
         self.assertEqual(s["triage"], sr.REUSE, s)
@@ -92,6 +102,7 @@ class SimpleReviewTest(ClaimApprovalApiBase):
         self.assertEqual(s["total"], len(self.reg["units"]))
 
     def test_official_entry_is_never_linked_when_the_value_is_not_matched_exactly(self):
+        self.without_conflict()
         self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
         with SessionLocal() as db:
             ctx = ca.Context(db)
@@ -132,6 +143,7 @@ class SimpleReviewTest(ClaimApprovalApiBase):
         self.assertNotIn(U_RATIO_5_5, self.keys(sr.REUSE, "DECIDED"))
 
     def test_a_same_scope_claim_approval_is_kept_and_the_bulk_record_covers_every_member(self):
+        self.without_conflict()
         self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
         unit = self.reg["units"][U_RATIO_5_5]
         claim_ref = ca._member_ref(unit["members"][0])
@@ -154,6 +166,7 @@ class SimpleReviewTest(ClaimApprovalApiBase):
         self.assertIn(U_RATIO_5_5, self.keys(sr.REUSE, "DECIDED"))
 
     def test_members_that_differ_block_the_bulk_approval(self):
+        self.without_conflict()
         self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
         unit = self.reg["units"][U_RATIO_5_5]
         m0 = unit["members"][0]
@@ -235,12 +248,86 @@ class SimpleReviewTest(ClaimApprovalApiBase):
         self.assertNotIn("combined:evidence_basis", mixed_by)
 
     def test_dry_run_assumption_is_not_stored(self):
+        self.without_conflict()
         self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
         with SessionLocal() as db:
             ctx = ca.Context(db)
             t = sr.triage_unit(ctx, self.reg["units"][U_RATIO_5_5], ca.load_records(db))
         self.assertNotIn("risk_review", t["payload"])
         self.assertNotIn("expert_review", t["payload"])
+
+    def test_a_linked_official_entry_does_not_skip_the_conflict_check(self):
+        self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            t = sr.triage_unit(ctx, self.reg["units"][U_RATIO_5_5], ca.load_records(db))
+        self.assertEqual(t["triage"], sr.DETAILED)
+        self.assertTrue(set(t["reasons"]) & {sr.R_CONFLICT_CANDIDATE, sr.R_CONFLICT_SUBSTANTIVE}, t["reasons"])
+        self.assertIsNone(t["payload"])
+        self.assertEqual([e["entry_key"] for e in t["linked_evidence"]], ["html:ratio:red_brown"])
+        self.assertTrue(t["conflict"]["candidate"])
+        self.assertIn(t["conflict"]["status"], cc.BLOCKING)
+
+    def test_a_peer_ratio_written_in_a_usable_guide_entry_is_an_official_variant(self):
+        self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
+        self.k2("html:ratio:natural_brown", [L_RED, L_BROWN])
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            peers = cc.assess(ctx, self.reg["units"][U_RATIO_5_5])["peers"]
+        by_value = {tuple(p["values"]): p for p in peers}
+        self.assertEqual(by_value[("RED:BROWN=1:4",)]["basis"], "OFFICIAL_VARIANT")
+        self.assertEqual(by_value[("RED:BROWN=1:4",)]["status"], cc.PEER_AGREES)
+        self.assertIn(by_value[("RED:BROWN=3:7",)]["status"], cc.BLOCKING)
+
+    def test_value_roles_read_the_wording_next_to_the_number(self):
+        self.assertEqual(cc.value_roles("HOURS=48", ["레드로 염색하신 후 48시간 안에 해주셔야 진한 갈색으로"]), [cc.ROLE_INTERVAL_WINDOW])
+        self.assertEqual(cc.value_roles("HOURS=4", ["레드 2시간 후 바로 브라운 2시간까지, 총 4시간 동안"]), [cc.ROLE_TOTAL])
+        self.assertEqual(cc.value_roles("DAYS=2-3", ["색상은 2~3일 정도 자리를 잡고 연하시면"]), [cc.ROLE_SETTLING])
+        self.assertEqual(cc.value_roles("HOURS=3", ["그 후에 브라운 2시간~길게는 3시간까지"]), [cc.ROLE_SAME_KIND])
+        self.assertEqual(cc.value_roles("HOURS=48", ["48시간 안에 하시고, 48시간 두셔도 됩니다"]), [cc.ROLE_INTERVAL_WINDOW, cc.ROLE_SAME_KIND])
+        self.assertIsNone(cc.value_roles("HOURS=2-3", ["2시간~길게는 3시간"]))
+        self.assertIsNone(cc.value_pattern("RED:BROWN=1:4"))
+
+    def duration_pair(self, peer_values, peer_text):
+        base = self.reg["units"][U_RATIO_5_5]
+        m0 = base["members"][0]
+        unit = dict(base, unit_key="uA", claim_type="USAGE_DURATION", aspects=["DURATION"], values=["HOURS=2"],
+                    conflict_status="CONFLICT_CANDIDATE", conflict_topic_key="t:test")
+        peer = dict(unit, unit_key="uB", values=peer_values, members=[dict(m0, knowledge_id="kB")])
+        texts = {ca._member_ref(m): {"status": "OK", "text": peer_text} for m in peer["members"]}
+        return unit, peer, texts
+
+    def conflict_of(self, unit, peer, texts):
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            ctx.registry = dict(ctx.registry, units={"uA": unit, "uB": peer})
+            with mock.patch.object(ca, "source_excerpts", lambda db, members: {k: v for k, v in texts.items()}):
+                return cc.assess(ctx, unit)
+
+    def test_only_a_same_kind_differing_value_is_a_substantive_conflict(self):
+        unit, peer, texts = self.duration_pair(["HOURS=48"], "레드 후 최대 48시간 안에 해주셔야 브라운이 본연의 색을")
+        self.assertEqual(self.conflict_of(unit, peer, texts)["status"], cc.NOT_SUBSTANTIVE)
+        unit, peer, texts = self.duration_pair(["HOURS=2", "HOURS=3"], "레드 2시간~길게는 3시간까지")
+        self.assertEqual(self.conflict_of(unit, peer, texts)["status"], cc.SUBSTANTIVE)
+        unit, peer, texts = self.duration_pair(["HOURS=3"], "레드 2시간~길게는 3시간까지")
+        self.assertEqual(self.conflict_of(unit, peer, {})["status"], cc.UNVERIFIED)
+        self.assertEqual(self.conflict_of(dict(unit, conflict_status="NONE"), peer, texts)["status"], cc.NONE)
+
+    def test_an_unextracted_result_color_is_held_apart_from_the_linked_aspects(self):
+        self.without_conflict()
+        self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
+        unit = self.reg["units"][U_RATIO_5_5]
+        colored = {ca._member_ref(m): {"status": "OK", "text": "섞어 쓰시면 진한 갈색으로 염색이 잘 되실 거 같습니다"} for m in unit["members"][:1]}
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            records = ca.load_records(db)
+            self.assertEqual(sr.triage_unit(ctx, unit, records)["triage"], sr.REUSE)
+            with mock.patch.object(ca, "source_excerpts", lambda db, members: colored):
+                t = sr.triage_unit(ctx, unit, records)
+        self.assertEqual((t["triage"], t["reasons"]), (sr.DETAILED, [sr.R_UNEXTRACTED_COLOR]))
+        self.assertEqual(t["separate_review"], {"claim": "RESULT_COLOR", "member_refs": list(colored)})
+        self.assertEqual([e["entry_key"] for e in t["linked_evidence"]], ["html:ratio:red_brown"])
+        self.assertIsNone(t["payload"])
 
 
 class BoardTest(ClaimApprovalApiBase):
@@ -353,6 +440,138 @@ class BoardTest(ClaimApprovalApiBase):
             self.assertEqual(self.client.get(BASE + path).status_code, 401, path)
         for params in ({"status": "X"}, {"status": sr.ST_PENDING, "hold_kind": sr.HOLD_ADMIN}, {"status": sr.ST_HOLD, "hold_kind": "X"}):
             self.assertEqual(self.client.get(f"{BASE}/board/items", params=params, headers=ADMIN).status_code, 400, params)
+
+
+class BoardGroupTest(ClaimApprovalApiBase):
+    """Held units browsed by cause / product family / claim type: a list filter only, never a group decision."""
+
+    items = BoardTest.items
+
+    def groups(self, hold_kind):
+        r = self.client.get(f"{BASE}/board/groups", params={"hold_kind": hold_kind, "limit": 200}, headers=ADMIN)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_groups_partition_each_held_list_and_filter_it_exactly(self):
+        before = self.records()
+        for kind in (sr.HOLD_SCOPE, sr.HOLD_JUDGEMENT, sr.HOLD_BLOCKED, sr.HOLD_NON_CLAIM):
+            g = self.groups(kind)
+            listed = self.items(sr.ST_HOLD, kind)
+            self.assertFalse(g["group_decision"])
+            self.assertEqual(g["total_units"], listed["total"], kind)
+            self.assertEqual(len({x["group_key"] for x in g["groups"]}), g["total_groups"], kind)
+            filtered_total = 0
+            for grp in g["groups"]:
+                r = self.client.get(f"{BASE}/board/items", headers=ADMIN,
+                                    params={"status": sr.ST_HOLD, "hold_kind": kind, "group": grp["group_key"], "limit": 100})
+                self.assertEqual(r.status_code, 200, r.text)
+                body = r.json()
+                self.assertEqual(body["total"], grp["units"], grp)
+                for i in body["items"]:
+                    self.assertEqual(i["hold_kind"], kind)
+                    self.assertEqual(sr.board_group(i, kind)["group_key"], grp["group_key"])
+                    self.assertEqual(i["claim_type"], grp["claim_type"])
+                filtered_total += body["total"]
+            self.assertEqual(filtered_total, listed["total"], kind)
+        self.assertEqual(self.records(), before)
+
+    def test_unknown_group_lists_nothing_and_filters_are_checked(self):
+        r = self.client.get(f"{BASE}/board/items", headers=ADMIN, params={"status": sr.ST_HOLD, "hold_kind": sr.HOLD_SCOPE, "group": "bg1:none"})
+        self.assertEqual((r.status_code, r.json()["total"]), (200, 0))
+        for params in ({"status": sr.ST_PENDING, "hold_kind": sr.HOLD_SCOPE}, {"hold_kind": sr.HOLD_ADMIN}, {}, {"hold_kind": "X"}):
+            self.assertEqual(self.client.get(f"{BASE}/board/groups", params=params, headers=ADMIN).status_code, 400, params)
+        self.assertEqual(self.client.get(f"{BASE}/board/groups", params={"hold_kind": sr.HOLD_SCOPE}, headers=MARKETING).status_code, 403)
+        self.assertEqual(self.client.get(f"{BASE}/board/groups", params={"hold_kind": sr.HOLD_SCOPE}).status_code, 401)
+
+    def test_group_identity_is_cause_family_and_claim_type(self):
+        row = {"triage": sr.DETAILED, "reasons": [sr.R_LOCKED_ASPECT], "claim_type": "SAFETY_CAUTION",
+               "board_class": {"class": "SCOPE", "scope_basis": ["PRODUCT_FAMILY_ONLY"], "listing_families": {"FAM_HENNA_POWDER": 2}}}
+        g = sr.board_group(row, sr.HOLD_SCOPE)
+        self.assertEqual((g["cause"], g["families"], g["claim_type"]), ("PRODUCT_FAMILY_ONLY", ["FAM_HENNA_POWDER"], "SAFETY_CAUTION"))
+        for change in ({"claim_type": "OTHER_INFO"},
+                       {"board_class": dict(row["board_class"], listing_families={"FAM_HERB_HAIRPACK": 1})},
+                       {"board_class": dict(row["board_class"], scope_basis=["CONDITION_UNRESOLVED"])}):
+            self.assertNotEqual(sr.board_group(dict(row, **change), sr.HOLD_SCOPE)["group_key"], g["group_key"], change)
+
+
+class ReviewViewTest(ClaimApprovalApiBase):
+    """Review card facts: read-only, shown beside the unchanged ticks; machine checks never replace one."""
+
+    unit = SimpleReviewTest.unit
+
+    def test_unit_response_adds_read_only_facts_and_keeps_the_ticks_and_payload(self):
+        before = self.records()
+        body = self.unit(U_RATIO_5_5)
+        view = body["review_view"]
+        self.assertFalse(view["machine_checks"]["replaces_admin_ticks"])
+        self.assertIn(view["machine_checks"]["products"]["verdict"], (sr.MACHINE_CONFIRMED, sr.MACHINE_NEEDS_PERSON))
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            expected = sr.triage_unit(ctx, self.reg["units"][U_RATIO_5_5], ca.load_records(db))
+        self.assertEqual(body["simple"]["confirmations"], expected["confirmations"])
+        self.assertEqual(body["simple"]["payload"], expected["payload"])
+        self.assertEqual(self.records(), before)
+
+    def test_product_check_confirms_only_when_every_signal_agrees(self):
+        base = {"products": ["P_HENNA_RED"], "n0_products": ["P_HENNA_RED"],
+                "product_scope": {"status": "RESOLVED", "listing_ids": ["L_HENNA_SINGLE"], "listing_candidates": []},
+                "members": [{"listing_id": "L_HENNA_SINGLE"}, {"listing_id": "L_HENNA_SINGLE"}]}
+        self.assertEqual(sr.machine_product_check(base, [])["verdict"], sr.MACHINE_CONFIRMED)
+        cases = {
+            "SCOPE_FAMILY_ONLY": dict(base, product_scope=dict(base["product_scope"], status="FAMILY_ONLY")),
+            "PRODUCT_NOT_SPECIFIC": dict(base, products=["FAM_HENNA_POWDER"], n0_products=[]),
+            "MULTIPLE_LISTING_CANDIDATES": dict(base, product_scope=dict(base["product_scope"], listing_candidates=["a", "b"])),
+            "MEMBERS_FROM_DIFFERENT_LISTINGS": dict(base, members=[{"listing_id": "L_HENNA_SINGLE"}, {"listing_id": "L_HENNA_BUNDLE_2"}]),
+            "TEXT_PRODUCTS_DIFFER_FROM_SCOPE": dict(base, n0_products=["P_HENNA_BROWN"]),
+        }
+        for reason, unit in cases.items():
+            out = sr.machine_product_check(unit, [])
+            self.assertEqual(out["verdict"], sr.MACHINE_NEEDS_PERSON, reason)
+            self.assertIn(reason, out["reasons"], reason)
+        self.assertIn("MEMBER_PRODUCT_DIFFERENCE", sr.machine_product_check(base, ["PRODUCTS"])["reasons"])
+
+    def test_official_check_is_exact_only_when_the_value_is_written(self):
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            unit = self.reg["units"][U_RATIO_5_5]
+            self.assertEqual(sr.machine_official_check(ctx, unit)["verdict"], sr.OFFICIAL_EXACT)
+            self.assertEqual(sr.machine_official_check(ctx, dict(unit, values=[]))["verdict"], sr.OFFICIAL_NO_VALUE)
+            for change in ({"values": ["RATIO=1:9"]}, {"condition_key": "DYE_INSUFFICIENT"}, {"mode": "SEQUENTIAL"}):
+                self.assertNotEqual(sr.machine_official_check(ctx, dict(unit, **change))["verdict"], sr.OFFICIAL_EXACT, change)
+
+    def test_same_fact_lists_identical_signatures_and_their_unit_decisions_only(self):
+        self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
+        self.ok(self.body(U_RATIO_5_5, evidence=[self.official("html:ratio:red_brown", ["RATIO"])]))
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            records = ca.load_records(db)
+            unit = self.reg["units"][U_RATIO_5_5]
+            clone = dict(unit, unit_key="au1:clone")
+            ctx.registry = dict(ctx.registry, units=dict(ctx.registry["units"], **{"au1:clone": clone}))
+            seen = sr.same_fact_units(ctx, clone, records)
+            self.assertGreaterEqual(seen["units"], 1)
+            self.assertIn(U_RATIO_5_5, [d["unit_key"] for d in seen["decided"]])
+            self.assertTrue(seen["decisions_known"])
+            self.assertFalse(sr.same_fact_units(ctx, clone, None)["decisions_known"])
+            self.assertEqual(sr.same_fact_units(ctx, clone, None)["decided"], [])
+            other = dict(clone, unit_key="au1:other", values=["RATIO=1:9"])
+            self.assertNotIn(U_RATIO_5_5, [d["unit_key"] for d in sr.same_fact_units(ctx, other, records)["decided"]])
+
+    def test_conflict_peers_state_another_value_or_color(self):
+        conflicted = [u for u in self.reg["units"].values() if u.get("conflict_status") == "CONFLICT_CANDIDATE"]
+        self.assertTrue(conflicted)
+        with SessionLocal() as db:
+            ctx = ca.Context(db)
+            for unit in conflicted:
+                view = sr.conflict_peer_view(ctx, unit)
+                self.assertLessEqual(len(view["shown"]), sr.CONFLICT_PEERS_SHOWN)
+                for p in view["shown"]:
+                    peer = ctx.registry["units"][p["unit_key"]]
+                    self.assertEqual(peer["conflict_topic_key"], unit["conflict_topic_key"])
+                    self.assertNotEqual((set(peer.get("values") or []), set(peer.get("result_colors") or [])),
+                                        (set(unit.get("values") or []), set(unit.get("result_colors") or [])))
+            calm = dict(conflicted[0], conflict_status="NONE")
+            self.assertEqual(sr.conflict_peer_view(ctx, calm), {"total": 0, "shown": []})
 
 
 class AnalysisSnapshotTest(ClaimApprovalApiBase):
