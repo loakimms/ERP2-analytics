@@ -30,6 +30,7 @@ import {
 	type Indicator,
 	type UnifiedState,
 	type VersionCheck,
+	DATA_PRESENT_COMPLETE_TITLE,
 	MENU_SYNC_COMPLETE_TITLE,
 	menuSyncCompletion,
 	type MenuSyncReceipt,
@@ -2944,6 +2945,8 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			active: canCancelActiveTask || (!isCollectorTask && activeCollectionStatuses.has(latestStatus)),
 			hasPendingCollection: Boolean(pendingCollectionSummary),
 			hasCollectionError: hasCollectionStatusError,
+			dataOnlyRuntime: accessMode === 'local',
+			checkedThrough: task.pending_collection?.date_to || null,
 		});
 		const displayResultSummary = syncCompletion
 			? { tone: 'ok' as const, title: syncCompletion.title, detail: syncCompletion.detail }
@@ -2971,7 +2974,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			resultTitle: resultSummary.title,
 			hasPendingCollection: Boolean(pendingCollectionSummary),
 			hasCollectionError: hasCollectionStatusError,
-			menuSyncComplete: Boolean(syncCompletion),
+			menuSyncComplete: syncCompletion?.title || null,
 		});
 		return {
 			task,
@@ -3022,7 +3025,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				runtime: dashboardRuntime(view.task.source_type, view.task.preferred_runtime),
 				state: view.unified.state,
 				reason: view.unified.reason,
-				hasTodaySuccess: Boolean(view.task.latest_success_job) || view.unified.reason === MENU_SYNC_COMPLETE_TITLE,
+				hasTodaySuccess: Boolean(view.task.latest_success_job) || view.unified.reason === MENU_SYNC_COMPLETE_TITLE || view.unified.reason === DATA_PRESENT_COMPLETE_TITLE,
 			},
 		]),
 	);

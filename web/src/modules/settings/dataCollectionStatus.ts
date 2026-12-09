@@ -384,12 +384,21 @@ function formatKstHourMinute(ms: number): string {
 	return `${String(kst.getUTCHours()).padStart(2, '0')}:${String(kst.getUTCMinutes()).padStart(2, '0')}`;
 }
 
+export const DATA_PRESENT_COMPLETE_TITLE = '수집 완료 (데이터 확인)';
+
 export type MenuSyncCompletionInput = {
 	receipt?: MenuSyncReceipt | null;
 	latestStartedAt?: string | null;
 	active: boolean;
 	hasPendingCollection: boolean;
 	hasCollectionError: boolean;
+	/**
+	 * This screen reads a DB that does not collect on its own (local: data arrives through menu sync).
+	 * With no run today and no missing dates, the stored rows themselves count as collected.
+	 */
+	dataOnlyRuntime?: boolean;
+	/** Last date checked for missing rows (`pending_collection.date_to`). */
+	checkedThrough?: string | null;
 };
 
 /**
@@ -399,10 +408,17 @@ export type MenuSyncCompletionInput = {
  */
 export function menuSyncCompletion(input: MenuSyncCompletionInput): { title: string; detail: string } | null {
 	const receipt = input.receipt;
-	if (!receipt || input.active || input.hasPendingCollection || input.hasCollectionError) return null;
-	const syncedMs = parseApiUtcMs(receipt.synced_at);
-	if (!syncedMs) return null;
-	if (syncedMs <= parseApiUtcMs(input.latestStartedAt)) return null;
+	if (input.active || input.hasPendingCollection || input.hasCollectionError) return null;
+	const syncedMs = receipt ? parseApiUtcMs(receipt.synced_at) : 0;
+	if (!receipt || !syncedMs || syncedMs <= parseApiUtcMs(input.latestStartedAt)) {
+		const through = String(input.checkedThrough || '').trim();
+		// A run on this PC today always reports its own result, success or failure.
+		if (!input.dataOnlyRuntime || String(input.latestStartedAt || '').trim() || !through) return null;
+		return {
+			title: DATA_PRESENT_COMPLETE_TITLE,
+			detail: `${through}까지 빠진 날짜 없이 데이터가 있습니다. 이 PC는 직접 수집하지 않고 메뉴 동기화로 NAS 데이터를 받습니다.`,
+		};
+	}
 	const from = String(receipt.date_from || '').trim();
 	const to = String(receipt.date_to || '').trim();
 	const range = from && to ? (from === to ? from : `${from} ~ ${to}`) : '';
@@ -425,8 +441,8 @@ export type TaskStateInput = {
 	resultTitle: string;
 	hasPendingCollection?: boolean;
 	hasCollectionError?: boolean;
-	/** `menuSyncCompletion` matched: today's menu sync filled the data and is newer than the latest run. */
-	menuSyncComplete?: boolean;
+	/** Title from `menuSyncCompletion` when it matched (today's menu sync, or stored data on a data-only runtime). */
+	menuSyncComplete?: string | null;
 };
 
 export type TaskState = { state: UnifiedState; reason: string };
@@ -440,7 +456,7 @@ export function deriveTaskState(input: TaskStateInput): TaskState {
 		return input.queuedWithoutWorker ? { state: 'attention', reason: 'Worker 중지로 대기 중' } : { state: 'running', reason: '수집 중' };
 	}
 	if (input.menuSyncComplete && !input.hasPendingCollection && !input.hasCollectionError) {
-		return { state: 'complete', reason: MENU_SYNC_COMPLETE_TITLE };
+		return { state: 'complete', reason: input.menuSyncComplete };
 	}
 	const recovered = input.resultTitle === '이후 재수집 성공';
 	const completionTitle = input.resultTitle === '수집·저장 완료' || input.resultTitle === '수집 완료';

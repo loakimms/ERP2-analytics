@@ -6,6 +6,7 @@ import {
 	deriveCollectorOverview,
 	deriveTaskState,
 	deriveVersionCheck,
+	DATA_PRESENT_COMPLETE_TITLE,
 	MENU_SYNC_COMPLETE_TITLE,
 	menuSyncCompletion,
 	parseApiUtcMs,
@@ -275,13 +276,13 @@ describe('deriveTaskState', () => {
 	});
 
 	it('shows a newer menu sync with no missing dates as collected', () => {
-		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음', menuSyncComplete: true })).toEqual({
+		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음', menuSyncComplete: MENU_SYNC_COMPLETE_TITLE })).toEqual({
 			state: 'complete',
 			reason: MENU_SYNC_COMPLETE_TITLE,
 		});
-		expect(task({ latestStatus: 'PARTIAL', resultTone: 'warn', resultTitle: '추가 수집 필요', menuSyncComplete: true }).state).toBe('complete');
-		expect(task({ menuSyncComplete: true, hasPendingCollection: true }).state).toBe('attention');
-		expect(task({ menuSyncComplete: true, active: true }).state).toBe('running');
+		expect(task({ latestStatus: 'PARTIAL', resultTone: 'warn', resultTitle: '추가 수집 필요', menuSyncComplete: MENU_SYNC_COMPLETE_TITLE }).state).toBe('complete');
+		expect(task({ menuSyncComplete: MENU_SYNC_COMPLETE_TITLE, hasPendingCollection: true }).state).toBe('attention');
+		expect(task({ menuSyncComplete: MENU_SYNC_COMPLETE_TITLE, active: true }).state).toBe('running');
 	});
 });
 
@@ -305,6 +306,22 @@ describe('menuSyncCompletion', () => {
 		expect(menuSyncCompletion({ ...base, hasPendingCollection: true })).toBeNull();
 		expect(menuSyncCompletion({ ...base, hasCollectionError: true })).toBeNull();
 		expect(menuSyncCompletion({ ...base, receipt: null })).toBeNull();
+	});
+
+	it('treats stored data with no missing dates as collected on a data-only runtime', () => {
+		const local = { ...base, receipt: null, dataOnlyRuntime: true, checkedThrough: '2026-12-08' };
+		const result = menuSyncCompletion(local);
+		expect(result?.title).toBe(DATA_PRESENT_COMPLETE_TITLE);
+		expect(result?.detail).toContain('2026-12-08까지 빠진 날짜 없이');
+		expect(menuSyncCompletion({ ...local, dataOnlyRuntime: false })).toBeNull();
+		expect(menuSyncCompletion({ ...local, hasPendingCollection: true })).toBeNull();
+		expect(menuSyncCompletion({ ...local, checkedThrough: null })).toBeNull();
+		// A run on this PC today reports its own result instead.
+		expect(menuSyncCompletion({ ...local, latestStartedAt: '2026-12-09T01:00:00' })).toBeNull();
+		expect(task({ hasLatest: false, latestStatus: null, menuSyncComplete: DATA_PRESENT_COMPLETE_TITLE })).toEqual({
+			state: 'complete',
+			reason: DATA_PRESENT_COMPLETE_TITLE,
+		});
 	});
 
 	it('reads naive API timestamps as UTC', () => {
