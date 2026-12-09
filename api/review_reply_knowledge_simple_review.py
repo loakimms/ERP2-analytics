@@ -1249,10 +1249,108 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
             with _QUEUE_LOCK:
                 _QUEUE.update({"key": None, "rows": None, "triage": None})
             inbox.reset_cache()
+            import review_reply_knowledge_blocked as _blocked_mod
+            _blocked_mod.reset_cache()
         counts: dict[str, int] = {}
         for r in results:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
         return rk.private_view(request, response, {"results": results, "counts": counts})
+
+    # --- 막힌 지식 (Owner 2026-12-10): blocked units by group, approved with the admin's written reason ---
+    import review_reply_knowledge_blocked as blocked
+
+    def _blocked(ctx: ca.Context, records: list[dict] | None) -> list[dict]:
+        recs = records or []
+        return blocked.blocked_rows(ctx, recs, _inbox(ctx, recs), _queue_key(ctx, recs))
+
+    @app.get(base + "/inbox/blocked", response_model=dict)
+    def knowledge_inbox_blocked(request: Request, response: Response, db: Session = Depends(get_db_dep)):
+        require_reader(request)
+        ctx = _ctx(db)
+        rows = _blocked(ctx, load_records(db))
+        return rk.private_view(request, response, {"groups": blocked.group_summary(rows), "total": len(rows),
+                                                   "reason_min": ca.ADMIN_REASON_MIN, "save": _save_state(db)})
+
+    @app.get(base + "/inbox/blocked/items", response_model=dict)
+    def knowledge_inbox_blocked_items(request: Request, response: Response, db: Session = Depends(get_db_dep),
+                                      group: str = Query(...), offset: int = Query(0, ge=0),
+                                      limit: int = Query(50, ge=1, le=200)):
+        require_reader(request)
+        if group not in blocked.GROUPS:
+            raise HTTPException(status_code=400, detail="invalid_blocked_group")
+        ctx = _ctx(db)
+        rows = _blocked(ctx, load_records(db))
+        return rk.private_view(request, response, blocked.page(ctx, rows, group, offset, limit) | {"save": _save_state(db)})
+
+    @app.post(base + "/inbox/blocked/approve", response_model=dict)
+    def knowledge_inbox_blocked_approve(request: Request, response: Response, payload: dict = Body(default_factory=dict),
+                                        db: Session = Depends(get_db_dep)):
+        """Admin judgement approval of blocked units (one reason for the selected rows; a row whose approval needs the
+        admin's own sentence takes it from `statements`). Every unit goes through the single write path."""
+        require_reader(request)
+        keys = payload.get("unit_keys")
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys) or len(keys) > 200:
+            raise HTTPException(status_code=400, detail="unit_keys_required")
+        reason = str(payload.get("reason") or "").strip()
+        if len(reason) < ca.ADMIN_REASON_MIN:
+            raise HTTPException(status_code=400, detail={"code": "ADMIN_JUDGEMENT_REASON_REQUIRED", "min_chars": ca.ADMIN_REASON_MIN})
+        statements = payload.get("statements") if isinstance(payload.get("statements"), dict) else {}
+        note = str(payload.get("note") or "")
+        save = _save_state(db, fresh=True)
+        if not save["available"] or save_approval is None:
+            raise HTTPException(status_code=409, detail={"code": "INBOX_APPROVE_SAVE_NOT_AVAILABLE", "reason": save["reason"],
+                                                         "single_store": save["single_store"]})
+        ctx = _ctx(db)
+        records = load_records(db) or []
+        current = {r["unit_key"]: r for r in _blocked(ctx, records)}
+        claims = ca.admin_claims_index()
+        results = []
+        for key in dict.fromkeys(keys):
+            unit = ctx.registry["units"].get(key)
+            row = current.get(key)
+            if unit is None or row is None:
+                results.append({"unit_key": key, "status": "NOT_BLOCKED"})
+                continue
+            out = blocked.judgement_payload(ctx, unit, records, reason, str(statements.get(key) or ""),
+                                            [row["existing_code"]], claims, note)
+            if not out["ok"]:
+                results.append({"unit_key": key, "status": inbox.LIST_NOT_APPROVABLE, "code": out["code"], "detail": out["detail"]})
+                continue
+            try:
+                saved = save_approval(request, Response(), db, out["payload"])
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {"code": exc.detail}
+                if exc.status_code in (401, 403):
+                    raise
+                results.append({"unit_key": key, "status": "REJECTED", "code": detail.get("code"), "detail": detail.get("detail")})
+                continue
+            results.append({"unit_key": key, "status": "DUPLICATE" if saved.get("duplicate") else "SAVED"})
+        if any(r["status"] in ("SAVED", "DUPLICATE") for r in results):
+            with _QUEUE_LOCK:
+                _QUEUE.update({"key": None, "rows": None, "triage": None})
+            inbox.reset_cache()
+            blocked.reset_cache()
+        counts: dict[str, int] = {}
+        for r in results:
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+        return rk.private_view(request, response, {"results": results, "counts": counts})
+
+    def _warm_blocked() -> None:
+        import os as _os
+
+        if str(_os.getenv("ANALYTICS_TESTING") or "").strip():
+            return
+        try:
+            from db import SessionLocal
+
+            with SessionLocal() as db:
+                ctx = ca.Context(db)
+                if ctx.registry.get("available"):
+                    _blocked(ctx, load_records(db))
+        except Exception:
+            pass
+
+    threading.Thread(target=_warm_blocked, name="knowledge-blocked-warm", daemon=True).start()
 
     @app.get(base + "/reuse-summary", response_model=dict)
     def simple_review_reuse_summary(request: Request, response: Response, db: Session = Depends(get_db_dep)):

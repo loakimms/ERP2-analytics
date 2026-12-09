@@ -1145,3 +1145,9 @@
 .km-inbox-detail .km-muted { color: var(--km-text-2); }
 .km-inbox-peer-value { font-weight: 700; color: #fca5a5; }
 .km-inbox-statement textarea { width: 100%; min-width: 420px; }
+
+/* 막힌 지식 (Owner 2026-12-10) */
+.km-blocked-groups td .km-muted { font-size: 12px; margin-top: 2px; }
+.km-blocked-rows { margin-top: 16px; }
+.km-blocked-decide { margin: 8px 0 12px; }
+.km-blocked-source-text { white-space: pre-wrap; margin: 0; }

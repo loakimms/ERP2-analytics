@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { KmBadge, KmNotice, KmResource } from './KnowledgeCommon';
+import { KnowledgeBlockedView } from './KnowledgeBlockedView';
 import { aspectText, valueText } from './KnowledgeSimpleReviewView';
 import {
 	INBOX_ADMIN_BLOCK_TEXT,
@@ -50,7 +51,7 @@ function Points({ points }: { points: string[] }) {
  * demand and approves from the list. Saving goes only to the NAS approval store. */
 export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: KnowledgePost }): JSX.Element {
 	const summary = useKnowledgeResource<InboxSummary>(get, INBOX);
-	const [lane, setLane] = useState<InboxLane>('CONFLICT');
+	const [lane, setLane] = useState<InboxLane | 'BLOCKED'>('CONFLICT');
 	const [offset, setOffset] = useState(0);
 	return (
 		<section className="km-inbox" data-testid="km-inbox">
@@ -80,7 +81,21 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 									{l.label} <strong>{fmt(s.lane_sentences?.[l.id] ?? null)}</strong>
 								</button>
 							))}
+							<button
+								type="button"
+								role="tab"
+								aria-selected={lane === 'BLOCKED'}
+								className={`km-inbox-tab${lane === 'BLOCKED' ? ' is-selected' : ''}`}
+								data-testid="km-inbox-tab-BLOCKED"
+								onClick={() => setLane('BLOCKED')}
+							>
+								막힌 지식 (이유 입력 승인)
+							</button>
 						</div>
+						{lane === 'BLOCKED' ? (
+							<KnowledgeBlockedView get={get} post={post} onSaved={summary.reload} />
+						) : (
+							<>
 						{!s.save.available ? (
 							<KmNotice tone="muted" title={INBOX_SAVE_REASON_TEXT} testId="km-inbox-save-off">
 								이 화면에서는 내용 확인과 선택까지 할 수 있습니다. 승인 기록은 NAS 운영 저장소 한 곳에만 저장되며, 여기서 누른 승인은 저장되지 않습니다.
@@ -91,6 +106,8 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 							{lane !== 'NOT_KNOWLEDGE' ? ' 목록에서 승인하면 그 지식의 확인 항목(위험 표현·전문 내용)을 관리자가 모두 확인한 것으로 기록됩니다.' : ''}
 						</p>
 						<LaneList key={`${lane}:${offset}`} get={get} post={post} lane={lane} offset={offset} setOffset={setOffset} onSaved={summary.reload} />
+							</>
+						)}
 					</>
 				)}
 			</KmResource>

@@ -750,6 +750,7 @@ export const EVIDENCE_TYPE_LABELS: Record<string, string> = {
 	OFFICIAL_K2: '공식 가이드',
 	OWNER_K1: '소유자 결정',
 	EXPERT_PRACTICE: '실무 근거(관리자 확인)',
+	ADMIN_JUDGEMENT: '관리자 판단(승인 이유 기록)',
 };
 
 export const REVIEWER_ROLE_LABELS: Record<string, string> = { super_admin: '최고 관리자', ops_admin: '운영 관리자' };
@@ -1426,3 +1427,57 @@ export const INBOX_POINT_LABELS: Record<string, string> = {
 	STOP_GUIDANCE_NARROWED: '사용 중단 안내 축소',
 };
 export const INBOX_SAVE_REASON_TEXT = '승인 저장은 NAS에서만 됩니다';
+
+// 막힌 지식 (Owner 2026-12-10): blocked knowledge by group, approved with the admin's written reason.
+export type BlockedGroup = {
+	group: string;
+	label: string;
+	admin_reason_allowed: boolean;
+	units: number;
+	replies: number;
+	approvable_units: number;
+	approvable_replies: number;
+};
+export type BlockedSummary = { groups: BlockedGroup[]; total: number; reason_min: number; save: InboxSave };
+export type BlockedRow = {
+	unit_key: string;
+	group: string;
+	existing_code: string;
+	judgement_ok: boolean;
+	judgement_code: string | null;
+	approved_aspects: string[];
+	held_aspects: string[];
+	needs_statement: boolean;
+	products: string[];
+	claim_type: string | null;
+	aspects: string[];
+	replies: number;
+	statement: string | null;
+	text: string | null;
+};
+export type BlockedItems = { group: string; label: string; total: number; offset: number; limit: number; items: BlockedRow[]; save: InboxSave };
+export const BLOCKED_GROUP_HELP: Record<string, string> = {
+	PRODUCT_UNRESOLVED: '여러 제품을 함께 말하거나 제품명이 없어 어느 제품 지식인지 자동으로 정할 수 없습니다. 원문을 읽고 맞는 내용이면 이유를 적어 승인합니다.',
+	CONDITION_UNRESOLVED: '답글 앞뒤 문맥의 조건(모발 상태·원하는 색 등)을 자동으로 붙이지 못했습니다. 조건 없이도 맞는 말인지 확인합니다.',
+	BUNDLE_MEMBERS_DIFFER: '같은 문장으로 묶인 답글들의 조건·제품·역할이 조금씩 다릅니다. 함께 승인해도 되는지 확인합니다.',
+	N0_RELATION_UNCONFIRMED: '자동 분해 결과와 관리자 분해 결과의 관계를 확인하지 못했습니다.',
+	AUTHOR_UNVERIFIED: '답글 작성자(회사 답글 여부)를 확인하지 못해 실무 근거로 자동 인정하지 않았습니다.',
+	OWNER_DECISION_SCOPE: '대표 결정이 아직 등록되지 않았거나 이 문장을 다 덮지 않습니다.',
+	NO_OFFICIAL_COLOR_OR_TIME: '결과 색상·사용 시간을 공식 사용법이나 대표 결정이 직접 확인하지 않습니다.',
+	OTHER_CHECK: '자동 확인에서 걸렸습니다. 원문을 보고 판단합니다.',
+	SAFETY_ASPECTS_HELD: '효능·신체 증상 같은 고위험 항목은 보류하고, 나머지만 관리자 문장으로 승인합니다.',
+	SAFETY_BLOCKED: '효능·안전 보장·신체 증상·인증 표현처럼 공식 근거나 대표 결정이 있어야 하는 내용입니다. 관리자 이유로는 승인하지 않습니다.',
+	OFFICIAL_CONFLICT: '표준 사용법 앱의 값과 다릅니다. 가이드를 고치거나 제외합니다.',
+	OWNER_DECISION_HOLD: '대표 결정이 보류 중인 내용(예: 브라운 단독 결과색)입니다.',
+	TRACE_INCOMPLETE: '원문 답글을 끝까지 추적할 수 없어 승인 기록을 남길 수 없습니다.',
+	APPROVAL_RECORD_CONFLICT: '이미 저장된 다른 승인 기록과 겹치거나 다릅니다.',
+};
+export const BLOCKED_REFUSAL_TEXT: Record<string, string> = {
+	ADMIN_JUDGEMENT_REASON_REQUIRED: '승인 이유가 짧습니다',
+	APPROVED_STATEMENT_REQUIRED: '보류 항목이 있어 승인 문장을 직접 써야 합니다',
+	SAFETY_ONLY: '안전 차단 항목만 있어 승인할 수 없습니다',
+	CLAIM_APPROVAL_CONFLICTS_OFFICIAL: '표준 사용법 앱과 값이 다릅니다',
+	OWNER_DECISION_HOLD: '대표 결정 보류 중입니다',
+	TRACE_INCOMPLETE: '원문 추적이 안 됩니다',
+	CLAIM_APPROVAL_REVISION_OUT_OF_SCOPE: '승인 문장에 승인하지 않는 내용(색상·값·범위 표현)이 들어 있습니다',
+};

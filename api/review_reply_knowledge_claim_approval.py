@@ -57,7 +57,17 @@ HOLD_REASONS = ("POLICY_NOT_REGISTERED", "PRODUCT_UNRESOLVED", "CONDITION_UNRESO
 EV_OFFICIAL = "OFFICIAL_K2"
 EV_OWNER = "OWNER_K1"
 EV_EXPERT = "EXPERT_PRACTICE"
-EVIDENCE_TYPES = (EV_OFFICIAL, EV_OWNER, EV_EXPERT)
+# Owner 2026-12-10 ("막힌 지식을 분류하고, 관리자가 내용을 확인한 뒤 승인 이유를 입력해 승인"): the admin's written
+# reason is the basis of an approval the evidence rules alone would not reach. It may stand in for a missing product /
+# condition resolution, an unconfirmed N0 relation, differing bundle members (without a riskier member), an unverified
+# reply author and an owner decision that is not registered or does not cover the statement. It never overrides a
+# safety block: AUTO_BLOCK aspects, high-risk aspects without an official/owner source, an owner hold (D07), a policy
+# conflict (reverse order), a conflict with the official guide, an untraceable bundle or another approved record.
+# (archived: EVIDENCE_TYPES = (EV_OFFICIAL, EV_OWNER, EV_EXPERT))
+EV_ADMIN = "ADMIN_JUDGEMENT"
+EVIDENCE_TYPES = (EV_OFFICIAL, EV_OWNER, EV_EXPERT, EV_ADMIN)
+ADMIN_REASON_MIN = 10
+JUDGEMENT_NEVER_DIFFERENCES = frozenset({"MEMBER_RISK", "TRACE"})
 EXPERT_REVIEW_ITEMS = ("basis", "consistency", "conflict", "safety")
 EXCLUSION_REASONS = ("NOT_PRODUCT_KNOWLEDGE", "CUSTOMER_EXPERIENCE_ONLY", "INCORRECT", "OUTSIDE_SCOPE", "DUPLICATE")
 # how the approved wording relates to the source: ORIGINAL = the claim as written (nothing typed), REVISED = a separate
@@ -897,6 +907,22 @@ def _validate_evidence_item(ctx: Context, unit: dict, item: dict, products: list
                                 {"policy_exception_replies": sum(1 for m in members if m["knowledge_id"] in excepted)})
         return {"type": EV_OWNER, "aspects": sorted(aspects), "question_id": qid, "decision_id": st["decision_id"],
                 "decision": st.get("decision"), "decision_products": st.get("products")}
+    if etype == EV_ADMIN:
+        reason = str(item.get("reason") or "").strip()
+        if len(reason) < ADMIN_REASON_MIN:
+            raise ApprovalError(400, "ADMIN_JUDGEMENT_REASON_REQUIRED", {"min_chars": ADMIN_REASON_MIN})
+        if not (member.get("answer_sha256") if member is not None else unit.get("group_trace_complete")):
+            raise ApprovalError(409, "TRACE_INCOMPLETE", {"n0_group_id": unit.get("n0_group_id")})
+        for qid in unit.get("policy_links") or []:
+            pinned = OWNER_DECISION_VALUES.get(qid)
+            conflicting = sorted(set(context_flags) & pinned["conflict_flags"]) if pinned else []
+            if conflicting:
+                raise ApprovalError(409, "CLAIM_APPROVAL_CONFLICTS_POLICY", {"policy_exceptions": conflicting})
+        conflicts = official_value_conflicts(ctx, unit, set(aspects), (member.get("condition") or {}).get("status") if member is not None else None)
+        if conflicts:
+            raise ApprovalError(409, "CLAIM_APPROVAL_CONFLICTS_OFFICIAL", conflicts)
+        codes = [str(c) for c in item.get("block_codes") or [] if isinstance(c, str)][:20]
+        return {"type": EV_ADMIN, "aspects": sorted(aspects), "reason": reason[:1000], "block_codes": codes}
     # EXPERT_PRACTICE
     if not (member.get("answer_sha256") if member is not None else unit.get("group_trace_complete")):
         raise ApprovalError(409, "EXPERT_TRACE_INCOMPLETE")
@@ -1155,9 +1181,14 @@ def validate_request(ctx: Context, payload: dict, *, records: list[dict]) -> dic
     members = [member] if member is not None else unit["members"]
     linked_q = None
     if decision in APPROVING:
+        raw_evidence = payload.get("evidence") if isinstance(payload.get("evidence"), list) else []
+        # Owner 2026-12-10: an admin judgement is the whole basis of its record (one item, the admin's reason)
+        judgement = any(isinstance(e, dict) and e.get("type") == EV_ADMIN for e in raw_evidence)
+        if judgement and len(raw_evidence) != 1:
+            raise ApprovalError(400, "ADMIN_JUDGEMENT_ONLY_EVIDENCE")
         if target == TARGET_UNIT and not unit.get("group_trace_complete"):
             raise ApprovalError(409, "TRACE_INCOMPLETE", {"n0_group_id": unit.get("n0_group_id"), "claim_target_allowed": True})
-        if target == TARGET_UNIT and unit.get("admin_relation_flags"):
+        if target == TARGET_UNIT and unit.get("admin_relation_flags") and not judgement:
             raise ApprovalError(409, "ADMIN_N0_RELATION_UNCONFIRMED", {"flags": unit["admin_relation_flags"], "claim_target_allowed": True})
         if target == TARGET_CLAIM and not member.get("answer_sha256"):
             raise ApprovalError(409, "CLAIM_TRACE_MISSING")
@@ -1167,14 +1198,14 @@ def validate_request(ctx: Context, payload: dict, *, records: list[dict]) -> dic
             import review_reply_knowledge_simple_review as simple_review
 
             differences = simple_review.member_differences(unit, admin_claims_index(), risk)
-            if differences:
+            if differences and not (judgement and not set(differences) & JUDGEMENT_NEVER_DIFFERENCES):
                 raise ApprovalError(409, "BUNDLE_MEMBERS_DIFFER", {"differences": differences, "claim_target_allowed": True})
             claim_level = simple_review.claim_level_records(records, unit["unit_key"])
             if any(not simple_review._same_as_bulk(r, unit) for r in claim_level):
                 raise ApprovalError(409, "CLAIM_DECISION_DIFFERS", {"claim_level_records": len(claim_level),
                                                                     "claim_target_allowed": True})
         hold_only = [c for c in risk["categories"] if c["level"] == risk_module.LEVEL_HOLD_ONLY and set(c["aspects"]) & set(approved)]
-        if hold_only:
+        if hold_only and not judgement:
             raise ApprovalError(409, "CLAIM_APPROVAL_HOLD_ONLY", [c["code"] for c in hold_only])
         if modality not in MODALITIES or role not in ROLES:
             raise ApprovalError(409, "EXPRESSION_SCOPE_UNSPECIFIED")
@@ -1234,7 +1265,8 @@ def validate_request(ctx: Context, payload: dict, *, records: list[dict]) -> dic
             raise ApprovalError(409, "CLAIM_APPROVAL_RISK_BLOCKED",
                                 [c["code"] for c in risk["categories"] if c["level"] == risk_module.LEVEL_AUTO_BLOCK and set(c["aspects"]) & blocked])
         high = risk_module.blocked_aspects(risk, risk_module.LEVEL_OWNER_OR_OFFICIAL) & set(approved)
-        expert_only = sorted(a for a in high if covered.get(a) == {EV_EXPERT})
+        # neither practice nor an admin judgement covers a high-risk aspect (archived: covered.get(a) == {EV_EXPERT})
+        expert_only = sorted(a for a in high if not covered.get(a, set()) & {EV_OFFICIAL, EV_OWNER})
         if expert_only:
             raise ApprovalError(409, "CLAIM_APPROVAL_HIGH_RISK_REQUIRES_OFFICIAL_OR_OWNER", expert_only)
         need_review = risk_module.review_required_codes(risk)
@@ -1262,6 +1294,8 @@ def validate_request(ctx: Context, payload: dict, *, records: list[dict]) -> dic
             if st["status"] == "REGISTRATION_HOLD":
                 if "RESULT_COLOR" in q_aspects or any(EV_OFFICIAL not in covered.get(a, set()) for a in q_aspects):
                     raise ApprovalError(409, "CLAIM_APPROVAL_IN_UNRESOLVED_POLICY_SCOPE", {"question_id": qid, "code": st["hold"]["code"]})
+            elif judgement:
+                pass  # Owner 2026-12-10: the admin's reason covers an unregistered / not covering owner decision
             elif st["status"] == "PENDING":
                 if any(EV_OFFICIAL not in covered.get(a, set()) for a in q_aspects):
                     raise ApprovalError(409, "CLAIM_APPROVAL_OUTSIDE_POLICY_SCOPE", {"question_id": qid})

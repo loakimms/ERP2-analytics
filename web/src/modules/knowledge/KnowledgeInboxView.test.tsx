@@ -50,6 +50,13 @@ function makeGet(save: InboxSave = SAVE_OFF, adminPlan?: unknown): KnowledgeGet 
 }
 
 describe('KnowledgeInboxView', () => {
+	it('has a blocked-knowledge tab (Owner 2026-12-10)', async () => {
+		render(<KnowledgeInboxView get={makeGet()} />);
+		fireEvent.click(await screen.findByTestId('km-inbox-tab-BLOCKED'));
+		expect(await screen.findByTestId('km-blocked')).toBeInTheDocument();
+		expect(screen.queryByTestId('km-inbox-table')).toBeNull();
+	});
+
 	it('opens on the conflict tab with the sentence itself and lane counts', async () => {
 		render(<KnowledgeInboxView get={makeGet()} />);
 		expect(await screen.findByText('레드 3 : 브라운 7 비율로 염색하시면 됩니다.')).toBeInTheDocument();

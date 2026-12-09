@@ -5,6 +5,14 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 00:50 · Claude Code · 막힌 지식 분석·분류 + 관리자 이유 입력 승인
+- 상태: 구현·시험·커밋·로컬 재빌드. NAS 미반영
+- 대표 결정(시작 전): 안전 차단 빼고 모두 이유 입력 승인, 막힌 이유 묶음 일괄 + 행별 제외, 분석→화면·저장 구현까지
+- 한 일: 근거 유형 `ADMIN_JUDGEMENT`(이유 10자 이상, 단독 근거) + 안전 규칙 유지, `review_reply_knowledge_blocked.py`(분류·계획·저장 요청), API `/inbox/blocked`·`/items`·`/approve`, 검토함 '막힌 지식' 탭(`KnowledgeBlockedView.tsx`)
+- 분석: 승인 가능 1,450묶음(답글 2,329), 안전 차단 1,758, 공식 값 충돌 27, 대표 보류 21, 추적 불가 7 → `docs/sujata-ai-knowledge/BLOCKED_KNOWLEDGE_ANALYSIS_20261210.md`
+- 검증: API 지식 시험 304 OK, vitest knowledge 87 OK, tsc OK
+- 참고: prettier 기본 설정이 KnowledgeInboxView.tsx 전체를 다시 써서, 커밋본 내용으로 되돌린 뒤 탭만 추가함
+
 ## 2026-12-10 00:20 · Claude Code · 대표 결정: 1~2일 후·48시간 이내도 같은 비교 시간
 - 상태: 커밋 `19f0403` 푸시, 로컬 재빌드·승격 완료(`analytics_20261210_001000`). NAS 미반영
 - 한 일: D12 간격 값 1~2일 추가, OTHER_INTERVAL 범위 제외 해제, 24·48시간은 "이내/후" 표현일 때만 간격 인정, REQUIRED는 "당일도 된다" 동반 시만, 준비 결정 예외 4→3(1~2일 답글 적용)
