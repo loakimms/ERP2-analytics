@@ -5,6 +5,17 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-09 14:35 · Claude Code · 로컬 수집 화면: 데이터가 있으면 수집 완료로 표시 + 재빌드
+- 상태: 로컬 재빌드·승격 완료 (`analytics_20261209_143318`, 14:33). NAS 미반영
+- 브랜치/커밋: `block-collection-sync-badge` `d03a0b4`
+- 한 일:
+  - 사용자 지적: 로컬 수집 화면이 모두 "미수집". 원인은 마지막 메뉴 동기화(11:37)가 동기화 기록 기능 재빌드(12:04) 이전이라 기록이 없고, 로컬은 수집을 끈 상태라 오늘 실행 기록도 없었기 때문
+  - 사용자 지시 "해당 날짜 데이터가 있으면 수집완료": 로컬 접속 화면에서 오늘 실행 기록이 없고 빠진 날짜·계산 오류·진행 중이 없으면 "수집 완료 (데이터 확인)"으로 표시(상단 집계 포함). NAS 화면 판정은 그대로
+  - 재빌드(사용자 승인 "재빌드 진행"): Candidate `analytics_20261209_143258`(`git archive d03a0b4`, 120408 대비 MODIFIED 3·UNEXPECTED 0) → DryRun CANDIDATE_ALLOWED → VERIFY PASS → 승격·기준 포인터 freeze(14:33:42)
+- 변경 파일: `web/src/modules/settings/dataCollectionStatus.ts`·`.test.ts`·`DataCollectionView.tsx`, `governance/RESOURCE_REGISTRY.json`, 이 로그
+- 검증: vitest settings 93건, `tsc --noEmit` 통과, 증거 3종 `143318`·gitSha `d03a0b4`. 화면은 로그인 필요로 직접 확인 못 함 → API 값으로 계산 시 21개 완료, 추가 수집 필요 3개(구매 키워드 12-07, 광고 성과(API) 12-08, 키워드 월검색량 12-09: 로컬 DB에 실제 누락)
+- 남은 문제 / 다음 작업: NAS 배포는 사용자가 "잠시"로 보류(배포 스크립트 분석부터 재개). 커밋 미푸시
+
 ## 2026-12-09 13:00 · Claude Code · 수집 화면: 메뉴 동기화로 받은 항목을 수집 완료로 표시
 - 상태: 로컬 재빌드·승격 완료 (`analytics_20261209_120408`, 12:04). NAS 미반영
 - 브랜치/커밋: `block-collection-sync-badge` (`canonical/main` `e58ceee`에서 분기). 지식사전 미커밋 작업은 `block-km-list-approval`에 WIP 커밋으로 보존
