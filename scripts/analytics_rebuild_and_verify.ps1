@@ -60,6 +60,30 @@ $baseline = Assert-CurrentProductionBaselineIntegrity -RepoRoot $repoRoot
 Assert-RuntimeComposeIsImageOnly -RepoRoot $repoRoot
 Write-Info ("CURRENT_PRODUCTION_BASELINE=" + $baseline.RuntimeTag + " manifest=" + $baseline.SourceManifestSha256)
 
+# Multi-agent guards (2026-12-10 사용자 지시: 같은 폴더에서 여러 Agent가 돌 때 재빌드가 서로의 변경을 지우지 않게)
+# 1) 실행 중인 로컬 이미지의 커밋(master lock ANALYTICS_GIT_SHA)이 후보 sourceCommit 안에 포함돼야 한다.
+#    다른 Agent가 반영한 커밋이 빠진 후보로 빌드하면 그 기능이 조용히 사라지므로 차단한다.
+# 2) 실제 재빌드는 한 번에 하나만: releases/_candidates/.rebuild-in-progress.lock 독점 핸들.
+function Assert-CandidateContainsRunningCommit([string] $Root, [string] $Snapshot) {
+  if (-not $Snapshot) { return }
+  $identity = Join-Path $Snapshot 'manifests\candidate-identity.json'
+  if (-not (Test-Path -LiteralPath $identity)) { throw ("HOLD_REBUILD_CANDIDATE_IDENTITY_MISSING: " + $identity) }
+  $sourceCommit = [string](Get-Content -LiteralPath $identity -Raw -Encoding UTF8 | ConvertFrom-Json).sourceCommit
+  $lockPath = Join-Path $Root 'docker\analytics.master.lock'
+  $running = ''
+  if (Test-Path -LiteralPath $lockPath) {
+    $line = Get-Content -LiteralPath $lockPath -Encoding UTF8 | Where-Object { $_ -match '^ANALYTICS_GIT_SHA=' } | Select-Object -First 1
+    if ($line) { $running = ($line -replace '^ANALYTICS_GIT_SHA=', '').Trim() }
+  }
+  if (-not $running -or -not $sourceCommit) { throw ("HOLD_REBUILD_LINEAGE_UNKNOWN: running=" + $running + " candidate=" + $sourceCommit) }
+  & git -C $Root merge-base --is-ancestor $running $sourceCommit 2>$null
+  if ($LASTEXITCODE -ne 0) {
+    throw ("HOLD_REBUILD_DROPS_RUNNING_COMMIT: running image commit " + $running + " is not in candidate " + $sourceCommit + ". Merge the other agent commit first and rebuild the candidate from that.")
+  }
+  Write-Info ("Lineage OK: running " + $running + " is contained in candidate " + $sourceCommit)
+}
+Assert-CandidateContainsRunningCommit -Root $repoRoot -Snapshot $CandidateSnapshot
+
 if ($DryRun) {
   Write-Info 'DryRun: Forward-Only gates only (no docker build, no promotion, no runtime tag change)'
   $gateResults = Invoke-ForwardOnlyDryRunGates -RepoRoot $repoRoot
@@ -93,6 +117,17 @@ if ($DryRun) {
   Write-Info 'DryRun gates PASS (actual Production rebuild=0)'
   exit 0
 }
+
+$rebuildLockPath = Join-Path $repoRoot 'releases\_candidates\.rebuild-in-progress.lock'
+try {
+  $script:rebuildLock = [IO.File]::Open($rebuildLockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+} catch {
+  throw ("HOLD_REBUILD_IN_PROGRESS: another rebuild holds " + $rebuildLockPath + ". Wait, then rebuild the candidate on top of its result.")
+}
+$lockInfo = [Text.Encoding]::UTF8.GetBytes(("pid=" + $PID + " started=" + (Get-Date -Format s) + " candidate=" + $CandidateSnapshot))
+$script:rebuildLock.SetLength(0); $script:rebuildLock.Write($lockInfo, 0, $lockInfo.Length); $script:rebuildLock.Flush()
+# 잠금을 잡은 뒤 계보를 다시 확인한다(대기 중 다른 Agent가 승격했을 수 있음).
+Assert-CandidateContainsRunningCommit -Root $repoRoot -Snapshot $CandidateSnapshot
 
 Write-Info 'Candidate Source Gate'
 Invoke-TimedStep 'Candidate Source Gate' {

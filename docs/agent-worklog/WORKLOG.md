@@ -5,6 +5,11 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 01:00 · Claude Code · 같은 폴더 여러 Agent 재빌드 보호
+- 사용자 지시: 같은 폴더에서 Agent 2개가 돌고 있으니 재빌드가 서로 문제를 만들지 않게
+- 한 일: `scripts/analytics_rebuild_and_verify.ps1`에 계보 검사(`HOLD_REBUILD_DROPS_RUNNING_COMMIT`)와 동시 재빌드 잠금(`HOLD_REBUILD_IN_PROGRESS`) 추가, 릴리스 폴더 사본(`D:\dev\ERP2-analytics-release-seo-20261130\scripts`)에도 같은 파일 복사. 규칙 `multi-agent-workspace-isolation.mdc`에 절 추가
+- 검증: 현재 커밋 후보 DryRun PASS(Lineage OK), 옛 커밋(19f0403) 후보는 HOLD, 잠금 이중 열기 차단 확인. 검증용 후보는 삭제
+
 ## 2026-12-10 02:30 · Claude Code · ERP 조회 API에 토글 판매처 추가 (대표 결정)
 - 상태: 구현·시험 완료, 커밋·푸시. 로컬 재빌드는 같은 폴더의 다른 에이전트 재빌드와 겹치지 않게 별도 진행. NAS 미반영
 - 결정: ERP 전송 = 스마트스토어 API + 쿠팡 판매자센터 + 토글 발송(스마트스토어·N배송·쿠팡·로켓그로스·로아글로벌·R)기타 미용실·24(연동x) 제외). Analytics 집계 범위는 그대로
