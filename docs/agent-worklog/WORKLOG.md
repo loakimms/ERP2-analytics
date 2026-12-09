@@ -5,6 +5,11 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 00:55 · Claude Code · 막힌 지식 로컬 저장 시험 환경
+- 상태: 기동 중(시험 끝나면 정리)
+- 한 일: 로컬 DB 복제 `analytics_isolated_test`(승인 테이블 생성), 시험 API `analytics-isotest-api`(127.0.0.1:5186, ISOLATED_TEST, 저장 켬), 시험 화면 `analytics-isotest-web`(127.0.0.1:5187). 표준 로컬(5188/5189)·운영 DB는 그대로
+- 정리 방법: `governance/RESOURCE_REGISTRY.json`의 "KM blocked local test" cleanup
+
 ## 2026-12-10 00:50 · Claude Code · 막힌 지식 분석·분류 + 관리자 이유 입력 승인
 - 상태: 커밋 `b80bf3f` 푸시, 로컬 재빌드·승격 완료(`analytics_20261210_004044`). NAS 미반영
 - 대표 결정(시작 전): 안전 차단 빼고 모두 이유 입력 승인, 막힌 이유 묶음 일괄 + 행별 제외, 분석→화면·저장 구현까지

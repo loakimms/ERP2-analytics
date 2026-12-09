@@ -190,6 +190,44 @@
                            },
     "blocks":  [
                    {
+                       "block": "KM blocked local test",
+                       "title": "막힌 지식 이유 입력 승인 로컬 저장 시험 (2026-12-10)",
+                       "status": "ACTIVE",
+                       "owner": "Claude Code",
+                       "resources": [
+                           {
+                               "kind": "postgres-database",
+                               "name": "analytics_isolated_test",
+                               "host": "analytics-master-db",
+                               "purpose": "로컬 analytics DB 복제본, 승인 테이블 생성(격리 시험 전용)",
+                               "status": "ACTIVE"
+                           },
+                           {
+                               "kind": "docker-container",
+                               "name": "analytics-isotest-api",
+                               "image": "analytics-analytics-api:analytics_20261210_004044",
+                               "ports": "127.0.0.1:5186",
+                               "purpose": "ANALYTICS_ENVIRONMENT=ISOLATED_TEST, 승인 저장 켬",
+                               "status": "ACTIVE"
+                           },
+                           {
+                               "kind": "docker-container",
+                               "name": "analytics-isotest-web",
+                               "image": "analytics-analytics-web:analytics_20261210_004044",
+                               "ports": "127.0.0.1:5187",
+                               "purpose": "시험 화면",
+                               "status": "ACTIVE"
+                           },
+                           {
+                               "kind": "docker-network",
+                               "name": "analytics_isotest",
+                               "purpose": "시험 화면→시험 API 연결",
+                               "status": "ACTIVE"
+                           }
+                       ],
+                       "cleanup": "docker rm -f analytics-isotest-web analytics-isotest-api; docker network rm analytics_isotest; DROP DATABASE analytics_isolated_test"
+                   },
+                   {
                        "block":  "Block I",
                        "title":  "Project Infrastructure \u0026 Lifecycle Normalization",
                        "status":  "CLOSED_WITH_RETENTION",
