@@ -5,6 +5,18 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-09 14:55 · Claude Code · NAS 배포 analytics_20261209_143318 (수집 화면 동기화·데이터 표시)
+- 상태: 완료 (NAS 143010 → 143318 FORWARD, 14:50:09)
+- 브랜치/커밋: `canonical/main` 빨리감기 `e58ceee` → `8e59d53`(배포 스크립트가 원본 커밋이 canonical/main에 있어야 진행), 이후 Hook 예외·이 기록까지 빨리감기. Hook 예외 `1543b01`
+- 한 일:
+  - 표준 배포 스크립트 `deploy-analytics-nas.ps1 -LocalRelease` 분석: 로컬 검증 이미지·canonical 원본 바이트 일치, NAS compose·승인 가이드 지문, 롤백 이미지·Firebase 관리자 env·DB 백업 필수, 배포 잠금, 전송 SHA-256·load 후·실행 컨테이너 확인, 실패 시 이미지·lock·compose 일괄 복구 → 문제 없음
+  - 사용자 승인으로 Hook 예외 추가: NAS 분석 운영 폴더 경로만 교차 프로젝트 차단에서 제외(그 상위 폴더 이름 때문에 오탐). Hook 시험 52건 PASS
+  - NAS DB 백업 `backups/analytics_nas_db_pre_143318_deploy_20261209_144333.dump` (437,395,348 bytes, sha256 a6197cb77a7b…, pg_restore 목차 617·TABLE DATA 105 = 실제 public 표 105, 복원 실행은 안 함). 배포 전 NAS 진행 중 수집 0건
+  - `-VerifyOnly` PASS → M2 배포 exit 0. 배포 기록 `releases\_nas_deploys\analytics_20261209_143318__20261209_145009.json`(운영 폴더)
+- 검증: NAS `/api/version` 143318·gitSha d03a0b4, 비교 CODE MATCH 0cda45be5403a6ca(737/737)·IMAGE MATCH(api 9/9, web 10/10)·POLICY DIFFERENT(의도, NAS 승인 가이드 06061354ddb3 읽기 전용)
+- 참고: Bash의 ssh는 사용자 폴더(한글) 문제로 "Host key verification failed"가 남. 저장 키와 실제 키는 동일. Windows OpenSSH(`C:\Windows\System32\OpenSSH\ssh.exe`)로는 정상. NAS 웹 포트는 6188
+- 남은 문제 / 다음 작업: 커밋 미푸시. NAS 화면은 실제 수집 기록 기준 판정 유지(데이터 확인 완료 표시는 로컬 화면만)
+
 ## 2026-12-09 14:35 · Claude Code · 로컬 수집 화면: 데이터가 있으면 수집 완료로 표시 + 재빌드
 - 상태: 로컬 재빌드·승격 완료 (`analytics_20261209_143318`, 14:33). NAS 미반영
 - 브랜치/커밋: `block-collection-sync-badge` `d03a0b4`
