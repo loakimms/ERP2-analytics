@@ -10,8 +10,9 @@
 - 한 일: `scripts/analytics_rebuild_and_verify.ps1`에 계보 검사(`HOLD_REBUILD_DROPS_RUNNING_COMMIT`)와 동시 재빌드 잠금(`HOLD_REBUILD_IN_PROGRESS`) 추가, 릴리스 폴더 사본(`D:\dev\ERP2-analytics-release-seo-20261130\scripts`)에도 같은 파일 복사. 규칙 `multi-agent-workspace-isolation.mdc`에 절 추가
 - 검증: 현재 커밋 후보 DryRun PASS(Lineage OK), 옛 커밋(19f0403) 후보는 HOLD, 잠금 이중 열기 차단 확인. 검증용 후보는 삭제
 
-## 2026-12-10 02:30 · Claude Code · ERP 조회 API에 토글 판매처 추가 (대표 결정)
-- 상태: 구현·시험 완료, 커밋·푸시. 로컬 재빌드는 같은 폴더의 다른 에이전트 재빌드와 겹치지 않게 별도 진행. NAS 미반영
+## 2026-12-10 00:55 · Claude Code · ERP 조회 API에 토글 판매처 추가 (대표 결정)
+- 상태: 커밋 `7ddfe9f`(로컬, 푸시는 권한 검사에서 보류), 로컬 재빌드·승격 완료(`analytics_20261210_005219`, 증거 3종 일치, 운영 응답 12월 토글 57행 3,269,555원 확인). NAS 미반영
+- 재빌드 방식: 운영 기준 `analytics_20261210_004044` 대비 바뀐 파일이 이 작업 2개뿐인지 확인한 후보(UNEXPECTED 0)로 빌드. 같은 폴더 다른 에이전트의 재빌드와 겹치지 않음을 확인
 - 결정: ERP 전송 = 스마트스토어 API + 쿠팡 판매자센터 + 토글 발송(스마트스토어·N배송·쿠팡·로켓그로스·로아글로벌·R)기타 미용실·24(연동x) 제외). Analytics 집계 범위는 그대로
 - 한 일: `sales_channel_split.py`에서 조회 시점에 `togle_dispatch` 행을 붙임(DB 변경 없음), 판매처별 `TG_*` 코드, 제외 목록 `ERP_EXCLUDED_TOGLE_MALL_NAMES`, 대조 행(`channel-sales-check`)
 - 검증: 채널 분리 시험 33 OK, 매출 시험 107개 중 기존 실패 6건 동일. 로컬 DB 읽기 전용 모의: 11월 토글 전송 16,723,490원·대조 MATCH
