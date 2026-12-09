@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-09 11:30 · Claude Code · 수자타 AI 지식사전 UI·승인 간소화 진행 현황 분석·인계
+- 상태: 완료(분석·인계 문서). 구현 재개는 사용자 방향 결정 대기
+- 브랜치/커밋: `canonical/main` (인계 문서·이 로그만, 원격 미푸시)
+- 한 일: Cursor 대화 `45c5996f`(11-19~12-01)와 격리 미리보기 `_investigation_runs\sujata_km_preview_20261127\new`, 재설계 파일럿 `sujata_v2_pilot`을 읽기 전용으로 분석. 인계 문서 `docs/sujata-ai-knowledge/HANDOVER_KM_UI_SIMPLIFY_20261209.md` 작성
+- 변경 파일: 위 인계 문서, 이 로그
+- 검증: 미리보기 변경 12개 파일은 `5151b96` 이후 `canonical/main`에서 변경 없음, 인증 2개 제외 패치 `git apply --check` 통과. km-shadow 미커밋 E 충돌 검사 = 미리보기 파일과 동일
+- 묻지 않고 진행한 결정: 인계 문서 위치 `docs/sujata-ai-knowledge/`
+- 남은 문제 / 다음 작업: UI 간소화는 미리보기에서 Owner 검토까지 완료됐으나 11-28 Owner "기존 지식 사전 개선 중단·재설계" 결정으로 정지. 재개하려면 그 결정 변경 확인 필요. 승인 저장 스위치 OFF·정답표 0행이라 반영해도 실제 승인 저장·기계 판정 운영 사용 불가. 재설계 파일럿은 B01 불합격 후 E017·E025 특별 검수 대기
+
 ## 2026-12-09 10:55 · Claude Code · Block L3 이어받기 확인 (Cursor 종료 후 독립 검증)
 - 상태: 완료 (코드 변경 없음, Block L3는 Cursor가 16:20 종료)
 - 브랜치/커밋: `canonical/main` — Cursor 17:05 후속 기록(미커밋으로 남아 있던 Registry·로그)을 `952a0f4`로 커밋, 이 항목은 다음 커밋. 원격 푸시는 사용자 확인 대기, 로컬 `main`은 `8c9b31e`에 그대로(Hook이 `git branch -f` 차단)
