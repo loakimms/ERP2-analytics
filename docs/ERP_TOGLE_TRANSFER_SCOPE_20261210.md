@@ -50,3 +50,37 @@ ERP 전송 제외 목록은 `sales_channel_split.ERP_EXCLUDED_TOGLE_MALL_NAMES`�
 - 새 원천 `togle_dispatch`를 수신 대상(`ANALYTICS_ANALYSIS_ONLY_SOURCES` 등)과 금액 기준 확인 규칙(`analyticsConfirmGate.ts`)에 추가해야 한다.
 - ERP2-dev `sourceDedup.ts`는 로아글로벌·미용실 행을 "물류 출고"로 나누는 규칙이 있으나, 이 API는 그 행을 보내지 않는다(대표 결정). 물류 출고 자료가 필요하면 별도 결정이 필요하다.
 - 판매처 정책(`TG_*` → ERP 거래처)과 `TG_OTHER` 처리는 ERP 관리자가 확정한다.
+
+## 6. 제외 3개 판매처의 이유 (대표 확인 2026-12-10)
+
+- 대표 확인: "로아글로벌주식회사, R) 기타 미용실, 24(연동x)는 현재 수동 매출 내용이기 때문에 토글에서 불러올 필요가 없다."
+- 즉 이 3곳은 ERP에서 수동으로 매출을 잡고 있으므로, 토글 자료까지 보내면 같은 매출이 두 번 잡힌다. 그래서 `/erp/v1` 응답에서 빼고, `channel-sales-check`에서는 `erp_excluded`(판매처별 `excluded_malls`)로 금액만 보여 준다.
+- ERP2-dev `sourceDedup.ts`의 "로아글로벌·미용실 = 물류 출고" 규칙에는 이 API가 자료를 보내지 않는다. 필요하면 ERP 쪽 별도 결정.
+
+## 7. 표시 기준 한눈에 보기 (ERP 담당자용)
+
+| 항목 | 토글 행 값 | 뜻 |
+|---|---|---|
+| `source` / `parent_channel` | `togle_dispatch` / `togle` | 토글 발송내역에서 온 다른 쇼핑몰 판매 |
+| `date_basis` | `order_date` | 주문일 기준 하루 묶음 |
+| `amount_basis` | `togle_product_payment_amount` | 토글 "상품결제금액" 합계. 수수료·할인 정산 전, 이후 취소·반품 미반영 |
+| `refund_*` / `refund_basis` | 비어 있음(null) / `NOT_COLLECTED` | 환불·취소는 수집하지 않음. 0원이 아니라 "모름" |
+| `completeness_status` | `REFUND_NOT_COLLECTED` | 수집 완료 근거가 없으므로 `COMPLETE`로 표시하지 않음 |
+| `usage_level` / `erp_auto_post_eligible` | `ANALYSIS_ONLY` / `false` | 자동 전표 확정 대상 아님. ERP가 확정 조건을 붙여야 함 |
+| `not_eligible_reasons` | `REFUND_NOT_COLLECTED` (미분류면 `CHANNEL_NOT_CONFIRMED`, `CHANNEL_GROUP_UNCLASSIFIED` 추가) | 자동 전표가 안 되는 이유 |
+| `classification_status` / `channel_group` | 대응표에 있는 쇼핑몰: `CONFIRMED` / 코드와 같음. 없는 쇼핑몰: `OTHER_CODE` / `UNCLASSIFIED` | 대응표에 없는 쇼핑몰은 `TG_OTHER`로 보내고 `channel_raw_value`·`mall_name`에 원래 이름 |
+| `item_key_basis` | `togle_sent_mall_product_option` | `external_item_key` = 토글 수집 키(쇼핑몰분류·쇼핑몰·상품번호·옵션 등) |
+
+## 8. 추가 검증 (2026-12-10, 별도 세션)
+
+- 시험 보강: 토글 행의 `refund_basis`·`refund_quantity`·`item_key_basis`·`usage_level`·`not_eligible_reasons`, 미분류 행의 원래 이름·사유, 코드표 한글 이름(예: `TG_GMARKET` → "토글 지마켓")과 토글 코드 12개 확인을 추가. `test_sales_channel_split` 33개 OK(8회 반복 모두 통과).
+- 시험 실행 주의: `ANALYTICS_TESTING=1`을 켜고 돌려야 한다. 끄면 지식 화면 미리 계산 스레드(`review_reply_knowledge_simple_review.py`의 `_warm_inbox`·`_warm_blocked`)가 시험용 메모리 DB를 동시에 써서 가끔 25~26건이 `KeyError`로 실패한다(이번 변경과 무관, 별도 수정 필요).
+  - 예: `docker run --rm --network none -e ANALYTICS_TESTING=1 -v D:\dev\ERP2-analytics\api:/app -w /app --entrypoint python <api 이미지> -m unittest test_sales_channel_split`
+- 로컬 API 확인(읽기 전용): 표준 로컬 API(`analytics_20261210_005719`)와, 작업 폴더 코드로 띄운 임시 ERP 전용 API(DB 읽기 전용 접속, 확인 후 삭제) 둘 다 같은 결과.
+
+| 기간 | 전체 행 | 토글 행 | 토글 금액 | 대조 `sent` | 제외 3곳 | 대조 상태 | 제외 판매처 섞임 |
+|---|---|---|---|---|---|---|---|
+| 11-01~11-30 | 1,927 | 348 | 16,723,490 | 16,723,490 | 38,040,181 | 30일 모두 MATCH | 0 |
+| 12-01~12-08 | 361 | 57 | 3,269,555 | 3,269,555 | 13,134,651 | 8일 모두 MATCH | 0 |
+
+- 두 기간 모두 `TG_OTHER` 행은 없었다(대응표에 없는 쇼핑몰 판매 없음).

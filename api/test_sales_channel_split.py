@@ -567,7 +567,16 @@ class ErpTogleTest(ChannelSplitBase):
             self.assertEqual(x["date_basis"], "order_date")
             self.assertEqual(x["completeness_status"], "REFUND_NOT_COLLECTED")
             self.assertIsNone(x["refund_amount"])
+            self.assertIsNone(x["refund_quantity"])
+            self.assertEqual(x["refund_basis"], "NOT_COLLECTED")
+            self.assertEqual(x["item_key_basis"], "togle_sent_mall_product_option")
+            self.assertEqual(x["usage_level"], "ANALYSIS_ONLY")
             self.assertFalse(x["erp_auto_post_eligible"])
+            self.assertIn("REFUND_NOT_COLLECTED", x["not_eligible_reasons"])
+            self.assertNotEqual(x["completeness_status"], "COMPLETE")
+        other = next(x for x in togle if x["channel_code"] == "TG_OTHER")
+        self.assertIn("CHANNEL_GROUP_UNCLASSIFIED", other["not_eligible_reasons"])
+        self.assertEqual(other["channel_raw_value"], "한국어 쇼핑몰")
         self.assertEqual(body["erp_excluded_mall_names"], ["로아글로벌 주식회사", "R)기타 미용실", "24(연동x)"])
         # order: per date, direct rows first then togle rows; next date after
         keys = [(x["date"], x["parent_channel"]) for x in body["rows"]]
@@ -617,6 +626,10 @@ class ErpTogleTest(ChannelSplitBase):
         self.assertTrue([x for x in rows if x["source"] == "commerce_orders"])
         codes = self._get("/erp/v1/channel-codes").json()
         self.assertIn("TG_CAFE24", {c["channel_code"] for c in codes["codes"]})
+        labels = {c["channel_code"]: c["channel_group_label"] for c in codes["codes"] if c["parent_channel"] == "togle"}
+        self.assertEqual(labels["TG_GMARKET"], "토글 지마켓")
+        self.assertEqual(labels["TG_OTHER"], cs.CHANNEL_GROUP_LABELS[cs.GROUP_UNCLASSIFIED])
+        self.assertEqual(len(labels), 12)
         self.assertIn("24(연동x)", codes["erp_excluded_mall_names"])
 
     def test_exclusion_unit(self) -> None:
