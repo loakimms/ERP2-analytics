@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-09 23:50 · Claude Code · 대표 결정 기록: 혼합 비율·색상은 표본, 3:7 허용, 문장 전체로 판단
+- 상태: 결정 기록·충돌 위치 조사 완료. 규칙·코드 변경 없음
+- 대표 결정 원문과 해석: `docs/sujata-ai-knowledge/OWNER_DECISION_COLOR_MIXING_20261209.md`. 질문지 C1·C3·C4 허용으로 정리, C2·C5 미결정
+- 충돌 위치: claim_risk `UNAPPROVED_COLOR_RESULT`·`D06_RATIO_3_7_UNAPPROVED`, policy `REGISTRATION_HOLDS["D06"]`, claim_approval D12 `conflict_flags`, 가이드 작성 기준 규칙 16(3:7 금지, NAS 정책 자산)
+- 다음: 위험 규칙·정책 반영 구현(승인 규칙 변경), 로컬 모의 측정, NAS 배포·등록
+
 ## 2026-12-09 23:30 · Claude Code · 색상 결과 대표 결정 질문지 준비
 - 상태: 문서 완료, 저장·배포 없음
 - 집계(로컬 실데이터): 색상 결과로 막힌 지식 168묶음·답글 2,097건
