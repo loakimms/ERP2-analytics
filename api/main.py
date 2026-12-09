@@ -61294,9 +61294,15 @@ def _sales_integrated_int(v: object) -> int:
         return 0
 
 
+# Owner decision 2026-12-10: Cafe24 "한국어 쇼핑몰" (togle name for the first API-link days 2026-10-18..10-27) is the
+# same Sujata homepage as "카페24"; count it in the 카페24 card. Only under togle's 카페24 mall group.
+INTEGRATED_TOGGLE_MALL_ALIASES = {("카페24", "한국어 쇼핑몰"): "카페24"}
+
+
 def _sales_integrated_exact_mall_key(*, mall: str | None, mall_name: str | None) -> tuple[str, str]:
     mall0 = str(mall or "").strip()
     name0 = str(mall_name or "").strip()
+    name0 = INTEGRATED_TOGGLE_MALL_ALIASES.get((mall0, re.sub(r"\s+", " ", name0)), name0)
     label = name0 or mall0 or "미분류"
     return f"togle:{mall0}|{name0}", label
 

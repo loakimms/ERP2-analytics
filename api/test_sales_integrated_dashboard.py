@@ -176,3 +176,32 @@ def test_integrated_sales_uses_priority_sources_and_marks_erp_excluded_malls(tmp
     assert malls["로아글로벌 주식회사"]["erp_transfer_allowed"] is False
     assert malls["R)기타 미용실"]["erp_transfer_allowed"] is False
 
+
+
+def test_cafe24_korean_store_name_counts_in_cafe24_card(tmp_path, monkeypatch):
+    # Owner 2026-12-10: togle "한국어 쇼핑몰" under the 카페24 group is the same Sujata homepage as "카페24".
+    main, dbm = _load_modules(tmp_path, monkeypatch)
+    d = date(2026, 2, 1)
+
+    def sku(pid, group, mall, amount):
+        return dbm.NaverCommerceProductSalesDaily(
+            date=d, product_id=pid, source="togle_dispatch", product_name=f"상품{pid}", platform=group,
+            mall_name=mall, order_count=1, quantity=1, amount=amount)
+
+    with dbm.SessionLocal() as db:
+        db.add_all([sku(1, "카페24", "한국어 쇼핑몰", 2000), sku(2, "카페24", "카페24", 3000), sku(3, "기타쇼핑몰", "한국어 쇼핑몰", 700)])
+        db.add(dbm.SalesMallAmountDaily(
+            id=1, sales_date=d, mall="카페24", mall_name="카페24", order_count=2, product_payment_amount=5000,
+            shipping_amount=0, order_amount=5000, fee_amount=0, settlement_amount=0, source="togle_mall_amount_daily",
+            source_file_name="cafe24.xlsx", source_file_sha256="a", source_zip_sha256="z", source_row_number=2,
+            source_row_hash="h1"))
+        db.commit()
+        result = main._sales_integrated_dashboard(db=db, date_from=d, date_to=d, limit_products=10)
+
+    malls = {row["mall_key"]: row for row in result["malls"]}
+    assert malls["togle:카페24|카페24"]["amount"] == 5000
+    assert malls["togle:카페24|카페24"]["mall_name"] == "카페24"
+    assert "togle:카페24|한국어 쇼핑몰" not in malls
+    assert malls["togle:기타쇼핑몰|한국어 쇼핑몰"]["amount"] == 700
+    assert result["totals"]["amount"] == 5700
+    assert main._sales_integrated_exact_mall_key(mall="카페24", mall_name=" 한국어  쇼핑몰 ") == ("togle:카페24|카페24", "카페24")
