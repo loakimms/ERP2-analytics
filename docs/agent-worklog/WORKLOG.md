@@ -5,6 +5,24 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-09 18:30 · Claude Code · 지식 검토함 목록 승인 NAS 저장 연결 + NAS 배포 analytics_20261209_175422
+- 상태: 완료. NAS에서 목록 승인 저장 가능(운영 승인 기록 0행, 시험 승인 넣지 않음)
+- 브랜치/커밋: `block-km-simple-approve` `6372404`(목록 승인 연결)·`20a0614`(관리대장) → `canonical/main` 빨리감기 632a308 → 20a0614 푸시
+- 사용자 결정: 목록 승인 = 그 지식의 확인 항목(위험 표현·전문 내용)을 관리자가 모두 확인한 것으로 기록. 운영 작업 ①~⑦ "전체 진행" 승인
+- 한 일:
+  - `/inbox/approve`를 기존 단일 저장 경로(`save_claim_approval`: 같은 관문·검증·전용 계정·추가 전용 표)에 연결. 요청 ID `inbox:`(지식·버전 기준, 두 번 눌러도 1건), note "목록 승인…". 상세 검토가 필요한 지식은 저장하지 않고 "상세 검토 필요"로 돌려줌
+  - 로컬 실데이터 기준 목록 승인 가능 1,343건(승인 대기 3,024 중). 주의 표현·충돌은 모두 상세 검토
+  - compose에 승인 저장 env 6개(기본값 꺼짐·빈 값), 배포 스크립트는 NAS 전용 `docker/env.knowledge.approval.local`이 있으면 함께 읽음(로컬에서 올리지 않음), `.gitignore` 추가
+  - 로컬 재빌드 `analytics_20261209_175422`(Candidate 175136, MODIFIED 7·UNEXPECTED 0) 승격
+  - NAS DB 백업 `backups/analytics_nas_db_pre_knowledge_store_20261209_175431.dump`(437,395,348 bytes, sha256 ae8d1d1978cf…, 목차 632·TABLE DATA 105 = public 표 105)
+  - NAS DB 계정 `rrk_claim_writer` 생성: 관리자·소유자 아님, 승인 표 SELECT·INSERT, K2 표 SELECT만. 비밀번호는 NAS에서 생성해 NAS 전용 env 파일(권한 600)에만 저장
+  - NAS env: `NAS_OPERATIONAL`, 스위치 1, 운영 승인 ID `OWNER-20261209-KM-CLAIM-STORE`, DB 정체성 1f604195f93a…, K2 기준 356995f894a0…(41행)
+  - 운영 폴더(`ERP2-analytics-release-seo-20261130`, 분리 HEAD c6726dc)의 배포 스크립트·NAS compose가 옛 canonical과 같아 이번 변경 19줄을 `git apply`로 적용(결과 해시 = 20a0614)
+  - NAS 배포 `-VerifyOnly` PASS → 실제 배포 exit 0 (143318 → 175422 FORWARD, 기록 `releases\_nas_deploys\analytics_20261209_175422__20261209_182642.json`)
+- 검증: API 지식 시험 290건, vitest knowledge 79건, tsc 통과. NAS API `write_target` allowed·DEDICATED_ROLE, 승인 표 0행, 로그인 없이 검토함 401
+- 참고: NAS에 `ssh … 'sh -s'`로 스크립트를 보내면 안의 `docker exec -i`가 나머지 스크립트를 삼켜 중간부터 실행되지 않음 → 파일로 올려 실행
+- 남은 문제 / 다음 작업: 사용자가 NAS 화면(6188)에서 첫 목록 승인. 저장 중단은 NAS env 스위치 0 + API 재생성. "최상위 유기농…" 주의 문장 처리 결정 대기
+
 ## 2026-12-09 15:50 · Claude Code · 수자타 AI 지식사전 검토함(첫 화면 단순화) + 로컬 재빌드
 - 상태: 로컬 재빌드·승격 완료 (`analytics_20261209_154433`, gitSha `93ec962`). NAS 미반영, 승인 저장 미연결
 - 브랜치/커밋: `block-km-simple-approve` `93ec962` (미푸시)
