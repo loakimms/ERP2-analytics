@@ -31,7 +31,7 @@ const pointTone = (p: string): 'warn' | 'error' | 'ok' | 'neutral' =>
 		? 'error'
 		: p === 'OFFICIAL_VALUE_MATCHES'
 			? 'ok'
-			: p === 'REPLIES_ONLY' || p === 'OTHER_REPLIES_MAY_DIFFER' || p === 'GREETING_OR_AGREEMENT'
+			: p === 'REPLIES_ONLY' || p === 'OTHER_REPLIES_MAY_DIFFER' || p === 'GREETING_OR_AGREEMENT' || p === 'LINK_OR_FRAGMENT'
 				? 'neutral'
 				: 'warn';
 

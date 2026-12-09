@@ -1417,6 +1417,7 @@ export const INBOX_POINT_LABELS: Record<string, string> = {
 	SAME_GROUP_RESULT_DIFFERS: '같은 묶음 안에서 결과 색상이 다름',
 	CHECK_CONFLICTING_VARIANT: '서로 다른 값이 함께 있음',
 	GREETING_OR_AGREEMENT: '인사·감사·동의 문장',
+	LINK_OR_FRAGMENT: '링크 조각·짧은 문장 조각',
 	OFFICIAL_VALUE_MATCHES: '표준 사용법 앱과 일치',
 	REPLIES_ONLY: '답글 근거만 있음',
 	EFFICACY: '효능 표현',

@@ -9,7 +9,8 @@ Lanes (exactly one per unit, first match wins):
 - DECIDED: a whole-unit decision is stored (only known where the approval store is configured).
 - NOT_KNOWLEDGE: every readable source sentence reads as a greeting / thanks / empathy / agreement line and none
   carries a product fact (number, usage step, caution, safety / medical / ingredient / certification word, shipping
-  or exchange fact, link). Auto excluded from review; listed apart so the admin can still look. Nothing is deleted.
+  or exchange fact, link), or is a link piece / a few words without a fact (Owner 2026-12-10: "youtube.",
+  "https://www.", "좋은 인연"). Auto excluded from review; listed apart so the admin can still look. Nothing is deleted.
 - CONFLICT: the sources disagree: an official guide value differs (usage guide app), other replies of the same topic
   state another value (substantive or not yet verifiable), member replies give different result colors, or the
   existing checks report a conflicting variant. Only this lane needs an admin judgement.
@@ -44,6 +45,8 @@ P_PEER_UNVERIFIED = "OTHER_REPLIES_MAY_DIFFER"
 P_MEMBER_RESULT = "SAME_GROUP_RESULT_DIFFERS"
 P_CHECK_CONFLICT = "CHECK_CONFLICTING_VARIANT"
 P_SOCIAL = "GREETING_OR_AGREEMENT"
+# Owner 2026-12-10: "youtube.", "https://www.", "좋은 인연" are not knowledge (sentence splitting breaks links at dots).
+P_FRAGMENT = "LINK_OR_FRAGMENT"
 P_OFFICIAL_MATCH = "OFFICIAL_VALUE_MATCHES"
 P_PRACTICE_ONLY = "REPLIES_ONLY"
 
@@ -64,6 +67,7 @@ HARD_FACT = re.compile("|".join((
     r"배송|발송|출고|택배|교환|반품|환불|재고|품절|입고|주문",
     r"보장|확실|반드시|무조건|효능|개선|완화|최고|최상위|유일",
     r"http|www|youtube|링크|영상|QR|상세\s*페이지",
+    # 2026-12-10: keeping "염색이" as a fact; excluding it moved real usage sentences ("염색이 잘되오니") out.
     r"색이|색상|컬러|발색|진하|연하|어둡|밝아|밝게|물들|착색|흰머리|새치",
 )))
 _STAR_REQUEST = re.compile(r"별점\s*\d+\s*점")
@@ -75,7 +79,27 @@ SOCIAL = re.compile("|".join((
     r"효과를\s*보셨|보셨다니|셨군요|셨다니|셨다고|하셨네요|좋으셨|마음에\s*드셨|만족하셨|만족해\s*주|좋게\s*봐|좋아해\s*주",
     r"맞습니다|맞아요|그렇습니다|그렇죠|정말\s*좋|다행|칭찬|좋은\s*말씀|소중한|정성|리뷰|후기|말씀",
     r"도움\s*드리고\s*싶|도와\s*드리고\s*싶|함께\s*하겠|힘내세요",
+    # Owner 2026-12-10 additions: welcome, bond, see-you-again, self introduction, filler "참고하시구요"
+    r"환영|인연|뵙기|뵙겠|기대합니다|기대하겠|수자타\s*헤나\s*입니다|참고하시구요|참고하시고요|참고하겠습니다",
 )))
+
+
+# Link pieces and other ASCII tokens carry no knowledge once a sentence splitter has cut the link apart.
+_ASCII_TOKEN = re.compile(r"https?://\S*|www\.\S*|[A-Za-z0-9_%=&.:/?#+\-~]+")
+_HANGUL = re.compile(r"[가-힣]")
+FRAGMENT_HANGUL_MIN = 6
+
+
+def is_fragment_sentence(text: str) -> bool:
+    """A link piece ("youtube.", "https://www.", "v=XZGUrnn9TBc") or a few words without any product fact
+    ("좋은 인연", "구매", "+ 헤어캡"). Archived rule: only greeting lines were auto excluded (2026-12-09)."""
+    if not (text or "").strip():
+        return False
+    body = _ASCII_TOKEN.sub(" ", text)
+    letters = len(_HANGUL.findall(body))
+    if letters < 2:
+        return True
+    return letters < FRAGMENT_HANGUL_MIN and not HARD_FACT.search(text)
 
 
 def is_social_sentence(text: str) -> bool:
@@ -126,8 +150,8 @@ def conflict_points(ctx: ca.Context, unit: dict, triage: dict, differences: list
 def lane_for(ctx: ca.Context, unit: dict, row: dict, triage: dict, sentences: list[str]) -> tuple[str, list[str]]:
     if row.get("decided"):
         return LANE_DECIDED, []
-    if sentences and all(is_social_sentence(s) for s in sentences):
-        return LANE_NOT_KNOWLEDGE, [P_SOCIAL]
+    if sentences and all(is_social_sentence(s) or is_fragment_sentence(s) for s in sentences):
+        return LANE_NOT_KNOWLEDGE, [P_FRAGMENT if all(is_fragment_sentence(s) for s in sentences) else P_SOCIAL]
     differences = (triage.get("bundle") or {}).get("member_differences") or []
     points = conflict_points(ctx, unit, triage, differences)
     if points:

@@ -41,6 +41,34 @@ class SocialSentenceTest(unittest.TestCase):
         self.assertFalse(inbox.is_social_sentence("별점 5점"))
 
 
+class FragmentSentenceTest(unittest.TestCase):
+    """Owner 2026-12-10: link pieces and few-word fragments are not knowledge."""
+
+    def test_link_pieces_and_short_fragments(self):
+        for text in ("youtube.", "https://www.", "naver.", "v=XZGUrnn9TBc https://www.", "https://smartstore.",
+                     "com/thesujata/products/11043833896", "좋은 인연", "구매", "+ 헤어캡", "이벤트 의견"):
+            self.assertTrue(inbox.is_fragment_sentence(text), text)
+
+    def test_short_facts_and_real_sentences_stay(self):
+        for text in ("브라운8 레드2 비율로", "레드 2시간", ") 100% 천연입니다.", "동봉된 패치 테스트를", "브라운(쪽빛을 내는 식물)",
+                     "v=XZGUrnn9TBc 사용가이드 동영상 링크 보내드리오니 참고 부탁드립니다.",
+                     "최근 삼푸가 리뉴얼 되어 출시되었습니다.", ""):
+            self.assertFalse(inbox.is_fragment_sentence(text), text)
+
+    def test_owner_examples_are_not_knowledge(self):
+        for text in ("재구매를 언제든지 환영합니다!", "또 뵙기를 기대합니다!", "수자타 헤나입니다."):
+            self.assertTrue(inbox.is_social_sentence(text) or inbox.is_fragment_sentence(text), text)
+        self.assertFalse(inbox.is_social_sentence("색이 진하게 나옵니다. 감사합니다."))
+        # a usage hint with 염색이 stays knowledge
+        self.assertFalse(inbox.is_social_sentence("모발의 수분과 반죽의 수분이 적당하시면 염색이 잘되오니 참고 부탁드립니다."))
+
+    def test_lane(self):
+        self.assertEqual(inbox.lane_for(None, {"aspects": []}, {}, {}, ["youtube.", "https://www."]),
+                         (inbox.LANE_NOT_KNOWLEDGE, [inbox.P_FRAGMENT]))
+        self.assertEqual(inbox.lane_for(None, {"aspects": []}, {}, {}, ["youtube.", "구매해 주셔서 정말 감사합니다"]),
+                         (inbox.LANE_NOT_KNOWLEDGE, [inbox.P_SOCIAL]))
+
+
 class LaneOrderTest(unittest.TestCase):
     unit = {"unit_key": "u", "aspects": ["STATEMENT"], "members": []}
 
