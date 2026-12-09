@@ -6,7 +6,7 @@
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
 ## 2026-12-09 13:00 · Claude Code · 수집 화면: 메뉴 동기화로 받은 항목을 수집 완료로 표시
-- 상태: 코드·시험 완료, 재빌드·반영 전 (사용자 승인 대기)
+- 상태: 로컬 재빌드·승격 완료 (`analytics_20261209_120408`, 12:04). NAS 미반영
 - 브랜치/커밋: `block-collection-sync-badge` (`canonical/main` `e58ceee`에서 분기). 지식사전 미커밋 작업은 `block-km-list-approval`에 WIP 커밋으로 보존
 - 한 일:
   - 사용자 지시 "상태는 수집 완료로 표시해야 한다"
@@ -15,7 +15,8 @@
   - `collection_job_run`은 계속 만들지 않음(L2 원칙 유지: 자동 재시도·부분 실패 판단은 수집기 기록만 사용). 이후 실제 수집 결과가 나오면 그 결과가 우선
 - 변경 파일: `api/menu_sync_collection_status.py`, `api/main.py`, `api/test_menu_sync_api.py`, `web/src/modules/settings/dataCollectionStatus.ts`, `.test.ts`, `DataCollectionView.tsx`
 - 검증: API `test_menu_sync_api`·`test_menu_sync_summary` 32건 OK(오프라인 컨테이너), vitest settings 92건 OK, `tsc --noEmit` 통과
-- 남은 문제 / 다음 작업: 로컬 재빌드·승격 후 메뉴 동기화를 한 번 더 해야 표시됨(오늘 11:38 동기화는 새 코드 이전이라 기록 없음). NAS 반영은 별도 승인
+- 재빌드(사용자 승인 "재빌드 진행"): Candidate `releases/_candidates/analytics_20261209_120324`를 `git archive 5a1bf29 api web`으로 만들고 143010 대비 BASELINE_UNCHANGED 729·APPROVED_MODIFIED 9·UNEXPECTED 0(이전 실행기 수정 `e58ceee` 3파일 포함). DryRun CANDIDATE_ALLOWED → 실제 실행 VERIFY PASS → 승격·기준 포인터 freeze(12:04:35). 증거 3종 `120408`·gitSha `5a1bf29`, `/collection/tasks` 25개 항목 모두 `menu_sync_receipt` 필드 확인(아직 기록 없음). `governance/RESOURCE_REGISTRY.json` 실행 태그 갱신·보호 태그 추가
+- 남은 문제 / 다음 작업: 메뉴 동기화를 한 번 더 해야 표시됨(11:38 동기화는 새 코드 이전이라 기록 없음). NAS 반영은 별도 승인. `verify-host-agent-release`는 Host Agent 본체 변경이 없어 실행 안 함
 
 ## 2026-12-09 12:00 · Claude Code · 로컬 Host Agent 실행기 설치본 우선 실행
 - 상태: 완료(코드). 운영 반영은 다음 표준 재빌드 때
