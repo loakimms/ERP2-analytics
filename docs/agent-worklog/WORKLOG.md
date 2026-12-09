@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-08 17:05 · Cursor · Block L3 후속: NAS 수집 PC Host Agent 확인
+- 상태: 완료
+- 브랜치/커밋: `canonical/main` (Registry·이 로그만) → 원격 푸시 + `main` fast-forward
+- 한 일: 16:20 항목의 PENDING "NAS 수집 PC Host Agent 20261208-1500 확인"을 사용자 NAS 화면(17:04) 확인으로 종료. 버전 일치(Web 요구·실행 Agent·실행 Worker 모두 20261208-1500), Host Agent 정상·Worker 대기·서버 연결됨
+- 변경 파일: `governance/RESOURCE_REGISTRY.json`(Block L3 검증·pending), 이 로그
+- 검증: 사용자 화면 근거. 수집 현황(화면): 오늘 완료 23, 실행 중 0, 수집 필요 1, 실패 0
+- 묻지 않고 진행한 결정: 없음
+- 남은 문제 / 다음 작업: 내일 06:00 광고 상품 순위·06:20 구매 키워드 NAS 예약 수집 관찰. 실제 실패 후 재개는 자연 발생 시 확인
+
 ## 2026-12-08 16:20 · Cursor · Block L3 메뉴 동기화 성능·대용량 처리 개선 (종료)
 - 상태: 완료 (Block L3 CLOSED_WITH_RETENTION, 13:30 "진행 중" 항목 종료 — 공식 폴더 담당 해제)
 - 브랜치/커밋: 구현 `101ee5c`(`block-l3-menu-sync-gap` → `canonical/main`), 이 기록 커밋은 `canonical/main` → 원격 푸시 + `main` fast-forward

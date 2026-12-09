@@ -940,7 +940,7 @@
                                             "PASS 실제 동기화 3 (16:12:18, 최근 7일 재실행): 전송 0·반영 0, 구간 no_diff (같은 자료 반복 전송 없음 = 로컬·NAS 지문 계산 일치)",
                                             "PASS 날짜 없는 메뉴 작업당 1회 처리. 문의 분석 요약 표 2개(키워드 563·태그 263)는 표 단위 교체로 삭제 826·추가 826, 동기화 후 양쪽 건수 동일",
                                             "PASS 리뷰·리뷰 답글 로컬 → NAS 전송 NAS 보호로 건너뜀, 정책 충돌 6 단위는 덮어쓰지 않음, 동기화로 수집 완료 기록 신규 0(기존 after_menu_sync 콘텐츠 재계산 4건만), 임시 ZIP 잔여 0",
-                                            "PENDING NAS 수집 PC Host Agent 20261208-1500 업데이트: Worker 조회에 버전 정보가 없어 원격 확인 불가, 화면 또는 그 PC 예약 업데이트로 확인",
+                                            "PASS NAS 수집 PC Host Agent 20261208-1500 (17:04 사용자 NAS 화면 확인: 버전 일치, Web 요구·실행 Agent·실행 Worker 모두 20261208-1500, Host Agent 정상·Worker 대기·서버 연결됨, 마지막 Worker 갱신 17:04:37)",
                                             "PENDING 실제 실패 후 재개: 자연 발생 실패가 없어 스크립트 시험으로만 확인(검증 목적 장애 재현 금지)"
                                         ],
                        "evidence":  "runtime _backups\\blockl3_promotion_20261208 (create-snapshot 스크립트·로그, rebuild.log, nas_verifyonly.log, nas_deploy.log, compare_local_nas.log, nas_mem_monitor.csv, nas_mem_monitor_2.csv, tag.txt)",
@@ -951,7 +951,6 @@
                                         "설치 폴더의 사용하지 않는 오래된 host-agent.ps1(2026-09-10)은 손대지 않음(실행 파일은 tools\\host-agent.ps1)"
                                     ],
                        "pending":  [
-                                       "PENDING NAS 수집 PC Host Agent 20261208-1500 확인",
                                        "PENDING 내일 06:00 광고 상품 순위·06:20 구매 키워드 NAS 예약 수집 관찰(M4 이어짐)"
                                    ],
                        "cleanup":  [
