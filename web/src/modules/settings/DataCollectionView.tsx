@@ -30,6 +30,9 @@ import {
 	type Indicator,
 	type UnifiedState,
 	type VersionCheck,
+	MENU_SYNC_COMPLETE_TITLE,
+	menuSyncCompletion,
+	type MenuSyncReceipt,
 } from './dataCollectionStatus';
 import {
 	formatReviewReplyDailyRunning,
@@ -125,6 +128,8 @@ type CollectionTask = {
 	latest_job?: CollectionJob | null;
 	latest_success_job?: CollectionJob | null;
 	auto_retry?: CollectionAutoRetry | null;
+	/** Rows this task received today through menu sync. Display only: not a collection run on this PC. */
+	menu_sync_receipt?: MenuSyncReceipt | null;
 	purchase_query_basis?: PurchaseQueryBasisStatus[] | null;
 	pending_collection?: {
 		date_from?: string | null;
@@ -2933,7 +2938,16 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const showRetryIncompleteButton = supportsRetryIncomplete && !canCancelActiveTask && (task.task_id !== 'ad_rank_diagnosis_cdp' || hasAdRankResumeTargets);
 		const inlineError = formatInlineCollectionError(latest);
 		const autoRetryNotice = canCancelActiveTask ? null : describeAutoRetry(task.auto_retry, kstTodayIso());
-		const displayResultSummary = canCancelActiveTask
+		const syncCompletion = menuSyncCompletion({
+			receipt: task.menu_sync_receipt,
+			latestStartedAt: latest?.started_at || null,
+			active: canCancelActiveTask || (!isCollectorTask && activeCollectionStatuses.has(latestStatus)),
+			hasPendingCollection: Boolean(pendingCollectionSummary),
+			hasCollectionError: hasCollectionStatusError,
+		});
+		const displayResultSummary = syncCompletion
+			? { tone: 'ok' as const, title: syncCompletion.title, detail: syncCompletion.detail }
+			: canCancelActiveTask
 			? {
 				tone: 'info' as const,
 				title: '진행 중',
@@ -2957,6 +2971,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 			resultTitle: resultSummary.title,
 			hasPendingCollection: Boolean(pendingCollectionSummary),
 			hasCollectionError: hasCollectionStatusError,
+			menuSyncComplete: Boolean(syncCompletion),
 		});
 		return {
 			task,
@@ -3007,7 +3022,7 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 				runtime: dashboardRuntime(view.task.source_type, view.task.preferred_runtime),
 				state: view.unified.state,
 				reason: view.unified.reason,
-				hasTodaySuccess: Boolean(view.task.latest_success_job),
+				hasTodaySuccess: Boolean(view.task.latest_success_job) || view.unified.reason === MENU_SYNC_COMPLETE_TITLE,
 			},
 		]),
 	);

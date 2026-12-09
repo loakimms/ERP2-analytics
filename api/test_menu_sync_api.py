@@ -4,7 +4,7 @@ import os
 import unittest
 import zipfile
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
@@ -701,6 +701,36 @@ class TestMenuSyncApi(unittest.TestCase):
         for task_id in ("rank_openapi", "page_metrics_cdp"):
             latest = tasks[task_id]["latest_job"]
             self.assertTrue(latest is None or latest["run_mode"] != "menu_sync")
+        # The receiving side records a display-only receipt per task that got rows today.
+        receipt = tasks["rank_openapi"]["menu_sync_receipt"]
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt["rows_written"], 2)
+        self.assertEqual(receipt["date_from"], "2026-01-02")
+        self.assertEqual(receipt["date_to"], "2026-01-03")
+        self.assertIsNotNone(tasks["page_metrics_cdp"]["menu_sync_receipt"])
+        self.assertIsNone(tasks["ads_daily"]["menu_sync_receipt"])
+
+    def test_menu_sync_receipt_accumulates_same_day_and_expires_next_day(self) -> None:
+        from menu_sync_collection_status import read_today_menu_sync_receipt, record_menu_sync_receipts
+
+        first = datetime(2026, 1, 5, 1, 0, tzinfo=timezone.utc)  # 10:00 KST
+        item = {"task_id": "receipt_probe", "rows_written": 3, "date_from": "2026-01-03", "date_to": "2026-01-04"}
+        with SessionLocal() as db:
+            record_menu_sync_receipts(db, [item], now=first)
+            record_menu_sync_receipts(
+                db,
+                [{**item, "rows_written": 4, "date_from": "2026-01-01", "date_to": "2026-01-02"}],
+                now=first + timedelta(minutes=5),
+            )
+            same_day = read_today_menu_sync_receipt(db, "receipt_probe", today=datetime(2026, 1, 5).date())
+            self.assertEqual(same_day["rows_written"], 7)
+            self.assertEqual(same_day["date_from"], "2026-01-01")
+            self.assertEqual(same_day["date_to"], "2026-01-04")
+            self.assertIsNone(read_today_menu_sync_receipt(db, "receipt_probe", today=datetime(2026, 1, 6).date()))
+            # A receipt from an earlier day does not accumulate into the next day's sync.
+            record_menu_sync_receipts(db, [item], now=first + timedelta(days=1))
+            next_day = read_today_menu_sync_receipt(db, "receipt_probe", today=datetime(2026, 1, 6).date())
+            self.assertEqual(next_day["rows_written"], 3)
 
     def test_legacy_menu_sync_trace_is_not_collection_success(self) -> None:
         now = datetime.utcnow()

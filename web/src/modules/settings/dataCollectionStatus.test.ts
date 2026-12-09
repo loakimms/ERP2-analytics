@@ -6,6 +6,9 @@ import {
 	deriveCollectorOverview,
 	deriveTaskState,
 	deriveVersionCheck,
+	MENU_SYNC_COMPLETE_TITLE,
+	menuSyncCompletion,
+	parseApiUtcMs,
 	summarizeCollectionDashboard,
 	UNIFIED_STATE_TONE,
 	type CollectorOverviewInput,
@@ -269,6 +272,44 @@ describe('deriveTaskState', () => {
 
 	it('shows collection calculation errors separately from normal pending dates', () => {
 		expect(task({ hasCollectionError: true, hasPendingCollection: true })).toEqual({ state: 'attention', reason: '수집현황 계산 오류' });
+	});
+
+	it('shows a newer menu sync with no missing dates as collected', () => {
+		expect(task({ hasLatest: false, latestStatus: null, resultTitle: '오늘 실행 기록 없음', menuSyncComplete: true })).toEqual({
+			state: 'complete',
+			reason: MENU_SYNC_COMPLETE_TITLE,
+		});
+		expect(task({ latestStatus: 'PARTIAL', resultTone: 'warn', resultTitle: '추가 수집 필요', menuSyncComplete: true }).state).toBe('complete');
+		expect(task({ menuSyncComplete: true, hasPendingCollection: true }).state).toBe('attention');
+		expect(task({ menuSyncComplete: true, active: true }).state).toBe('running');
+	});
+});
+
+describe('menuSyncCompletion', () => {
+	const receipt = { synced_at: '2026-12-09T02:38:15+00:00', date_from: '2026-12-08', date_to: '2026-12-09', rows_written: 5600 };
+	const base = { receipt, latestStartedAt: null, active: false, hasPendingCollection: false, hasCollectionError: false };
+
+	it('marks synced tasks complete with the sync time in KST', () => {
+		const result = menuSyncCompletion(base);
+		expect(result?.title).toBe(MENU_SYNC_COMPLETE_TITLE);
+		expect(result?.detail).toContain('11:38 메뉴 동기화로 2026-12-08 ~ 2026-12-09 데이터 5,600건');
+	});
+
+	it('lets a later collection run on this PC win over the sync', () => {
+		expect(menuSyncCompletion({ ...base, latestStartedAt: '2026-12-09T03:00:00' })).toBeNull();
+		expect(menuSyncCompletion({ ...base, latestStartedAt: '2026-12-09T02:00:00' })).not.toBeNull();
+	});
+
+	it('does not claim completion while running, with missing dates, or without a receipt', () => {
+		expect(menuSyncCompletion({ ...base, active: true })).toBeNull();
+		expect(menuSyncCompletion({ ...base, hasPendingCollection: true })).toBeNull();
+		expect(menuSyncCompletion({ ...base, hasCollectionError: true })).toBeNull();
+		expect(menuSyncCompletion({ ...base, receipt: null })).toBeNull();
+	});
+
+	it('reads naive API timestamps as UTC', () => {
+		expect(parseApiUtcMs('2026-12-09T02:38:15')).toBe(Date.parse('2026-12-09T02:38:15Z'));
+		expect(parseApiUtcMs('')).toBe(0);
 	});
 });
 

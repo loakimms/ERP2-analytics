@@ -366,6 +366,53 @@ export function deriveCollectorOverview(input: CollectorOverviewInput): Collecto
 	};
 }
 
+export type MenuSyncReceipt = { synced_at: string; date_from?: string | null; date_to?: string | null; rows_written?: number | null };
+
+export const MENU_SYNC_COMPLETE_TITLE = '수집 완료 (NAS 동기화)';
+
+/** Job timestamps from the API are naive UTC (`datetime.utcnow().isoformat()`); treat a missing zone as UTC. */
+export function parseApiUtcMs(value?: string | null): number {
+	const raw = String(value || '').trim();
+	if (!raw) return 0;
+	const zoned = /([zZ]|[+-]\d{2}:?\d{2})$/.test(raw) ? raw : `${raw}Z`;
+	const ms = new Date(zoned).getTime();
+	return Number.isFinite(ms) ? ms : 0;
+}
+
+function formatKstHourMinute(ms: number): string {
+	const kst = new Date(ms + 9 * 60 * 60 * 1000);
+	return `${String(kst.getUTCHours()).padStart(2, '0')}:${String(kst.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+export type MenuSyncCompletionInput = {
+	receipt?: MenuSyncReceipt | null;
+	latestStartedAt?: string | null;
+	active: boolean;
+	hasPendingCollection: boolean;
+	hasCollectionError: boolean;
+};
+
+/**
+ * Today's menu sync filled this task's data: show it as collected.
+ * Only when no dates are missing, nothing is running, and the sync is newer than this PC's latest run,
+ * so a later real collection result (success or failure) always wins.
+ */
+export function menuSyncCompletion(input: MenuSyncCompletionInput): { title: string; detail: string } | null {
+	const receipt = input.receipt;
+	if (!receipt || input.active || input.hasPendingCollection || input.hasCollectionError) return null;
+	const syncedMs = parseApiUtcMs(receipt.synced_at);
+	if (!syncedMs) return null;
+	if (syncedMs <= parseApiUtcMs(input.latestStartedAt)) return null;
+	const from = String(receipt.date_from || '').trim();
+	const to = String(receipt.date_to || '').trim();
+	const range = from && to ? (from === to ? from : `${from} ~ ${to}`) : '';
+	const rows = Number(receipt.rows_written || 0);
+	return {
+		title: MENU_SYNC_COMPLETE_TITLE,
+		detail: `${formatKstHourMinute(syncedMs)} 메뉴 동기화로 ${range ? `${range} ` : ''}데이터${rows > 0 ? ` ${rows.toLocaleString()}건` : ''}을 받았습니다. 빠진 날짜가 없습니다. (이 PC에서 직접 수집한 기록은 아닙니다)`,
+	};
+}
+
 export type TaskStateInput = {
 	enabled: boolean;
 	runnable: boolean;
@@ -378,6 +425,8 @@ export type TaskStateInput = {
 	resultTitle: string;
 	hasPendingCollection?: boolean;
 	hasCollectionError?: boolean;
+	/** `menuSyncCompletion` matched: today's menu sync filled the data and is newer than the latest run. */
+	menuSyncComplete?: boolean;
 };
 
 export type TaskState = { state: UnifiedState; reason: string };
@@ -389,6 +438,9 @@ export function deriveTaskState(input: TaskStateInput): TaskState {
 	if (!input.runnable) return { state: 'unconfigured', reason: '직접 실행 미연결' };
 	if (input.active) {
 		return input.queuedWithoutWorker ? { state: 'attention', reason: 'Worker 중지로 대기 중' } : { state: 'running', reason: '수집 중' };
+	}
+	if (input.menuSyncComplete && !input.hasPendingCollection && !input.hasCollectionError) {
+		return { state: 'complete', reason: MENU_SYNC_COMPLETE_TITLE };
 	}
 	const recovered = input.resultTitle === '이후 재수집 성공';
 	const completionTitle = input.resultTitle === '수집·저장 완료' || input.resultTitle === '수집 완료';

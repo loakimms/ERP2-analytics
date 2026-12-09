@@ -348,7 +348,7 @@ from a1_automation_batch import A1BatchRunRequest, A1BatchRunResponse, run_a1_ba
 from a1_trace_api import register_a1_trace_routes
 from a1_trace_store import canonical_json_dumps, create_edge, create_node, create_run, upsert_blob
 from menu_sync_api import register_menu_sync_routes
-from menu_sync_collection_status import MENU_SYNC_RUN_MODE
+from menu_sync_collection_status import MENU_SYNC_RUN_MODE, read_today_menu_sync_receipt
 from qna_api import register_qna_routes, sync_qna_data
 from content_center_api import register_content_center_routes
 from review_reply_integrity import (
@@ -16800,6 +16800,8 @@ def _collection_serialize_task(db: Session, task_id: str, include_pending: bool 
         "latest_job": latest_job,
         "latest_success_job": latest_success_job,
         "auto_retry": _collection_auto_retry_summary(db, task_id),
+        # Rows this task received today through menu sync (display hint only; not a collection run).
+        "menu_sync_receipt": read_today_menu_sync_receipt(db, task_id),
         "pending_collection": _collection_pending_summary(db, task_id) if include_pending else None,
         "purchase_query_basis": _collection_purchase_query_basis_status(db) if task_id == "purchase_keywords" else None,
         "automation_config": (

@@ -1,11 +1,19 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+import json
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from db import AppSetting
 from schemas import MenuSyncManifest, MenuSyncTableSummary
+
+KST = ZoneInfo("Asia/Seoul")
+# app_settings key prefix for "this collection task received rows through menu sync".
+# A receipt is display-only: it never creates collection_job_run rows, so auto-retry and
+# partial/waiting states stay with the collector.
+MENU_SYNC_RECEIPT_KEY_PREFIX = "menu_sync_receipt:"
 
 
 TABLE_TO_COLLECTION_TASKS: dict[str, tuple[str, ...]] = {
@@ -70,7 +78,6 @@ def reconcile_collection_jobs_after_menu_sync_import(
     partial / waiting / auto-retry states stay with the collector. Date coverage in the
     collection hub is computed from the stored rows, so synced rows still show up there.
     """
-    del db
     task_tables: dict[str, dict[str, int]] = {}
     for summary in imported_tables:
         written = _written_row_count(summary)
@@ -81,7 +88,7 @@ def reconcile_collection_jobs_after_menu_sync_import(
     if not task_tables:
         return []
     date_from, date_to = _manifest_target_range(manifest)
-    return [
+    results = [
         {
             "task_id": task_id,
             "collection_status": "unchanged",
@@ -92,3 +99,66 @@ def reconcile_collection_jobs_after_menu_sync_import(
         }
         for task_id, rows_by_table in sorted(task_tables.items())
     ]
+    try:
+        record_menu_sync_receipts(db, results)
+    except Exception as exc:  # The receipt is a display hint; never fail the import over it.
+        db.rollback()
+        print(f"[menu-sync] receipt record failed: {exc}")
+    return results
+
+
+def _parse_receipt(value: str | None) -> dict | None:
+    try:
+        data = json.loads(value or "")
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("synced_at") else None
+
+
+def _receipt_kst_date(receipt: dict) -> date | None:
+    try:
+        synced = datetime.fromisoformat(str(receipt.get("synced_at")))
+    except (TypeError, ValueError):
+        return None
+    if synced.tzinfo is None:
+        synced = synced.replace(tzinfo=timezone.utc)
+    return synced.astimezone(KST).date()
+
+
+def record_menu_sync_receipts(db: Session, results: list[dict], *, now: datetime | None = None) -> None:
+    """Store, per collection task, when menu sync last delivered rows. Same-day imports accumulate."""
+    if not results:
+        return
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    today = now_utc.astimezone(KST).date()
+    for item in results:
+        key = MENU_SYNC_RECEIPT_KEY_PREFIX + str(item["task_id"])
+        row = db.query(AppSetting).filter(AppSetting.key == key).one_or_none()
+        previous = _parse_receipt(row.value if row is not None else None)
+        receipt = {
+            "synced_at": now_utc.isoformat(),
+            "date_from": item["date_from"],
+            "date_to": item["date_to"],
+            "rows_written": int(item["rows_written"]),
+        }
+        if previous is not None and _receipt_kst_date(previous) == today:
+            receipt["date_from"] = min(str(previous.get("date_from") or receipt["date_from"]), receipt["date_from"])
+            receipt["date_to"] = max(str(previous.get("date_to") or receipt["date_to"]), receipt["date_to"])
+            receipt["rows_written"] += int(previous.get("rows_written") or 0)
+        value = json.dumps(receipt, ensure_ascii=False)
+        if row is None:
+            db.add(AppSetting(key=key, value=value))
+        else:
+            row.value = value
+            row.updated_at = now_utc
+    db.commit()
+
+
+def read_today_menu_sync_receipt(db: Session, task_id: str, *, today: date | None = None) -> dict | None:
+    """The task's menu sync receipt if it was recorded today (KST), else None."""
+    row = db.query(AppSetting).filter(AppSetting.key == MENU_SYNC_RECEIPT_KEY_PREFIX + str(task_id)).one_or_none()
+    receipt = _parse_receipt(row.value if row is not None else None)
+    if receipt is None:
+        return None
+    target = today or datetime.now(KST).date()
+    return receipt if _receipt_kst_date(receipt) == target else None
