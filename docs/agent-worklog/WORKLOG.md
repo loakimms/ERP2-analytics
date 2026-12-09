@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 01:05 · Claude Code · 막힌 지식 열기·접기 수정
+- 사용자: "열기 접기가 작동하지 않는다."
+- 원인: 묶음 행이 그룹 표 전체 아래에 열려, 누른 자리에서는 아무 변화가 없는 것처럼 보임(API 요청은 정상)
+- 한 일: 누른 묶음 바로 아래에 행이 열리도록 수정(`d88eec6`), vitest 88 OK
+- 재빌드: 계보 검사 통과(실행 중 7ddfe9f 포함) → 로컬 `analytics_20261210_005719` 승격, 시험 화면(5187)도 같은 이미지로 갱신
+
 ## 2026-12-10 01:00 · Claude Code · 같은 폴더 여러 Agent 재빌드 보호
 - 사용자 지시: 같은 폴더에서 Agent 2개가 돌고 있으니 재빌드가 서로 문제를 만들지 않게
 - 한 일: `scripts/analytics_rebuild_and_verify.ps1`에 계보 검사(`HOLD_REBUILD_DROPS_RUNNING_COMMIT`)와 동시 재빌드 잠금(`HOLD_REBUILD_IN_PROGRESS`) 추가, 릴리스 폴더 사본(`D:\dev\ERP2-analytics-release-seo-20261130\scripts`)에도 같은 파일 복사. 규칙 `multi-agent-workspace-isolation.mdc`에 절 추가
