@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { KmBadge, KmNotice, KmResource } from './KnowledgeCommon';
+import { valueText } from './KnowledgeSimpleReviewView';
 import {
 	INBOX_LANES,
 	INBOX_POINT_LABELS,
@@ -300,8 +301,9 @@ function Detail({ get, unitKey, groupSize }: { get: KnowledgeGet; unitKey: strin
 							</ul>
 						</div>
 					) : null}
+					<OtherReplies peers={x.other_replies} mine={[...x.values, ...x.result_colors]} />
 					<div className="km-inbox-block">
-						<h4>답글 원문 (최대 5건)</h4>
+						<h4>이 지식의 답글 원문 (최대 5건)</h4>
 						<ul>
 							{x.originals.map((o, i) => (
 								<li key={i}>
@@ -331,7 +333,7 @@ function Detail({ get, unitKey, groupSize }: { get: KnowledgeGet; unitKey: strin
 					) : null}
 					{x.values.length || x.result_colors.length ? (
 						<p className="km-muted">
-							읽어 낸 값: {[...x.values, ...x.result_colors].join(', ')}
+							이 지식에서 읽어 낸 값: {[valueText(x.values), ...x.result_colors].filter(Boolean).join(', ')}
 						</p>
 					) : null}
 				</div>
@@ -369,13 +371,16 @@ function DecidePanel({ canApprove, saveAvailable, onApprove, onDecide }: { canAp
 		<div className="km-inbox-decide" data-testid="km-inbox-decide">
 			<h4>판단</h4>
 			<div className="km-inbox-decide-buttons">
-				{canApprove ? (
-					<button type="button" className="km-btn" data-testid="km-inbox-decide-approve" onClick={onApprove}>
-						승인
-					</button>
-				) : (
-					<span className="km-muted">이 지식은 지금 규칙으로 승인할 수 없습니다(조건부·소유자 승인은 다음 단계).</span>
-				)}
+				<button
+					type="button"
+					className="km-btn"
+					data-testid="km-inbox-decide-approve"
+					disabled={!canApprove}
+					title={canApprove ? undefined : '지금 규칙으로는 승인할 수 없습니다'}
+					onClick={onApprove}
+				>
+					승인
+				</button>
 				<button
 					type="button"
 					className={`km-btn${mode === 'EXCLUDE' ? ' is-selected' : ''}`}
@@ -399,6 +404,12 @@ function DecidePanel({ canApprove, saveAvailable, onApprove, onDecide }: { canAp
 					보류
 				</button>
 			</div>
+			{!canApprove ? (
+				<p className="km-muted" data-testid="km-inbox-decide-why">
+					승인 불가: 표준 사용법 앱이나 다른 답글과 값이 다르거나, 효능·안전 등 공식 근거가 필요한 표현이 있어 지금 규칙으로는 승인할 수 없습니다. 지금은 답글 제외 또는 보류를 선택하고, 상황에
+					따라 다르다는 조건부 승인과 대표 결정 승인은 2단계에서 추가됩니다.
+				</p>
+			) : null}
 			{mode ? (
 				<div className="km-inbox-decide-form">
 					<label>
@@ -426,6 +437,31 @@ function DecidePanel({ canApprove, saveAvailable, onApprove, onDecide }: { canAp
 					</button>
 				</div>
 			) : null}
+		</div>
+	);
+}
+
+type PeerView = { total: number; shown: { unit_key: string; values: string[] | null; result_colors: string[] | null; member_count: number; excerpt: { status: string; text?: string } | null }[] };
+
+/** Other replies of the same topic that state another value (why the row says "다른 답글과 값이 다름"). */
+function OtherReplies({ peers, mine }: { peers: unknown; mine: string[] }) {
+	const p = peers as PeerView | null;
+	if (!p || !Array.isArray(p.shown) || !p.shown.length) return null;
+	return (
+		<div className="km-inbox-block" data-testid="km-inbox-other-replies">
+			<h4>
+				값이 다른 다른 답글 ({fmt(p.total)}묶음{p.total > p.shown.length ? `, 많은 순 ${fmt(p.shown.length)}묶음 표시` : ''})
+			</h4>
+			<ul>
+				{p.shown.map((o) => (
+					<li key={o.unit_key}>
+						<span className="km-inbox-peer-value">{[valueText(o.values || []), ...(o.result_colors || [])].filter(Boolean).join(', ') || '값 없음'}</span>
+						<span className="km-muted"> · 답글 {fmt(o.member_count)}건</span>
+						<div>{o.excerpt?.status === 'OK' ? o.excerpt.text : <span className="km-muted">원문을 읽을 수 없습니다</span>}</div>
+					</li>
+				))}
+			</ul>
+			{mine.length ? <p className="km-muted">이 지식의 값: {valueText(mine.filter((v) => v.includes('=')))}</p> : null}
 		</div>
 	);
 }

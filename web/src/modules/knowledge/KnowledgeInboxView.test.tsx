@@ -113,7 +113,8 @@ describe('KnowledgeInboxView', () => {
 		fireEvent.click(await screen.findByTestId('km-inbox-tab-CAUTION'));
 		fireEvent.click(await screen.findByTestId('km-inbox-needs-detail'));
 		const panel = await screen.findByTestId('km-inbox-decide');
-		expect(within(panel).queryByTestId('km-inbox-decide-approve')).not.toBeInTheDocument();
+		expect(within(panel).getByTestId('km-inbox-decide-approve')).toBeDisabled();
+		expect(within(panel).getByTestId('km-inbox-decide-why')).toHaveTextContent('승인 불가');
 		fireEvent.click(within(panel).getByTestId('km-inbox-decide-exclude'));
 		fireEvent.change(within(panel).getByTestId('km-inbox-decide-note'), { target: { value: '사용법 앱 기준이 맞음' } });
 		fireEvent.click(within(panel).getByTestId('km-inbox-decide-save'));

@@ -1127,12 +1127,12 @@
 .km-inbox-points { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .km-inbox-actions { white-space: nowrap; }
 .km-inbox-actions .km-btn { margin-left: 4px; }
-.km-inbox-detail-row td { background: #f8fafc; }
+.km-inbox-detail-row td { background: var(--km-surface-2); color: var(--km-text); }
 .km-inbox-detail { display: flex; flex-direction: column; gap: 8px; padding: 4px 8px; }
 .km-inbox-block h4 { margin: 0 0 4px; font-size: 13px; }
 .km-inbox-block ul { margin: 0; padding-left: 18px; }
 .km-inbox-block li { margin-bottom: 4px; line-height: 1.5; }
-.km-inbox-block mark { background: #fef3c7; }
+.km-inbox-block mark { background: #fde68a; color: #111827; padding: 0 2px; border-radius: 2px; }
 .km-inbox-pager { display: flex; align-items: center; gap: 10px; }
 .km-legacy-flow > summary { cursor: pointer; }
 .km-inbox-decide { border-top: 1px solid #e5e7eb; margin-top: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
@@ -1141,3 +1141,6 @@
 .km-inbox-decide-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .km-inbox-decide-form input { min-width: 260px; }
 .km-btn.is-selected { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.km-inbox-block h4 { color: var(--km-text); }
+.km-inbox-detail .km-muted { color: var(--km-text-2); }
+.km-inbox-peer-value { font-weight: 700; color: #fca5a5; }
