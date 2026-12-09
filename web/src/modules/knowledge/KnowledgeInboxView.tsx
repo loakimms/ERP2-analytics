@@ -4,6 +4,7 @@ import {
 	INBOX_LANES,
 	INBOX_POINT_LABELS,
 	INBOX_SAVE_REASON_TEXT,
+	InboxApproveResult,
 	InboxDetail,
 	InboxItems,
 	InboxLane,
@@ -84,6 +85,7 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 						) : null}
 						<p className="km-muted" data-testid="km-inbox-lane-help">
 							{INBOX_LANES.find((l) => l.id === lane)?.help}
+							{lane !== 'NOT_KNOWLEDGE' ? ' 목록에서 승인하면 그 지식의 확인 항목(위험 표현·전문 내용)을 관리자가 모두 확인한 것으로 기록됩니다.' : ''}
 						</p>
 						<LaneList key={`${lane}:${offset}`} get={get} post={post} lane={lane} offset={offset} setOffset={setOffset} onSaved={summary.reload} />
 					</>
@@ -101,13 +103,21 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 	const approvable = lane !== 'NOT_KNOWLEDGE' && lane !== 'DECIDED';
 
 	async function approve(keys: string[], save: boolean) {
+		if (!keys.length) return;
 		if (!save || !post) {
 			setMessage({ tone: 'warn', text: `${INBOX_SAVE_REASON_TEXT}. 선택한 ${fmt(keys.length)}건은 저장하지 않았습니다.` });
 			return;
 		}
 		try {
-			await post(`${INBOX}/approve`, { unit_keys: keys });
-			setMessage({ tone: 'info', text: `${fmt(keys.length)}건을 승인했습니다.` });
+			const res = await post<InboxApproveResult>(`${INBOX}/approve`, { unit_keys: keys });
+			const c = res.data?.counts || {};
+			const saved = (c.SAVED || 0) + (c.DUPLICATE || 0);
+			const detail = (c.NEEDS_DETAILED_REVIEW || 0) + (c.NOT_APPROVABLE || 0);
+			const rejected = (c.REJECTED || 0) + (c.NOT_FOUND || 0);
+			const parts = [`승인 저장 ${fmt(saved)}건`];
+			if (detail) parts.push(`상세 검토 필요 ${fmt(detail)}건`);
+			if (rejected) parts.push(`저장 거부 ${fmt(rejected)}건`);
+			setMessage({ tone: rejected ? 'warn' : 'info', text: parts.join(' · ') });
 			setPicked({});
 			list.reload();
 			onSaved();
@@ -122,6 +132,7 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 			{(l) => {
 				const pickedKeys = Object.values(picked).flat();
 				const rowKey = (r: InboxRow) => r.unit_keys[0] || r.unit_key;
+				const okKeys = (r: InboxRow) => r.approvable_unit_keys ?? (r.list_approvable === false ? [] : r.unit_keys);
 				return (
 					<>
 						{message ? (
@@ -142,7 +153,7 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 								<button
 									type="button"
 									className="km-btn km-btn-link"
-									onClick={() => setPicked(Object.fromEntries(l.items.map((r) => [rowKey(r), r.unit_keys])))}
+									onClick={() => setPicked(Object.fromEntries(l.items.filter((r) => okKeys(r).length).map((r) => [rowKey(r), okKeys(r)])))}
 								>
 									이 페이지 전체 선택
 								</button>
@@ -177,11 +188,12 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 															<input
 																type="checkbox"
 																aria-label="선택"
+																disabled={!okKeys(r).length}
 																checked={!!picked[k]}
 																onChange={(e) =>
 																	setPicked((p) => {
 																		const next = { ...p };
-																		if (e.target.checked) next[k] = r.unit_keys;
+																		if (e.target.checked) next[k] = okKeys(r);
 																		else delete next[k];
 																		return next;
 																	})
@@ -202,16 +214,20 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 														<button type="button" className="km-btn km-btn-link" data-testid="km-inbox-open" onClick={() => setOpen(isOpen ? null : k)}>
 															{isOpen ? '접기' : '자세히'}
 														</button>
-														{approvable ? (
+														{approvable && okKeys(r).length ? (
 															<button
 																type="button"
 																className="km-btn"
 																data-testid="km-inbox-approve"
 																title={l.save.available ? undefined : INBOX_SAVE_REASON_TEXT}
-																onClick={() => approve(r.unit_keys, l.save.available)}
+																onClick={() => approve(okKeys(r), l.save.available)}
 															>
 																승인
 															</button>
+														) : approvable ? (
+															<span className="km-muted" data-testid="km-inbox-needs-detail" title="아래 '상세 검토 화면'에서 확인 후 승인합니다">
+																상세 검토 필요
+															</span>
 														) : null}
 													</td>
 												</tr>
@@ -254,7 +270,7 @@ function Detail({ get, unitKey, groupSize }: { get: KnowledgeGet; unitKey: strin
 		<KmResource resource={d} loadingText="원문을 불러오는 중…">
 			{(x) => (
 				<div className="km-inbox-detail" data-testid="km-inbox-detail">
-					{groupSize > 1 ? <p className="km-muted">같은 문장이 지식 {fmt(groupSize)}건에 있습니다. 승인하면 모두 함께 승인됩니다.</p> : null}
+					{groupSize > 1 ? <p className="km-muted">같은 문장이 지식 {fmt(groupSize)}건에 있습니다. 승인하면 목록 승인이 가능한 지식이 함께 승인됩니다.</p> : null}
 					{x.guide_differs.length ? (
 						<div className="km-inbox-block">
 							<h4>표준 사용법 앱과 다른 점</h4>

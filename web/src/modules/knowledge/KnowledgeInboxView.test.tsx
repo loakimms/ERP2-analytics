@@ -23,7 +23,7 @@ const row = (key: string, lane: string, statement: string, points: string[], uni
 });
 const ROWS: Record<string, any[]> = {
 	CONFLICT: [row('u1', 'CONFLICT', '레드 3 : 브라운 7 비율로 염색하시면 됩니다.', ['OFFICIAL_VALUE_DIFFERS'])],
-	CAUTION: [row('u2', 'CAUTION', '최상위 유기농 제품으로 품질 유지하고 있습니다.', ['AD_LABELING_EXPRESSION'])],
+	CAUTION: [{ ...row('u2', 'CAUTION', '최상위 유기농 제품으로 품질 유지하고 있습니다.', ['AD_LABELING_EXPRESSION']), list_approvable: false, approvable_unit_keys: [] }],
 	READY: [row('u3', 'READY', '레드 단독은 오렌지색으로 염색됩니다.', ['REPLIES_ONLY'], ['u3', 'u3b'])],
 	NOT_KNOWLEDGE: [row('u4', 'NOT_KNOWLEDGE', '만족할만한 효과를 보셨다니 정말 기쁩니다.', ['GREETING_OR_AGREEMENT'])],
 };
@@ -84,7 +84,7 @@ describe('KnowledgeInboxView', () => {
 		const sent: any[] = [];
 		const post = (async (url: string, body: unknown) => {
 			sent.push({ url, body });
-			return { data: {} };
+			return { data: { results: [], counts: { SAVED: 1, NEEDS_DETAILED_REVIEW: 1 } } };
 		}) as KnowledgePost;
 		render(<KnowledgeInboxView get={makeGet(SAVE_ON)} post={post} />);
 		fireEvent.click(await screen.findByTestId('km-inbox-tab-READY'));
@@ -92,6 +92,15 @@ describe('KnowledgeInboxView', () => {
 		fireEvent.click(screen.getByRole('checkbox', { name: '선택' }));
 		fireEvent.click(screen.getByTestId('km-inbox-approve-selected'));
 		await waitFor(() => expect(sent).toEqual([{ url: `${I}/approve`, body: { unit_keys: ['u3', 'u3b'] } }]));
+		expect(await screen.findByTestId('km-inbox-message')).toHaveTextContent('승인 저장 1건 · 상세 검토 필요 1건');
+	});
+
+	it('marks rows that need the detailed review instead of offering a list approval', async () => {
+		render(<KnowledgeInboxView get={makeGet(SAVE_ON)} />);
+		fireEvent.click(await screen.findByTestId('km-inbox-tab-CAUTION'));
+		expect(await screen.findByTestId('km-inbox-needs-detail')).toHaveTextContent('상세 검토 필요');
+		expect(screen.queryByTestId('km-inbox-approve')).not.toBeInTheDocument();
+		expect(screen.getByRole('checkbox', { name: '선택' })).toBeDisabled();
 	});
 
 	it('lists auto-excluded greetings without approve controls', async () => {

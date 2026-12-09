@@ -5,7 +5,9 @@ import unittest
 import review_reply_knowledge_inbox as inbox
 from unittest import mock
 
-from test_review_reply_knowledge_claim_approval import ADMIN, MARKETING, U_RATIO_5_5, ClaimApprovalApiBase
+import review_reply_knowledge_simple_review as sr
+from test_review_reply_knowledge_claim_approval import ADMIN, L_BROWN, L_RED, MARKETING, U_RATIO_5_5, ClaimApprovalApiBase
+from db import SessionLocal
 
 BASE = "/reviews/reply-knowledge/simple-review/inbox"
 
@@ -111,16 +113,42 @@ class InboxApiTest(ClaimApprovalApiBase):
         self.assertIn("other_replies", d)
         self.assertEqual(self.client.get(f"{BASE}/units/nope", headers=ADMIN).status_code, 404)
 
-    def test_list_approval_writes_nothing_while_the_nas_store_is_not_available(self):
+    def test_list_approval_is_refused_while_saving_is_not_available(self):
         with mock.patch.dict(os.environ, {inbox.ca.WRITE_ENV: "0"}):
             r = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5]}, headers=ADMIN)
         self.assertEqual(r.status_code, 409, r.text)
         self.assertEqual(r.json()["detail"]["code"], "INBOX_APPROVE_SAVE_NOT_AVAILABLE")
         self.assertEqual(self.client.post(f"{BASE}/approve", json={"unit_keys": []}, headers=ADMIN).status_code, 400)
         self.assertIn(self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5]}, headers=MARKETING).status_code, (401, 403))
-        # where saving is available the list approval is still not connected (NAS store step) and writes nothing
+
+    def test_list_approval_saves_through_the_single_write_path_once(self):
+        # the 5:5 fixture is simple-approvable once K2 states it and the unverifiable peer is set aside
+        p = mock.patch.object(inbox.conflict_check, "assess", lambda ctx, unit: {"status": inbox.conflict_check.NONE, "candidate": False, "peers": []})
+        p.start()
+        self.addCleanup(p.stop)
+        self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
+        sr._QUEUE.update({"key": None, "rows": None, "triage": None})
+        inbox.reset_cache()
+        r = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5, "nope"]}, headers=ADMIN)
+        self.assertEqual(r.status_code, 200, r.text)
+        by = {x["unit_key"]: x for x in r.json()["results"]}
+        self.assertEqual(by[U_RATIO_5_5]["status"], "SAVED", by)
+        self.assertEqual(by["nope"]["status"], "NOT_FOUND")
+        with SessionLocal() as db:
+            rows = db.query(inbox.ca.ReviewReplyKnowledgeClaimApproval).filter_by(approval_unit_key=U_RATIO_5_5).all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].note, inbox.LIST_NOTE)
+        self.assertTrue(rows[0].request_id.startswith("inbox:"))
+        # the unit is now decided: it leaves the open lanes; pressing again stores nothing new
+        lane = self.lanes()[U_RATIO_5_5]["lane"]
+        self.assertEqual(lane, inbox.LANE_DECIDED)
+        again = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5]}, headers=ADMIN).json()["results"][0]
+        self.assertIn(again["status"], ("NOT_APPROVABLE", "DUPLICATE"), again)
+
+    def test_detailed_review_units_are_not_saved_from_the_list(self):
         r = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5]}, headers=ADMIN)
-        self.assertIn(r.status_code, (409, 501), r.text)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["results"][0]["status"], inbox.LIST_NEEDS_DETAIL, r.json())
 
     def test_invalid_lane_and_reader_role(self):
         self.assertEqual(self.client.get(f"{BASE}/items", params={"lane": "X"}, headers=ADMIN).status_code, 400)

@@ -1691,6 +1691,11 @@ def register_claim_approval_routes(app, *, get_db_dep) -> None:
     @app.post("/reviews/reply-knowledge/claim-approvals", response_model=dict)
     def create_claim_approval(request: Request, response: Response, payload: dict = Body(default_factory=dict),
                               db: Session = Depends(get_db_dep)):
+        return save_claim_approval(request, response, db, payload)
+
+    def save_claim_approval(request: Request, response: Response, db: Session, payload: dict) -> dict:
+        """The single write path (also used by the knowledge inbox list approval): same gates, same validation, same
+        dedicated writer, same append-only table."""
         if not write_enabled():
             raise HTTPException(status_code=409, detail="claim_approval_write_not_enabled")
         uid, email, role = _identity(request)
@@ -1759,7 +1764,8 @@ def register_claim_approval_routes(app, *, get_db_dep) -> None:
 
     import review_reply_knowledge_simple_review as simple_review
 
-    simple_review.register_simple_review_routes(app, get_db_dep=get_db_dep, load_records=_records, require_reader=_require_reader)
+    simple_review.register_simple_review_routes(app, get_db_dep=get_db_dep, load_records=_records, require_reader=_require_reader,
+                                                save_approval=save_claim_approval)
 
     def _store(request, response, db, ctx, n, request_id, digest, uid, email, role, _replay):
         unit = n["unit"]

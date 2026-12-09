@@ -892,7 +892,7 @@ def analysis_snapshot(registry: dict, path: Path | None = None) -> dict:
     return {"available": True, "reason": None, "classes": body["classes"]} | meta
 
 
-def register_simple_review_routes(app, *, get_db_dep, load_records, require_reader) -> None:
+def register_simple_review_routes(app, *, get_db_dep, load_records, require_reader, save_approval=None) -> None:
     import review_reply_knowledge_api as rk
 
     base = "/reviews/reply-knowledge/simple-review"
@@ -1075,19 +1075,51 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
         return rk.private_view(request, response, inbox.unit_detail(ctx, unit, row, conflict_peer_view) | {"save": _save_state(db)})
 
     @app.post(base + "/inbox/approve", response_model=dict)
-    def knowledge_inbox_approve(request: Request, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db_dep)):
-        """List approval from the inbox. The approval store is the NAS operational DB only; until that store is set up
-        and this endpoint is connected to it (separate approved step), nothing is written here."""
+    def knowledge_inbox_approve(request: Request, response: Response, payload: dict = Body(default_factory=dict),
+                                db: Session = Depends(get_db_dep)):
+        """List approval (Owner 2026-12-09): approving a row from the list records that the admin confirmed every
+        confirmation item of that unit. Each unit goes through the single write path (same gates, validation, writer
+        and table); a unit that needs the detailed review is not saved and is reported back."""
         require_reader(request)
         keys = payload.get("unit_keys")
-        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys) or len(keys) > 500:
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys) or len(keys) > 200:
             raise HTTPException(status_code=400, detail="unit_keys_required")
         save = _save_state(db)
-        if not save["available"]:
+        if not save["available"] or save_approval is None:
             raise HTTPException(status_code=409, detail={"code": "INBOX_APPROVE_SAVE_NOT_AVAILABLE", "reason": save["reason"],
                                                          "single_store": save["single_store"]})
-        raise HTTPException(status_code=501, detail={"code": "INBOX_APPROVE_NOT_CONNECTED",
-                                                     "detail": "NAS approval store connection is a separate step"})
+        ctx = _ctx(db)
+        records = load_records(db) or []
+        triages = queue_triage(ctx, records)
+        lanes = {r["unit_key"]: r["lane"] for r in _inbox(ctx, records)}
+        results = []
+        for key in dict.fromkeys(keys):
+            unit = ctx.registry["units"].get(key)
+            t = triages.get(key) if unit else None
+            if unit is None:
+                results.append({"unit_key": key, "status": "NOT_FOUND"})
+                continue
+            item = inbox.list_approval_payload(unit, t, lanes.get(key))
+            if item["status"] != inbox.LIST_OK:
+                results.append({"unit_key": key, "status": item["status"], "code": item.get("code")})
+                continue
+            try:
+                out = save_approval(request, Response(), db, item["payload"])
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {"code": exc.detail}
+                if exc.status_code in (401, 403):
+                    raise
+                results.append({"unit_key": key, "status": "REJECTED", "code": detail.get("code"), "detail": detail.get("detail")})
+                continue
+            results.append({"unit_key": key, "status": "DUPLICATE" if out.get("duplicate") else "SAVED"})
+        if any(r["status"] in ("SAVED", "DUPLICATE") for r in results):
+            with _QUEUE_LOCK:
+                _QUEUE.update({"key": None, "rows": None, "triage": None})
+            inbox.reset_cache()
+        counts: dict[str, int] = {}
+        for r in results:
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+        return rk.private_view(request, response, {"results": results, "counts": counts})
 
     @app.get(base + "/reuse-summary", response_model=dict)
     def simple_review_reuse_summary(request: Request, response: Response, db: Session = Depends(get_db_dep)):

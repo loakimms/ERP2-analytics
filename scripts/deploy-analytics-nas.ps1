@@ -589,6 +589,16 @@ try {
     Write-Info "Firebase Admin env file not found locally; user management Admin SDK will be disabled after NAS recreate."
   }
 
+  # Knowledge claim approval store settings (NAS only, holds the writer credential): read when present, never uploaded
+  # from local. Absent = the approval store stays off (the compose defaults are off / empty).
+  & ssh.exe @sshOpts $sshTarget "test -s '$NasPath/docker/env.knowledge.approval.local'" 2>$null
+  if ($LASTEXITCODE -eq 0) {
+    $composeEnvFiles = "$composeEnvFiles --env-file docker/env.knowledge.approval.local"
+    Write-Step 'Knowledge approval env: NAS file docker/env.knowledge.approval.local kept as-is and read'
+  } else {
+    Write-Info 'Knowledge approval env not on NAS: claim approval saving stays off'
+  }
+
   $lsCmd = "set -euo pipefail; ls -l '$remoteTar' '$remoteLock' '$remoteCompose'"
   & ssh.exe @sshOpts $sshTarget ("bash -lc " + [char]34 + $lsCmd + [char]34)
   Assert-Ok 'SSH verify uploaded files'

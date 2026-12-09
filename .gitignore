@@ -1,6 +1,7 @@
 # 로컬 전용 env (운영/NAS에 배포되지 않음)
 docker/env.analytics.local
 docker/env.firebase.admin.local
+docker/env.knowledge.approval.local
 env.web.local
 
 # 로컬 데이터 (start-analytics-local.ps1 바인드 마운트)

@@ -1357,6 +1357,12 @@ export type InboxRow = {
 	claim_type: string | null;
 	values: string[];
 	result_colors: string[];
+	list_approvable?: boolean;
+	approvable_unit_keys?: string[];
+};
+export type InboxApproveResult = {
+	results: { unit_key: string; status: 'SAVED' | 'DUPLICATE' | 'NEEDS_DETAILED_REVIEW' | 'NOT_APPROVABLE' | 'NOT_FOUND' | 'REJECTED'; code?: string | null }[];
+	counts: Record<string, number>;
 };
 export type InboxItems = { lane: InboxLane; total: number; total_units: number; offset: number; limit: number; items: InboxRow[]; save: InboxSave };
 export type InboxGuideEntry = { entry_key: string; source_id: string | null; statement: string | null; original_text: string | null; products: string[] | null; reply_value?: string; guide_values?: string[] };

@@ -159,14 +159,16 @@ def inbox_rows(ctx: ca.Context, records: list[dict], queue_rows, queue_triage, q
     for r in rows:
         unit = units[r["unit_key"]]
         sentences = _readable(excerpts, unit)
-        lane, points = lane_for(ctx, unit, r, triages.get(r["unit_key"]) or {}, sentences)
+        triage = triages.get(r["unit_key"]) or {}
+        lane, points = lane_for(ctx, unit, r, triage, sentences)
         kinds = {"review": 0, "qna": 0}
         for m in unit["members"]:
             kinds["review" if m["knowledge_id"].startswith("rrk:") else "qna"] += 1
         out.append({"unit_key": r["unit_key"], "lane": lane, "points": points, "statement": sentences[0] if sentences else None,
                     "products": list(unit.get("products") or []), "member_count": r["member_count"],
                     "source_replies": r["source_replies"], "source_kinds": kinds, "claim_type": unit.get("claim_type"),
-                    "values": list(unit.get("values") or []), "result_colors": list(unit.get("result_colors") or [])})
+                    "values": list(unit.get("values") or []), "result_colors": list(unit.get("result_colors") or []),
+                    "list_approvable": lane in (LANE_READY, LANE_CAUTION, LANE_CONFLICT) and list_approvable(triage)})
     out.sort(key=lambda x: (LANES.index(x["lane"]), -(x["member_count"] or 0), x["unit_key"]))
     with _LOCK:
         _CACHE.update({"key": key, "rows": out})
@@ -192,8 +194,10 @@ def grouped(rows: list[dict]) -> list[dict]:
         if g is None:
             g = out[key] = dict(r) | {"unit_keys": [], "points": list(r["points"]), "products": list(r["products"]),
                                       "member_count": 0, "source_replies": 0,
-                                      "source_kinds": {"review": 0, "qna": 0}}
+                                      "source_kinds": {"review": 0, "qna": 0}, "approvable_unit_keys": []}
         g["unit_keys"].append(r["unit_key"])
+        if r.get("list_approvable"):
+            g["approvable_unit_keys"].append(r["unit_key"])
         g["member_count"] += r["member_count"] or 0
         g["source_replies"] += r["source_replies"] or 0
         for k in ("review", "qna"):
@@ -201,8 +205,44 @@ def grouped(rows: list[dict]) -> list[dict]:
         g["points"] = g["points"] + [p for p in r["points"] if p not in g["points"]]
         g["products"] = g["products"] + [p for p in r["products"] if p not in g["products"]]
     rows_out = list(out.values())
+    for g in rows_out:
+        g["list_approvable"] = bool(g["approvable_unit_keys"])
     rows_out.sort(key=lambda g: (LANES.index(g["lane"]), -g["member_count"], g["unit_keys"][0]))
     return rows_out
+
+
+LIST_OK = "OK"
+LIST_NEEDS_DETAIL = "NEEDS_DETAILED_REVIEW"
+LIST_NOT_APPROVABLE = "NOT_APPROVABLE"
+LIST_NOTE = "목록 승인: 관리자가 지식 검토함 목록에서 확인 항목을 모두 확인하고 승인함"
+
+
+def list_approvable(triage: dict | None) -> bool:
+    return bool(triage and triage.get("payload") and (triage.get("check") or {}).get("ok") is True)
+
+
+def list_approval_payload(unit: dict, triage: dict | None, lane: str | None) -> dict:
+    """The request a list approval sends through the single write path (Owner 2026-12-09: approving from the list
+    records every confirmation item of the unit as confirmed by the admin). Units the simple triage sends to the
+    detailed review, and units outside the approvable lanes, are not sent."""
+    if lane not in (LANE_READY, LANE_CAUTION, LANE_CONFLICT):
+        return {"status": LIST_NOT_APPROVABLE}
+    if not list_approvable(triage):
+        return {"status": LIST_NEEDS_DETAIL, "code": ((triage or {}).get("check") or {}).get("code")}
+    conf = triage["confirmations"]
+    p = dict(triage["payload"])
+    if conf.get("expert_review"):
+        p["expert_review"] = {k: True for k in conf["expert_review"]}
+    p["risk_review"] = {c: {i: True for i in items} for c, items in (conf.get("risk_review") or {}).items()}
+    p["note"] = LIST_NOTE
+    # one request per unit version and supersede point: pressing twice stores once
+    p["request_id"] = "inbox:" + ca._sha(f"{unit['unit_key']}:{unit['unit_sha256']}:{p.get('supersedes_record_id')}")[:32]
+    return {"status": LIST_OK, "payload": p}
+
+
+def reset_cache() -> None:
+    with _LOCK:
+        _CACHE.update({"key": None, "rows": None})
 
 
 def lane_counts(rows: list[dict], decisions_known: bool) -> dict:
