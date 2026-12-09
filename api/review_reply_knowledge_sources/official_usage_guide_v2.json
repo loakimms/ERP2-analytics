@@ -3855,7 +3855,9 @@
      "caution": [],
      "limitation": [],
      "qualifiers": [],
-     "notes": [],
+     "notes": [
+      "2026-12-10: 숙성 시간 값은 opc4:storage:red-aging-time(실온 1~3시간, 냉장 8~12시간, 권장)이 대체. 이 항목은 보류 유지."
+     ],
      "extractionVersion": "official_usage_guide_extraction_v2",
      "sourceFidelityStatus": "PASS",
      "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
@@ -4046,13 +4048,15 @@
      "limitation": [],
      "qualifiers": [],
      "notes": [
-      "내추럴·암라는 염모제 범위(products)가 아니므로 안내 문장에만 포함한다."
+      "내추럴·암라는 염모제 범위(products)가 아니므로 안내 문장에만 포함한다.",
+      "Archived 2026-12-10 (HOLD_UNRESOLVED) applicabilityBasis: 제품별 원료 범위 미확정: 호호바 오일 성분 문서 없음, '화학성분 없음' 표시·광고 적합성 미검토."
      ],
      "extractionVersion": "official_usage_guide_extraction_v2",
      "sourceFidelityStatus": "PASS",
      "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
-     "applicabilityStatus": "HOLD_UNRESOLVED",
-     "applicabilityBasis": "제품별 원료 범위 미확정: 호호바 오일 성분 문서 없음, '화학성분 없음' 표시·광고 적합성 미검토."
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 OPC-20261210-FACTS 3행: 제품별 전성분 자료로 확인. 레드(헨나엽·엠블리카·아카시아콘신나·멜리아·바코파·사핀더스), 브라운(인디고페라엽 + 레드와 같은 원료), 헤어팩 4종(허브 가루·식물 추출물·커리리프 오일·숯가루), 호호바 오일(호호바골든오일 100%) 모두 식물성 원료. '화학성분 없음'은 OPC-20261103-0618 6행('그대로 사용')대로. 맥주효모 샴푸 제외.",
+     "applicabilityRecord": "OPC-20261210-FACTS"
     },
     {
      "unitKey": "opc3:ingredient:organic-certified",
@@ -4101,6 +4105,211 @@
      "applicabilityStatus": "VERIFIED_CONSISTENT",
      "applicabilityBasis": "2026-12-10 OPC-20261210-ORGANIC: 레드·브라운 원료 유기농 인증 확인. USDA NOP 인증 품목(NOP ID 4920005449)에 헨나·인디고·암라와 함께 시카카이·님·바코파(브라미)·리타(소프넛)도 포함되고, 2026 수출 거래인증서 ORG/PC/2606/001537(NPOP·NOP)에 Sujata Premium Henna RED·BROWN이 Organic으로 기재됨. 대표 결정: 주원료 인증이면 충분. 헤어팩·맥주효모 샴푸는 계속 제외.",
      "applicabilityRecord": "OPC-20261210-ORGANIC"
+    }
+   ]
+  },
+  {
+   "sourceId": "operator_confirmed_owner_decisions_20261210",
+   "sourceType": "OPERATOR_CONFIRMED_CURRENT_GUIDANCE",
+   "authorityClass": "OPERATOR_CONFIRMED_CURRENT_GUIDANCE",
+   "sourceVersion": "OPC-20261210-FACTS",
+   "confirmation": {
+    "recordId": "OPC-20261210-FACTS",
+    "confirmedBy": "ERP2-analytics 운영자 (Claude Code 대화 사용자)",
+    "confirmedAt": "2026-12-10T03:00:00+09:00",
+    "channel": "Claude Code conversation 2026-12-10 (지식 사전 재설계 사실 후보 F1·F2·F4·F5·F7 결정)",
+    "approvalStatus": "APPROVED",
+    "approvedScope": {
+     "products": [
+      "레드 헤나",
+      "브라운 헤나",
+      "헤어팩",
+      "호호바 오일"
+     ],
+     "excludedProducts": [
+      "맥주효모 샴푸"
+     ]
+    },
+    "statementVerbatim": [
+     "1. 사용시간 헤어팩 40분 ~ 1시간, 오일은 사용 시간이 없다. 암라, 내추럴 일반 트리트 허브 상품은 헤어팩과 동일",
+     "2. 레드 숙성 실온 1~3시간·냉장 8~12시간 이것도 앞에서 헤나 논문 자료를 제공했다. 이 시간을 지키지 않으면 안되는 것은 아니다. 권장 시간이다.",
+     "3. '100% 천연·화학성분 없음' 제품별 효능 효과와 전성분이 나와 있는 파일 제공했다.",
+     "임산부 안내와 사용량 기준도 정해야 합니다. => 임산부 사용 가능(사용량 기준 필요 없음) 다만, 알러지 테스트는 필수, 알레지가 없으면 사용하는 데는 문제 없음"
+    ],
+    "recordSha256": "99a588db9c9fb881d6d328460b1ac5464c89f763ad82070a09fef9d739f323c9"
+   },
+   "units": [
+    {
+     "unitKey": "opc4:duration:herb-pack",
+     "factType": "STANDARD_DURATION",
+     "kind": "duration",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 1,
+        "text": "1. 사용시간 헤어팩 40분 ~ 1시간, 오일은 사용 시간이 없다. 암라, 내추럴 일반 트리트 허브 상품은 헤어팩과 동일"
+       }
+      ]
+     },
+     "originalText": "헤어팩(두피케어·딥클린·볼륨업·손상케어)과 암라·내추럴 등 허브 트리트먼트 제품은 바른 뒤 40분~1시간 두었다가 헹굽니다.",
+     "productScope": [
+      "수자타 헤어팩 4종"
+     ],
+     "products": [
+      "헤어팩"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [
+      "대표 결정 1행: 암라·내추럴 등 허브 트리트먼트 제품도 헤어팩과 같은 시간. 이 두 제품은 가이드 제품 라벨이 없어 products·productScope에는 넣지 않고 문장에만 둔다(내추럴은 염색 범위 밖 variant로 관리)."
+     ],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-FACTS 1행). OPC-20261103-0618 7행('허브 및 허브팩은 40분으로 표시')·사용가이드 '헤어팩 - 1시간'과 같은 범위."
+    },
+    {
+     "unitKey": "opc4:duration:jojoba-none",
+     "factType": "STANDARD_DURATION",
+     "kind": "duration",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 1,
+        "text": "1. 사용시간 헤어팩 40분 ~ 1시간, 오일은 사용 시간이 없다. 암라, 내추럴 일반 트리트 허브 상품은 헤어팩과 동일"
+       }
+      ]
+     },
+     "originalText": "호호바 오일은 정해진 사용 시간이 없습니다.",
+     "productScope": [
+      "수자타 호호바 오일"
+     ],
+     "products": [
+      "호호바 오일"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-FACTS 1행)."
+    },
+    {
+     "unitKey": "opc4:storage:red-aging-time",
+     "factType": "STORAGE",
+     "kind": "restriction",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 2,
+        "text": "2. 레드 숙성 실온 1~3시간·냉장 8~12시간 이것도 앞에서 헤나 논문 자료를 제공했다. 이 시간을 지키지 않으면 안되는 것은 아니다. 권장 시간이다."
+       }
+      ]
+     },
+     "originalText": "레드는 반죽 후 숙성해 사용할 수 있습니다. 권장 숙성 시간은 실온 1~3시간, 냉장 8~12시간이며 꼭 지켜야 하는 시간은 아닙니다.",
+     "productScope": [
+      "수자타 레드"
+     ],
+     "products": [
+      "레드 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "HOLD_UNRESOLVED",
+     "applicabilityBasis": "숙성 시간 값은 2026-12-10 대표 결정(OPC-20261210-FACTS 2행, 권장 시간)으로 확정. 이전 기록(OPC-20261103-0618 4행: 상온 3시간, 냉장 12~24시간)을 대체. 다만 반죽을 두는 것 자체가 허가 문서 주의사항(혼합액 밀폐 보존 금지, 사용 후 잔액 폐기)과 어떻게 맞는지 대표 확인 전까지 보류(opc3:storage:red-aging 보류 사유와 같음)."
+    },
+    {
+     "unitKey": "opc4:caution:pregnancy",
+     "factType": "CAUTION",
+     "kind": "caution",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 4,
+        "text": "임산부 안내와 사용량 기준도 정해야 합니다. => 임산부 사용 가능(사용량 기준 필요 없음) 다만, 알러지 테스트는 필수, 알레지가 없으면 사용하는 데는 문제 없음"
+       }
+      ]
+     },
+     "originalText": "임산부도 사용할 수 있습니다. 다만 사용 전 알레르기(패치) 테스트는 반드시 하고, 이상 반응이 없으면 사용하는 데 문제가 없습니다. 사용량은 임산부라고 따로 정하지 않습니다.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운",
+      "수자타 헤어팩"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나",
+      "헤어팩"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [
+      "사용량 기준(F7)은 대표 결정으로 따로 두지 않는다."
+     ],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "HOLD_UNRESOLVED",
+     "applicabilityBasis": "사실은 2026-12-10 대표 결정(OPC-20261210-FACTS 4행)으로 기록. 표현 규칙 HV14('임산부·아이도 사용 가능'은 쓰지 않는다, OPC-20261103-0618 25행)와 충돌하고, 염모제 법정 주의 표시(임산부 주의)와 답글 문구를 어떻게 맞출지 대표 확인 전까지 답글 생성에는 쓰지 않음."
     }
    ]
   }
@@ -4174,7 +4383,8 @@
   "basisRecords": [
    "OPC-20261021-1431",
    "OPC-20261103-0618",
-   "OPC-20261210-ORGANIC"
+   "OPC-20261210-ORGANIC",
+   "OPC-20261210-FACTS"
   ],
   "supersedesRecordId": "HVS-20261021-1431",
   "confirmedBy": "ERP2-analytics 운영자 (Cursor 대화 사용자)",
@@ -4374,10 +4584,17 @@
      "review"
     ],
     "basisLine": 29,
-    "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
+    "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법은 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
     "basisRecord": "OPC-20261103-0618",
     "archivedText": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분·유기농 인증 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
-    "amendedBy": "OPC-20261210-ORGANIC"
+    "amendedBy": "OPC-20261210-FACTS",
+    "archivedTexts": [
+     {
+      "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
+      "amendedBy": "OPC-20261210-ORGANIC",
+      "replacedBy": "OPC-20261210-FACTS"
+     }
+    ]
    },
    {
     "ruleId": "HV18",
@@ -4451,6 +4668,29 @@
      "USDA Organic Integrity Database Operation Profile: Sankhla Mehandi Udhyog, NOP ID 4920005449, Certifier OneCert International, Certified (HANDLING) since 2021-12-23, profile updated 2026-10-05. Certified products include Henna Powder, Indigofera Tinctoria Powder, Amla Powder, Shikakai Powder, Neem Leaves Powder, Brahmi/Bacopa Monnieri Powder, Soap Nut/Reetha Powder.",
      "Provisional Transaction Certificate ORG/PC/2606/001537 (RSOCA NAB-00013, NPOP/NOP, 2026-06-20): Henna Powder = Sujata Premium Henna RED, Indigo Powder = Sujata (Premium) Henna BROWN, Organic, importer LOA GLOBAL.",
      "2026 import records (commercial invoices, provisional TCs, customs declarations) and NOP/NPOP certificates 2019-2026, submitted to Coupang 2026-12-07 (owner file: SUJATA ORGANIC CERTIFICATE/20261207_쿠팡 해명 자료 제출.zip)."
+    ]
+   },
+   {
+    "recordId": "OPC-20261210-FACTS",
+    "confirmedBy": "ERP2-analytics 운영자 (Claude Code 대화 사용자)",
+    "confirmedAt": "2026-12-10T03:00:00+09:00",
+    "channel": "Claude Code conversation 2026-12-10 (지식 사전 재설계 사실 후보 F1·F2·F4·F5·F7 결정)",
+    "statementVerbatim": [
+     "1. 사용시간 헤어팩 40분 ~ 1시간, 오일은 사용 시간이 없다. 암라, 내추럴 일반 트리트 허브 상품은 헤어팩과 동일",
+     "2. 레드 숙성 실온 1~3시간·냉장 8~12시간 이것도 앞에서 헤나 논문 자료를 제공했다. 이 시간을 지키지 않으면 안되는 것은 아니다. 권장 시간이다.",
+     "3. '100% 천연·화학성분 없음' 제품별 효능 효과와 전성분이 나와 있는 파일 제공했다.",
+     "임산부 안내와 사용량 기준도 정해야 합니다. => 임산부 사용 가능(사용량 기준 필요 없음) 다만, 알러지 테스트는 필수, 알레지가 없으면 사용하는 데는 문제 없음"
+    ],
+    "recordSha256": "99a588db9c9fb881d6d328460b1ac5464c89f763ad82070a09fef9d739f323c9",
+    "evidenceDocuments": [
+     "content_product_info 전성분(로컬 분석 DB, 2026-09-30 등록): 레드·브라운 SKU 82288271914 등, 헤어팩 4종 SKU 90418877488, 호호바 오일 SKU 83332115398",
+     "content_sku_asset ingredient_document: '헤나 함유 성분 분석 내용.pdf', '7_dye-release.pdf', '5_Indigo_Indigofera_Tinctoria_OCR_OCR.pdf' (2026-09-30 등록)"
+    ],
+    "amends": [
+     "HV17: '제품별 원료 100%·화학성분 범위' 문구 삭제(opc3:ingredient:plant-100 확정)"
+    ],
+    "notAmended": [
+     "HV14 '임산부·아이도 사용 가능'은 쓰지 않음: 대표 결정 4행과 충돌, 표현 확인 전까지 유지(opc4:caution:pregnancy 보류)"
     ]
    }
   ]

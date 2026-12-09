@@ -2541,8 +2541,10 @@ class OwnerDecisions20261103Test(unittest.TestCase):
 
     # Owner 2026-12-10 (OPC-20261210-ORGANIC): organic-certified moved from HOLD to VERIFIED with USDA NOP / NPOP evidence.
     # Archived: HOLD_KEYS also held "opc3:ingredient:organic-certified".
-    HOLD_KEYS = {"opc3:storage:red-aging", "opc3:storage:leftover-paste", "opc3:ingredient:plant-100"}
-    VERIFIED_KEYS = {"opc3:storage:brown-no-aging", "opc3:storage:powder", "opc3:ingredient:organic-certified"}
+    # Owner 2026-12-10 (OPC-20261210-FACTS): plant-100 moved from HOLD to VERIFIED with the per-product full ingredient lists.
+    # Archived: HOLD_KEYS also held "opc3:ingredient:plant-100".
+    HOLD_KEYS = {"opc3:storage:red-aging", "opc3:storage:leftover-paste"}
+    VERIFIED_KEYS = {"opc3:storage:brown-no-aging", "opc3:storage:powder", "opc3:ingredient:organic-certified", "opc3:ingredient:plant-100"}
 
     def setUp(self) -> None:
         self.data = json.loads(v3.GUIDE_PATH.read_text(encoding="utf-8"))
@@ -2595,6 +2597,30 @@ class OwnerDecisions20261103Test(unittest.TestCase):
         self.assertEqual(set(unit["products"]), {"레드 헤나", "브라운 헤나"})
         for product in ("헤어팩", "호호바 오일"):
             self.assertNotIn("opc3:ingredient:organic-certified", {u["unit_key"] for u in v3.product_guide_reference(self.units, [product])})
+
+    def test_owner_facts_20261210_are_verbatim_and_hold_conflicts(self) -> None:
+        src = next(s for s in self.data["sources"] if s["sourceId"] == "operator_confirmed_owner_decisions_20261210")
+        record = src["confirmation"]["statementVerbatim"]
+        self.assertEqual(src["confirmation"]["recordSha256"], hashlib.sha256("\n".join(record).encode("utf-8")).hexdigest())
+        status = {}
+        for unit in src["units"]:
+            for quote in unit["sourceLocation"]["quotes"]:
+                self.assertEqual(record[quote["recordLine"] - 1], quote["text"])
+            self.assertNotIn("맥주효모 샴푸", unit["products"])
+            status[unit["unitKey"]] = unit["applicabilityStatus"]
+        self.assertEqual(status, {
+            "opc4:duration:herb-pack": "VERIFIED_CONSISTENT",
+            "opc4:duration:jojoba-none": "VERIFIED_CONSISTENT",
+            "opc4:storage:red-aging-time": "HOLD_UNRESOLVED",
+            "opc4:caution:pregnancy": "HOLD_UNRESOLVED",
+        })
+        self.assertIn("40분~1시간", self.by_key["opc4:duration:herb-pack"]["text"])
+        self.assertNotIn("opc4:storage:red-aging-time", self.by_key)
+        self.assertNotIn("opc4:caution:pregnancy", self.by_key)
+        self.assertIn("임산부·아이도 사용 가능", self.rules["HV14"]["text"])
+        self.assertNotIn("화학성분", self.rules["HV17"]["text"])
+        self.assertIn("레드 숙성", self.rules["HV17"]["text"])
+        self.assertEqual(self.rules["HV17"]["archivedTexts"][-1]["replacedBy"], "OPC-20261210-FACTS")
 
     def test_storage_questions_get_the_verified_units_and_keep_cautions(self) -> None:
         self.assertIn("opc3:storage:brown-no-aging", self._keys("수자타 헤나 브라운", "브라운도 숙성해서 써야 하나요?"))
