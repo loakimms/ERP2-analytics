@@ -273,8 +273,33 @@
                                          "Run 3 NAS tests (local_nas_parity, nas_candidate_assembly, nas_same_image_release) before the next NAS deploy",
                                          "Classify 35 remaining untracked items in the official folder",
                                          "4243 tagged lock copies remain in D:\\dev\\ERP2-analytics\\docker (ignored files) - separate cleanup decision",
-                                         "D1 / period-delta / release1 / final-approved-delta / canonical-togle-fix-tmp / baseline-sync / agent-host-1545-prep / agent-investigation worktrees: retention review"
-                                     ]
+                                         "D1 / period-delta / release1 / final-approved-delta / canonical-togle-fix-tmp / baseline-sync / agent-host-1545-prep / agent-investigation worktrees: retention review",
+                                         "DONE 2026-12-09: the 8 worktrees above were removed (owner approval). See worktreeCleanup20261209"
+                                     ],
+                       "worktreeCleanup20261209":  {
+                                                       "approvedBy":  "owner (2026-12-09, option: archive then remove)",
+                                                       "removedWorktrees":  [
+                                                                                "D:\\dev\\ERP2-analytics-agent-d1-single-agent",
+                                                                                "D:\\dev\\ERP2-analytics-agent-host-1545-prep",
+                                                                                "D:\\dev\\ERP2-analytics-agent-investigation",
+                                                                                "D:\\dev\\ERP2-analytics-baseline-sync",
+                                                                                "D:\\dev\\ERP2-analytics-canonical-togle-fix-tmp",
+                                                                                "D:\\dev\\ERP2-analytics-final-approved-delta",
+                                                                                "D:\\dev\\ERP2-analytics-period-delta",
+                                                                                "D:\\dev\\ERP2-analytics-release1"
+                                                                            ],
+                                                       "preservedUncommittedState":  [
+                                                                                         "preserve/worktree-agent-d1-single-agent-20261209 (a3d2063, docs/host-agent D1 evidence 11 files)",
+                                                                                         "preserve/worktree-canonical-togle-fix-tmp-20261209 (7782588, staged code 15 files; main changed the same files 12-34 times later, so content comparison is still open but nothing is lost)",
+                                                                                         "preserve/worktree-final-approved-delta-20261209 (09286ee, old lock/baseline + manifest)",
+                                                                                         "preserve/worktree-period-delta-20261209 (b13db09, old lock/baseline + nas-fast-release-operation.mdc)",
+                                                                                         "preserve/worktree-release1-20261209 (8cb2686, old lock/baseline)"
+                                                                                     ],
+                                                       "keptBranches":  "prep/host-agent-1545 (13 commits not in main), investigation/runtime-v1 (28), governance/baseline-sync-20261124 (1) stay as local branches",
+                                                       "archive":  "D:\\dev\\_archive\\analytics-worktrees-20261209 (16.7GB: 8 NAS image tars 2026-11-13..11-27, releases/_candidates, period-delta backups/pilot-backfill and _backups, release1 docker/env.analytics.local which differed from other copies)",
+                                                       "discarded":  "node_modules, __pycache__, pytest cache, timestamped docker lock copies, env files identical to the canonical/runtime copies",
+                                                       "notTouched":  "ERP2-analytics-release-seo-20261130 (runtime root), ERP2-analytics-sujata and ERP2-analytics-agent-km-shadow (Sujata protected block)"
+                                                   }
                    },
                    {
                        "block":  "Block H",
@@ -979,6 +1004,7 @@
                                                    "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261113_180143*.tar",
                                                    "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261120_174609*.tar",
                                                    "D:\\dev\\ERP2-analytics-release1\\analytics_images_*.tar (6, 2026-11-26~27)",
+                                                   "MOVED 2026-12-09: the period-delta and release1 tars above are now in D:\\dev\\_archive\\analytics-worktrees-20261209\\<folder>\\",
                                                    "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_192541*.tar",
                                                    "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_194447*.tar",
                                                    "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261203_173803*.tar"

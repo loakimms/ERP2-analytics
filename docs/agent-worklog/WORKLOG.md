@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 01:30 · Claude Code · D:\dev analytics 작업 폴더 8개 정리(보관 후 제거)
+- 상태: 완료(사용자 승인: 보관 후 제거). 운영 폴더·코드 변경 없음
+- 제거한 worktree: agent-d1-single-agent, agent-host-1545-prep, agent-investigation, baseline-sync, canonical-togle-fix-tmp, final-approved-delta, period-delta, release1
+- 보존: 미커밋 변경 5개 폴더 → `preserve/worktree-<폴더>-20261209` 브랜치. main 미반영 커밋 브랜치 3개(prep/host-agent-1545, investigation/runtime-v1, governance/baseline-sync-20261124)는 그대로 둠
+- 보관: 옛 NAS 이미지 tar 8개·후보·백업 16.7GB → `D:\dev\_archive\analytics-worktrees-20261209`
+- 건드리지 않음: release-seo-20261130(운영 런타임 루트), sujata·agent-km-shadow(수자타 보호 Block)
+- 기록: `governance/RESOURCE_REGISTRY.json` `worktreeCleanup20261209`
+- 남은 것: canonical-togle-fix-tmp 미커밋 코드와 main 내용 비교(브랜치로 보존됨), 보관 폴더 삭제 여부는 대표 판단
+
 ## 2026-12-10 01:10 · Claude Code · 대표 결정: 레드 후 브라운은 다음날 추천(산화 후 더 진함)
 - 상태: 커밋 `73fcddb` 푸시, 로컬 재빌드·승격 완료(`analytics_20261209_234351`). NAS 미반영
 - 한 일: D12에 다음날 쪽 추천(PREFERRED·COMPARATIVE) 허용 `OWNER_PREFERENCES`, 당일 추천 문장은 `same_day_preferred`로 계속 거부, 헤나 당일/다음날 차이 충돌 제외, 관리자 문장 "더 추천" 허용
