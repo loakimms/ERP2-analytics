@@ -5,6 +5,16 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-09 12:00 · Claude Code · 로컬 Host Agent 실행기 설치본 우선 실행
+- 상태: 완료(코드). 운영 반영은 다음 표준 재빌드 때
+- 브랜치/커밋: `canonical/main` (원격 미푸시)
+- 한 일: 메뉴 동기화 "스크립트 이상: Agent 재설치 필요" 원인 조사. 11:12 데이터 수집 화면의 로컬 "Host Agent 실행기(cmd)"가 정상 설치본 Agent를 강제 종료하고 레포 모드 Agent를 띄움 → 레포 모드는 `menuSyncScripts=repo_unverified`로 메뉴 동기화 차단. 사용자가 설치본으로 수동 교체(11:26). 로컬 실행기를 설치본 우선(레포 모드 Agent는 `/shutdown` 후 교체, 메뉴 동기화 중이면 교체 안 함, 설치본 실패 시 레포 자동 전환 안 함, 설치본 없을 때만 레포)으로 수정
+- 변경 파일: `web/public/local/Start-Analytics-HostAgent.ps1`, `web/public/local/Run-Start-Analytics-HostAgent.cmd`(재생성), `tools/test-public-host-agent-launchers.ps1`(설치본 우선·구문 검사 추가), `web/public/nas/Run-Install-Analytics-HostAgent.cmd`(현재 NAS 설치 파일 기준 재생성, prebuild 결과와 동일)
+- 검증: 수정 cmd 실제 실행 — 설치본 같은 버전 실행 중 → 재시작 없음, exit 0, Agent·Worker PID 그대로. 시험 스크립트의 로컬 실행기 항목 PASS. 못 한 검증: 레포 모드 Agent가 떠 있을 때 교체 동작(일부러 레포 모드를 띄워야 해서 생략)
+- 기존 실패(이번 변경 무관): `test-public-host-agent-launchers.ps1`의 NAS 설치 파일 "기존 작업 재사용" 안내 검사는 HEAD에서도 실패
+- 묻지 않고 진행한 결정: Host Agent 버전은 올리지 않음(설치본 내부 실행기·NAS 실행기는 변경 없음). 메뉴 동기화 화면 문구(`repo_unverified`→"재설치 필요")는 그대로
+- 남은 문제 / 다음 작업: 다음 표준 재빌드 때 웹 배포 파일에 반영. 설치본 실행기 `Test-InstalledAgentCurrent`가 버전만 비교해 같은 버전 레포 모드 Agent를 "실행 중"으로 보는 점은 후속 검토
+
 ## 2026-12-09 11:30 · Claude Code · 수자타 AI 지식사전 UI·승인 간소화 진행 현황 분석·인계
 - 상태: 완료(분석·인계 문서). 구현 재개는 사용자 방향 결정 대기
 - 브랜치/커밋: `canonical/main` (인계 문서·이 로그만, 원격 미푸시)

@@ -42,6 +42,19 @@ foreach ($relativePath in $targets) {
 
 $localStart = Get-Text "web\public\local\Start-Analytics-HostAgent.ps1"
 Assert-NotContains $localStart 'C:\dev\ERP2-analytics\tools\start-host-agent.ps1' "local start launcher에 C: 하드코딩이 남아 있습니다."
+# 설치본이 있으면 설치본을 먼저 실행해야 한다(레포 모드로 바꿔 띄우면 메뉴 동기화가 막힌다).
+Assert-Contains $localStart '$InstallDir = "$env:LOCALAPPDATA\ERP2-Analytics-HostAgent"' "local start launcher가 설치본 경로를 기본값으로 갖지 않습니다."
+$installedIndex = $localStart.IndexOf('& $installedStart')
+$repoIndex = $localStart.IndexOf('$repoRoot = Resolve-AnalyticsRepoRoot')
+Assert-True ($installedIndex -ge 0 -and $repoIndex -gt $installedIndex) "local start launcher가 레포 Agent보다 설치본 Agent를 먼저 실행하지 않습니다."
+Assert-Contains $localStart 'installMode' "local start launcher가 실행 중 Agent의 설치 모드를 확인하지 않습니다."
+Assert-Contains $localStart 'menuSyncRunning' "local start launcher가 메뉴 동기화 진행 중 교체를 막지 않습니다."
+Assert-Contains $localStart '/shutdown' "local start launcher가 레포 모드 Agent에 정상 종료를 요청하지 않습니다."
+$parseErrors = $null
+[void][System.Management.Automation.Language.Parser]::ParseInput($localStart, [ref]$null, [ref]$parseErrors)
+Assert-True (@($parseErrors).Count -eq 0) ("local start launcher 구문 오류: " + (@($parseErrors | ForEach-Object { $_.Message }) -join " / "))
+$localStartCmd = Get-Text "web\public\local\Run-Start-Analytics-HostAgent.cmd"
+Assert-Contains $localStartCmd '& $installedStart' "local Run-Start cmd가 수정된 ps1로 다시 생성되지 않았습니다."
 
 $localInstall = Get-Text "web\public\local\Install-Analytics-HostAgent.ps1"
 Assert-NotContains $localInstall 'C:\dev\ERP2-analytics\tools\host-agent.ps1' "local install launcher에 agent C: 하드코딩이 남아 있습니다."
