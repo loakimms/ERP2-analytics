@@ -78,10 +78,12 @@ OWNER_DECISION_VALUES = {
         # Owner 2026-12-09: a color goal ("진한 갈색을 원하면 레드 후 브라운") is a sample-color usage, not a conflict
         # (archived: {"D12_EXCEPTION_COLOR", "D12_EXCEPTION_REVERSE_ORDER"})
         "conflict_flags": {"D12_EXCEPTION_REVERSE_ORDER"},
-        "outside_flags": {"D12_EXCEPTION_OTHER_INTERVAL", "D12_EXCEPTION_PREFERENCE"},
+        # Owner 2026-12-09: next day is recommended (red oxidises first, brown then dyes darker; same as an experienced
+        # practitioner) -> a next-day preference is inside the decision (archived: {..OTHER_INTERVAL, ..PREFERENCE})
+        "outside_flags": {"D12_EXCEPTION_OTHER_INTERVAL"},
         # Owner 2026-12-09: "2시간 이상" is within the decision (archived: {"PREFERENCE", "VALUE_RANGE_QUALIFIER"});
         # a range on another value still fails the pinned values above (e.g. HOURS=48)
-        "outside_qualifiers": {"PREFERENCE"},
+        "outside_qualifiers": set(),  # Owner 2026-12-09 next-day recommendation (archived: {"PREFERENCE"})
     },
 }
 REVISION_COLOR_RE = re.compile(r"갈색|흑갈색|붉|오렌지|주황|검정|검은|색상|색감|컬러|진하게|연하게|밝게")
@@ -864,7 +866,8 @@ def _validate_evidence_item(ctx: Context, unit: dict, item: dict, products: list
         outside = [m["knowledge_id"] for m in members if reply_groups.get(m["knowledge_id"]) not in (None, *(st.get("products") or []))]
         if outside:
             raise ApprovalError(409, "CLAIM_APPROVAL_OUTSIDE_POLICY_SCOPE", {"out_of_scope_replies": len(outside)})
-        if expression["modality"] not in K1_MODALITIES.get(st.get("decision"), set()):
+        if expression["modality"] not in K1_MODALITIES.get(st.get("decision"), set()) and not _owner_preference_ok(
+                ctx, qid, unit, members, expression["modality"]):
             raise ApprovalError(409, "CLAIM_APPROVAL_CONFLICTS_POLICY", {"modality": expression["modality"], "decision": st.get("decision")})
         pinned = OWNER_DECISION_VALUES.get(qid)
         if pinned:
@@ -900,6 +903,32 @@ def _validate_evidence_item(ctx: Context, unit: dict, item: dict, products: list
         raise ApprovalError(409, "CLAIM_APPROVAL_CONFLICTS_OFFICIAL", conflicts)
     return {"type": EV_EXPERT, "aspects": sorted(aspects), "distinct_source_count": unit.get("distinct_source_count"),
             "conflict_status": unit.get("conflict_status")}
+
+
+# Owner 2026-12-09: after red, brown dyes darker once the red has met the air and oxidised, so the next day is
+# recommended (same as an experienced practitioner). A recommendation toward the next day is inside D12; a
+# recommendation of the same day is not, and a sentence that cannot be read is not guessed.
+OWNER_PREFERENCES = {"D12": {"modalities": {"PREFERRED", "COMPARATIVE"}, "value_part": "NEXT_DAY"}}
+SAME_DAY_PREFERRED_RE = re.compile(r"당일[^.!?\n]{0,20}(?:더|가장|제일)\s*(?:좋|추천|진하|잘)|당일(?:에|날)?\s*(?:하시는\s*(?:게|것이)\s*)?(?:추천|권장)")
+
+
+def _owner_preference_ok(ctx: "Context", qid: str, unit: dict, members: list[dict], modality: str) -> bool:
+    pref = OWNER_PREFERENCES.get(qid)
+    if not pref or modality not in pref["modalities"] or not is_henna(unit):
+        return False
+    terms = [v.split("=", 1)[1] for v in unit.get("values") or [] if v.startswith("INTERVAL_TERM=")]
+    if not any(pref["value_part"] in t.split("+") for t in terms):
+        return False
+    excerpts = source_excerpts(ctx.db, members)
+    texts = [(excerpts.get(_member_ref(m)) or {}) for m in members]
+    if any(t.get("status") != "OK" for t in texts):
+        return False
+    return not any(same_day_preferred(t.get("text") or "") for t in texts)
+
+
+def same_day_preferred(text: str) -> bool:
+    # "당일 또는 다음날(더 추천)" / "당일 보다는 다음날 더 추천" recommend the next day, not the same day
+    return any("다음" not in m.group(0) and "보다" not in m.group(0) for m in SAME_DAY_PREFERRED_RE.finditer(text))
 
 
 def is_henna(unit: dict) -> bool:
@@ -958,7 +987,9 @@ def _check_revision_scope(unit: dict, statement: str, approved: list[str]) -> No
                              if not cv.value_stated(v, unit_values) or value_aspect(unit, v) not in approved)
     found["qualifiers"] = sorted(q for q in set(REVISION_QUALIFIER_RE.findall(statement))
                                  # Owner 2026-12-09: "2시간 이상" is the henna minimum time, not a widened claim
-                                 if not ("DURATION" in approved and is_henna(unit) and re.fullmatch(r"[23]\s*시간\s*이상", q)))
+                                 if not ("DURATION" in approved and is_henna(unit) and re.fullmatch(r"[23]\s*시간\s*이상", q))
+                                 # Owner 2026-12-09: "다음날 (더) 추천" — the next day dyes darker after the red oxidises
+                                 and not ("INTERVAL" in approved and is_henna(unit) and re.fullmatch(r"더\s*(?:추천|좋)", q)))
     found = {k: v for k, v in found.items() if v}
     if found:
         raise ApprovalError(409, "CLAIM_APPROVAL_REVISION_OUT_OF_SCOPE", found)

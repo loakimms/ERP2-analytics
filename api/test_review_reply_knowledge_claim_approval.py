@@ -921,7 +921,8 @@ class D12RegressionTest(ClaimApprovalApiBase):
         for u in self.reg["units"].values():
             for m in u["members"]:
                 flags = {f for f in m.get("context_flags") or [] if f in (
-                    "D12_EXCEPTION_OTHER_INTERVAL", "D12_EXCEPTION_PREFERENCE", "D12_EXCEPTION_REVERSE_ORDER")}
+                    # Owner 2026-12-09: a next-day preference is inside D12 now (archived: also D12_EXCEPTION_PREFERENCE)
+                    "D12_EXCEPTION_OTHER_INTERVAL", "D12_EXCEPTION_REVERSE_ORDER")}
                 if not flags or "D12" not in u["policy_links"]:
                     continue
                 approved = sorted(set(u["aspects"]) & D12_ASPECTS) or ["INTERVAL"]

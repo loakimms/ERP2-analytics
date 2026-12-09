@@ -233,3 +233,11 @@ class HennaDurationOwnerDecisionTest(unittest.TestCase):
             ca._check_revision_scope(henna, "레드는 최대 2시간 둡니다", ["DURATION"])
         with self.assertRaises(ca.ApprovalError):
             ca._check_revision_scope(dict(henna, products=["P_HAIRPACK_DAMAGE_CARE"]), "2시간 이상 둡니다", ["DURATION"])
+
+    def test_only_a_same_day_recommendation_is_read_as_one(self):
+        """Owner 2026-12-09: the next day is recommended (red oxidises first, then brown dyes darker)."""
+        ca = inbox.ca
+        for t in ("당일 또는 다음날(더 추천)", "당일 보다는 다음날 더 추천드리는데", "레드 후 다음날 브라운이 더 진하게 됩니다"):
+            self.assertFalse(ca.same_day_preferred(t), t)
+        for t in ("당일에 하시는 게 더 좋습니다", "당일 바로 하시는 것이 가장 잘 됩니다", "당일 추천드립니다"):
+            self.assertTrue(ca.same_day_preferred(t), t)
