@@ -121,8 +121,8 @@
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261210_012606",
-                    "previousImageTag":  "analytics_20261210_005719",
+                    "currentImageTag":  "analytics_20261210_020522",
+                    "previousImageTag":  "analytics_20261210_012606",
                     "nasReferencedTags":  [
                                               "analytics_20261209_175422",
                                               "analytics_20261209_143318",
@@ -137,7 +137,7 @@
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "4a7930d",
+                    "currentImageGitSha":  "5afd40d",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
@@ -188,7 +188,8 @@
                                             "analytics_20261210_004044",
                                             "analytics_20261210_005219",
                                             "analytics_20261210_005719",
-                                            "analytics_20261210_012606"
+                                            "analytics_20261210_012606",
+                                            "analytics_20261210_020522"
                                         ]
                            },
     "blocks":  [
