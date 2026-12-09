@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 01:45 · Claude Code · 작업 폴더 보관본 16.7GB 삭제
+- 상태: 완료(사용자 지시: 다시 쓸 이유가 없으면 남기지 않음)
+- 삭제: `D:\dev\_archive\analytics-worktrees-20261209` 전체
+- 근거: 이미지 tar 8개 = 로컬 Docker에 같은 이미지 존재 / 11월 DB·NAS 이전 백업 = 운영 폴더 `_backups\db` 12-06·12-07 전체 백업으로 대체 / release1 env 파일 = 운영 파일과 키·값 같음(서식만 다름) / 후보 스냅샷 = git으로 재생성 가능
+- 유지: `preserve/worktree-*-20261209` 브랜치 5개, main 미반영 브랜치 3개(용량 거의 없음)
+
 ## 2026-12-10 01:30 · Claude Code · D:\dev analytics 작업 폴더 8개 정리(보관 후 제거)
 - 상태: 완료(사용자 승인: 보관 후 제거). 운영 폴더·코드 변경 없음
 - 제거한 worktree: agent-d1-single-agent, agent-host-1545-prep, agent-investigation, baseline-sync, canonical-togle-fix-tmp, final-approved-delta, period-delta, release1

@@ -298,6 +298,7 @@
                                                        "keptBranches":  "prep/host-agent-1545 (13 commits not in main), investigation/runtime-v1 (28), governance/baseline-sync-20261124 (1) stay as local branches",
                                                        "archive":  "D:\\dev\\_archive\\analytics-worktrees-20261209 (16.7GB: 8 NAS image tars 2026-11-13..11-27, releases/_candidates, period-delta backups/pilot-backfill and _backups, release1 docker/env.analytics.local which differed from other copies)",
                                                        "discarded":  "node_modules, __pycache__, pytest cache, timestamped docker lock copies, env files identical to the canonical/runtime copies",
+                                                       "archiveDeleted":  "DELETED 2026-12-09 (owner: no reason to keep if not reused). Tars duplicated images still in local docker; November DB/NAS migration backups superseded by runtime _backups/db dumps of 2026-12-06 and 2026-12-07; release1 env.analytics.local had the same keys and values as the runtime copy (format only); candidates are rebuildable from git",
                                                        "notTouched":  "ERP2-analytics-release-seo-20261130 (runtime root), ERP2-analytics-sujata and ERP2-analytics-agent-km-shadow (Sujata protected block)"
                                                    }
                    },
@@ -1005,6 +1006,7 @@
                                                    "D:\\dev\\ERP2-analytics-period-delta\\analytics_images_analytics_20261120_174609*.tar",
                                                    "D:\\dev\\ERP2-analytics-release1\\analytics_images_*.tar (6, 2026-11-26~27)",
                                                    "MOVED 2026-12-09: the period-delta and release1 tars above are now in D:\\dev\\_archive\\analytics-worktrees-20261209\\<folder>\\",
+                                                   "DELETED 2026-12-09: that archive folder was deleted (same images remain in local docker)",
                                                    "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_192541*.tar",
                                                    "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261130_194447*.tar",
                                                    "D:\\dev\\ERP2-analytics-release-seo-20261130\\analytics_images_analytics_20261203_173803*.tar"
