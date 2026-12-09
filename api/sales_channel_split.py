@@ -155,6 +155,61 @@ CHANNEL_GROUP_LABELS = {
     GROUP_UNCLASSIFIED: "미분류(관리자 확인 필요)",
 }
 
+# ------------------------------------------------------------------------- W3b togle dispatch (other malls)
+# Owner decision 2026-12-10: ERP receives the direct sources (Smartstore API, Coupang Wing) plus the togle dispatch
+# malls except the direct-channel duplicates (Smartstore, Smartstore N, Coupang, Coupang Rocket Growth; already removed
+# by the togle parser) and the ERP-excluded malls below. Analytics' own mall totals keep every mall; only this ERP
+# read API applies the exclusion, at query time, without writing anything.
+TOGLE_SOURCE = "togle_dispatch"
+PARENT_TOGLE = "togle"
+TOGLE_OTHER = "TG_OTHER"
+TOGLE_AMOUNT_BASIS = "togle_product_payment_amount"
+TOGLE_ITEM_KEY_BASIS = "togle_sent_mall_product_option"
+ERP_EXCLUDED_TOGLE_MALL_NAMES = ("로아글로벌 주식회사", "R)기타 미용실", "24(연동x)")
+_TOGLE_DIRECT_DUPLICATE = re.compile(r"스마트\s*스토어|쿠팡|N\s*배송|로켓\s*그로스", re.I)
+TOGLE_MALL_CODES = {
+    "R_11번가": "TG_R_11ST",
+    "11번가": "TG_11ST",
+    "R_G마켓": "TG_R_GMARKET",
+    "지마켓": "TG_GMARKET",
+    "R_옥션": "TG_R_AUCTION",
+    "옥션": "TG_AUCTION",
+    "카카오쇼핑": "TG_KAKAO",
+    "카페24": "TG_CAFE24",
+    "토스쇼핑": "TG_TOSS",
+    "화해쇼핑": "TG_HWAHAE",
+    "유튜브쇼핑": "TG_YOUTUBE",
+}
+for _mall, _code in TOGLE_MALL_CODES.items():
+    CHANNEL_GROUPS[_code] = _code
+    CHANNEL_GROUP_LABELS[_code] = f"토글 {_mall}"
+
+
+def _mall_norm(value: object) -> str:
+    return re.sub(r"\s+", "", str(value or "")).lower()
+
+
+_EXCLUDED_NORM = {_mall_norm(m) for m in ERP_EXCLUDED_TOGLE_MALL_NAMES}
+_TOGLE_CODE_BY_NORM = {_mall_norm(m): c for m, c in TOGLE_MALL_CODES.items()}
+
+
+def togle_erp_exclusion(mall_name: object, mall_group: object = None) -> str | None:
+    """-> None when the togle row goes to ERP, else the reason it is left out."""
+    if _mall_norm(mall_name) in _EXCLUDED_NORM:
+        return "ERP_EXCLUDED_MALL"
+    if _TOGLE_DIRECT_DUPLICATE.search(f"{mall_name or ''} {mall_group or ''}"):
+        return "DIRECT_SOURCE_DUPLICATE"
+    return None
+
+
+def togle_channel(mall_name: object) -> tuple[str, str, str]:
+    """-> (channel_code, channel_raw_value, classification_status). A mall without an agreed code stays TG_OTHER."""
+    raw = _clean(mall_name)
+    code = _TOGLE_CODE_BY_NORM.get(_mall_norm(raw))
+    if code:
+        return code, raw, CONFIRMED
+    return TOGLE_OTHER, raw, OTHER_CODE
+
 
 def channel_group(channel_code: str) -> str:
     """ERP-facing grouping; codes without an agreed group (SELLER_GUARANTEE, OTHER, UNCONFIRMED) stay UNCLASSIFIED."""
@@ -226,6 +281,13 @@ def channel_code_catalog() -> list[dict]:
     rows += [
         {"parent_channel": PARENT_COUPANG, "source": COUPANG_SOURCE, "channel_code": COUPANG_OTHER, "raw_value": "(원본값 그대로)", "classification_status": OTHER_CODE},
         {"parent_channel": PARENT_COUPANG, "source": COUPANG_SOURCE, "channel_code": COUPANG_UNCONFIRMED, "raw_value": "", "classification_status": UNCONFIRMED},
+    ]
+    rows += [
+        {"parent_channel": PARENT_TOGLE, "source": TOGLE_SOURCE, "channel_code": c, "raw_value": m, "classification_status": CONFIRMED}
+        for m, c in TOGLE_MALL_CODES.items()
+    ]
+    rows += [
+        {"parent_channel": PARENT_TOGLE, "source": TOGLE_SOURCE, "channel_code": TOGLE_OTHER, "raw_value": "(토글 쇼핑몰 이름 그대로)", "classification_status": OTHER_CODE},
     ]
     for r in rows:
         r["channel_group"] = channel_group(r["channel_code"])
@@ -731,7 +793,7 @@ def _files_differ_dates(s: Session, date_from: date, date_to: date) -> set[date]
 
 
 def _completeness(row: dict, differ: set[date]) -> str:
-    if row["source"] == COMMERCE_SOURCE:
+    if row["source"] in (COMMERCE_SOURCE, TOGLE_SOURCE):
         return REFUND_NOT_COLLECTED_STATUS
     if row["date"] in differ:
         return SOURCE_FILES_DIFFER
@@ -784,7 +846,55 @@ def erp_row(row: dict, differ: set[date]) -> dict:
     out["row_key"] = "|".join([out["date"], out["source"], out["channel_code"], row["channel_raw_value"] or "", out["external_item_key"]])
     out["row_hash"] = _row_hash(out)
     out["computed_at"] = row["computed_at"].isoformat() if row.get("computed_at") else None
+    if row["source"] == TOGLE_SOURCE:
+        out["mall_name"] = row.get("mall_name")
+        out["mall_group"] = row.get("mall_group")
     return out
+
+
+def _togle_legacy_rows(s: Session, legacy_model: Any, date_from: date, date_to: date) -> list[Any]:
+    m = legacy_model
+    return list(s.execute(
+        select(m.date, m.product_id, m.platform, m.mall_name, m.external_item_key, m.product_name, m.option_name,
+               m.order_count, m.quantity, m.amount, m.source_file_sha256, m.created_at)
+        .where(and_(m.date >= date_from, m.date <= date_to, m.source == TOGLE_SOURCE))
+    ).all())
+
+
+def togle_channel_rows(s: Session, legacy_model: Any, date_from: date, date_to: date) -> list[dict]:
+    """Togle dispatch rows for ERP in channel-row shape; excluded malls and direct-source duplicates are left out."""
+    out = []
+    for r in _togle_legacy_rows(s, legacy_model, date_from, date_to):
+        if togle_erp_exclusion(r.mall_name, r.platform):
+            continue
+        code, raw, status = togle_channel(r.mall_name)
+        out.append({
+            "date": r.date, "date_basis": "order_date", "source": TOGLE_SOURCE, "parent_channel": PARENT_TOGLE,
+            "channel_code": code, "channel_raw_value": raw, "classification_status": status,
+            "external_item_key": r.external_item_key or str(r.product_id), "item_key_basis": TOGLE_ITEM_KEY_BASIS,
+            "product_id": r.product_id, "product_name": r.product_name, "option_name": r.option_name,
+            "order_count": r.order_count, "quantity": r.quantity, "amount": r.amount, "amount_basis": TOGLE_AMOUNT_BASIS,
+            "refund_order_count": None, "refund_quantity": None, "refund_amount": None, "refund_basis": REFUND_NOT_COLLECTED,
+            "source_file_sha256": r.source_file_sha256, "source_evidence": None, "reference_file_sha256": None,
+            "computed_at": r.created_at, "mall_name": _clean(r.mall_name) or None, "mall_group": _clean(r.platform) or None,
+        })
+    out.sort(key=lambda x: (x["date"], x["channel_code"], x["channel_raw_value"], x["external_item_key"]))
+    return out
+
+
+def _togle_row_selected(row: dict, *, parent_channel: str | None, channel_codes: list[str] | None, source: str | None,
+                        include_unconfirmed: bool, channel_groups: list[str] | None) -> bool:
+    if parent_channel and parent_channel != PARENT_TOGLE:
+        return False
+    if source and source != TOGLE_SOURCE:
+        return False
+    if channel_codes and row["channel_code"] not in channel_codes:
+        return False
+    if channel_groups and channel_group(row["channel_code"]) not in channel_groups:
+        return False
+    if not include_unconfirmed and row["classification_status"] != CONFIRMED:
+        return False
+    return True
 
 
 def _validate_range(date_from: date, date_to: date) -> None:
@@ -797,6 +907,7 @@ def _validate_range(date_from: date, date_to: date) -> None:
 def query_channel_sku_sales(
     s: Session, *, date_from: date, date_to: date, parent_channel: str | None, channel_codes: list[str] | None,
     source: str | None, include_unconfirmed: bool, offset: int, limit: int, channel_groups: list[str] | None = None,
+    legacy_model: Any = None,
 ) -> dict:
     t = channel_daily_table
     conds = [t.c.date >= date_from, t.c.date <= date_to]
@@ -815,7 +926,28 @@ def query_channel_sku_sales(
     if not include_unconfirmed:
         conds.append(t.c.classification_status == CONFIRMED)
     order = (t.c.date, t.c.parent_channel, t.c.source, t.c.channel_code, t.c.channel_raw_value, t.c.external_item_key)
-    rows = [dict(r) for r in s.execute(select(t).where(and_(*conds)).order_by(*order).offset(offset).limit(limit + 1)).mappings()]
+    filters = dict(parent_channel=parent_channel, channel_codes=channel_codes, source=source,
+                   include_unconfirmed=include_unconfirmed, channel_groups=channel_groups)
+    togle = []
+    if legacy_model is not None and (not parent_channel or parent_channel == PARENT_TOGLE) and (not source or source == TOGLE_SOURCE):
+        togle = [r for r in togle_channel_rows(s, legacy_model, date_from, date_to) if _togle_row_selected(r, **filters)]
+    if not togle:
+        rows = [dict(r) for r in s.execute(select(t).where(and_(*conds)).order_by(*order).offset(offset).limit(limit + 1)).mappings()]
+    else:
+        # Same fixed order as before: within a date the direct rows keep the database order and the togle rows
+        # ("togle" sorts after "coupang" and "smartstore") follow.
+        direct = [dict(r) for r in s.execute(select(t).where(and_(*conds)).order_by(*order)).mappings()]
+        by_date: dict[date, list[dict]] = {}
+        for r in togle:
+            by_date.setdefault(r["date"], []).append(r)
+        merged: list[dict] = []
+        for r in direct:
+            for d in sorted(k for k in by_date if k < r["date"]):
+                merged.extend(by_date.pop(d))
+            merged.append(r)
+        for d in sorted(by_date):
+            merged.extend(by_date[d])
+        rows = merged[offset:offset + limit + 1]
     more = len(rows) > limit
     rows = rows[:limit]
     differ = _files_differ_dates(s, date_from, date_to)
@@ -834,8 +966,12 @@ def query_channel_sku_sales(
             "source_evidence": "EXACT_SOURCE_MATCH=운영 집계에 쓰인 원본 파일과 SHA-256 동일, REEXPORT_METRICS_MATCH=다른 재다운로드 파일이며 옵션별 주문·수량·매출·취소수량·취소금액만 운영 집계와 동일(과거 원본의 판매방식과 같다는 직접 증거 아님, reference_file_sha256=운영 기록 파일 지문), NAS_METRICS_ZERO_ROW_DIFF=운영 원본 파일 없음. 재다운로드 파일과 매출 발생 옵션의 5개 지표가 같고 0원 옵션 행만 달라 운영 집계 수치를 그대로 쓰고 판매방식만 연결(source_file_sha256=운영 기록 파일 지문, reference_file_sha256=재다운로드 파일 지문), NAS_SNAPSHOT_OPTION_CLASSIFIED=운영 원본 파일 재현 불가. 운영 집계 수치를 그대로 쓰고 옵션별 고정 판매방식(재다운로드 파일 근거)만 연결한 분류이며 원본 일치가 아니다(2026-11-22)",
             "erp_mapping": "channel_code와 ERP 거래처 연결은 ERP 관리자가 직접 확정한다",
             "channel_group": "스마트스토어는 N배송(SS_N_DELIVERY)과 판매자발송(SS_GENERAL=일반·오늘출발) 두 묶음, N판매자배송(SS_SELLER_GUARANTEE)·기타·미확인은 UNCLASSIFIED",
+            "togle_scope": "source=togle_dispatch(parent_channel=togle)는 토글 발송내역 중 스마트스토어·스마트스토어 N배송·쿠팡·쿠팡 로켓그로스(직접 수집과 중복)와 ERP 전송 제외 판매처를 뺀 나머지 쇼핑몰이다. 판매처는 channel_code와 mall_name으로 구분하고, 코드가 정해지지 않은 쇼핑몰은 TG_OTHER(OTHER_CODE, 관리자 확인)로 보낸다",
+            "togle_amount": "amount_basis=togle_product_payment_amount 행의 amount는 토글 '상품결제금액' 합계(주문일 기준)이며 수수료·할인 정산과 후속 취소·반품이 반영되지 않았다. refund_basis=NOT_COLLECTED",
+            "erp_excluded_mall_names": list(ERP_EXCLUDED_TOGLE_MALL_NAMES),
         },
         "channel_groups": CHANNEL_GROUP_LABELS,
+        "erp_excluded_mall_names": list(ERP_EXCLUDED_TOGLE_MALL_NAMES),
     }
 
 
@@ -901,8 +1037,50 @@ def channel_sales_check(s: Session, *, date_from: date, date_to: date, legacy_mo
         if lg is not None:
             rec["parent_total"] = {f: round(lg[f], 2) for f in fields}
         out.append(rec)
+    out.extend(_togle_sales_check(s, legacy_model, date_from, date_to))
+    out.sort(key=lambda r: (r["date"], r["source"]))
     return {"ok": True, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "rows": out,
-            "equation": "parent_total = confirmed + other_code + unconfirmed"}
+            "equation": "parent_total = confirmed + other_code + unconfirmed",
+            "togle_equation": "togle parent_total = sent + erp_excluded + direct_duplicate (sent = channel-sku-sales togle 행 합계)",
+            "erp_excluded_mall_names": list(ERP_EXCLUDED_TOGLE_MALL_NAMES)}
+
+
+def _togle_sales_check(s: Session, legacy_model: Any, date_from: date, date_to: date) -> list[dict]:
+    fields = ("order_count", "quantity", "amount")
+    zero = lambda: {f: 0.0 if f == "amount" else 0 for f in fields}  # noqa: E731
+    days: dict[date, dict] = {}
+    for r in _togle_legacy_rows(s, legacy_model, date_from, date_to):
+        cur = days.setdefault(r.date, {"parent_total": zero(), "sent": zero(), "erp_excluded": zero(), "direct_duplicate": zero(),
+                                       "excluded_malls": {}, "channels": {}})
+        vals = {"order_count": int(r.order_count or 0), "quantity": int(r.quantity or 0), "amount": float(r.amount or 0)}
+        reason = togle_erp_exclusion(r.mall_name, r.platform)
+        buckets = [cur["parent_total"]]
+        if reason == "ERP_EXCLUDED_MALL":
+            buckets.append(cur["erp_excluded"])
+            buckets.append(cur["excluded_malls"].setdefault(_clean(r.mall_name), zero()))
+        elif reason:
+            buckets.append(cur["direct_duplicate"])
+        else:
+            buckets.append(cur["sent"])
+            code = togle_channel(r.mall_name)[0]
+            buckets.append(cur["channels"].setdefault(code, zero()))
+        for b in buckets:
+            for f in fields:
+                b[f] += vals[f]
+    out = []
+    for d in sorted(days):
+        cur = days[d]
+        rnd = lambda v: {f: round(v[f], 2) for f in fields}  # noqa: E731
+        diff = {f: round(cur["parent_total"][f] - cur["sent"][f] - cur["erp_excluded"][f] - cur["direct_duplicate"][f], 2) for f in fields}
+        out.append({
+            "date": d.isoformat(), "source": TOGLE_SOURCE, "parent_channel": PARENT_TOGLE,
+            "status": "MATCH" if all(abs(v) < 0.005 for v in diff.values()) else "MISMATCH",
+            "parent_total": rnd(cur["parent_total"]), "sent": rnd(cur["sent"]), "erp_excluded": rnd(cur["erp_excluded"]),
+            "direct_duplicate": rnd(cur["direct_duplicate"]), "diff": diff,
+            "excluded_malls": {k: rnd(v) for k, v in sorted(cur["excluded_malls"].items())},
+            "channels": {k: rnd(v) for k, v in sorted(cur["channels"].items())},
+        })
+    return out
 
 
 def build_erp_router(*, engine_getter: Callable[[], Engine], session_factory: Callable[[], Session], legacy_model: Any,
@@ -917,17 +1095,17 @@ def build_erp_router(*, engine_getter: Callable[[], Engine], session_factory: Ca
     @router.get("/channel-codes")
     def erp_channel_codes(request: Request) -> dict:
         _guard(request)
-        return {"ok": True, "codes": channel_code_catalog()}
+        return {"ok": True, "codes": channel_code_catalog(), "erp_excluded_mall_names": list(ERP_EXCLUDED_TOGLE_MALL_NAMES)}
 
     @router.get("/channel-sku-sales")
     def erp_channel_sku_sales(
         request: Request,
         date_from: date,
         date_to: date,
-        parent_channel: str | None = Query(None, pattern="^(coupang|smartstore)$"),
+        parent_channel: str | None = Query(None, pattern="^(coupang|smartstore|togle)$"),
         channel_code: list[str] | None = Query(None),
         channel_group: list[str] | None = Query(None),
-        source: str | None = Query(None, pattern="^(commerce_orders|coupang_wing)$"),
+        source: str | None = Query(None, pattern="^(commerce_orders|coupang_wing|togle_dispatch)$"),
         include_unconfirmed: bool = True,
         cursor: str | None = None,
         limit: int = Query(1000, ge=1, le=ERP_MAX_LIMIT),
@@ -941,7 +1119,7 @@ def build_erp_router(*, engine_getter: Callable[[], Engine], session_factory: Ca
         with session_factory() as s:
             return query_channel_sku_sales(s, date_from=date_from, date_to=date_to, parent_channel=parent_channel,
                                            channel_codes=channel_code, source=source, include_unconfirmed=include_unconfirmed,
-                                           offset=offset, limit=limit, channel_groups=channel_group)
+                                           offset=offset, limit=limit, channel_groups=channel_group, legacy_model=legacy_model)
 
     @router.get("/channel-sales-check")
     def erp_channel_sales_check(request: Request, date_from: date, date_to: date) -> dict:

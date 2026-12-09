@@ -511,6 +511,122 @@ class ErpApiTest(ChannelSplitBase):
         self.assertEqual(cs.erp_middleware_decision("GET", "/sales/x", {"x-erp2-collector-token": "c"}), "pass")
 
 
+class ErpTogleTest(ChannelSplitBase):
+    """Owner 2026-12-10: togle dispatch malls go to ERP except direct-source duplicates and the 3 excluded malls."""
+
+    TOKEN = ErpApiTest.TOKEN
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._env = patch.dict(os.environ, {cs.ERP_TOKEN_ENV: self.TOKEN})
+        self._env.start()
+        self.client = TestClient(main.app)
+
+    def tearDown(self) -> None:
+        self._env.stop()
+        super().tearDown()
+
+    _get = ErpApiTest._get
+    _seed = ErpApiTest._seed
+
+    def _seed_togle(self) -> None:
+        def row(pid: int, group: str, mall: str, qty: int, amount: float, d: date = D) -> NaverCommerceProductSalesDaily:
+            return NaverCommerceProductSalesDaily(
+                date=d, product_id=pid, source="togle_dispatch", platform=group, mall_name=mall, product_name=f"상품{pid}",
+                option_name="옵션", external_item_key=f"togle_sent|{group}|{mall}|{pid}", order_count=1, quantity=qty,
+                amount=amount, source_file_sha256="f" * 64)
+
+        with SessionLocal() as s:
+            s.add_all([
+                row(1, "G마켓", "R_G마켓", 2, 20000),
+                row(2, "카페24", "카페24", 1, 15000),
+                row(3, "카페24", "한국어 쇼핑몰", 1, 9000),
+                row(4, "기타쇼핑몰", "로아글로벌 주식회사", 10, 100000),
+                row(5, "기타쇼핑몰", "R)기타 미용실", 5, 50000),
+                row(6, "기타쇼핑몰", "24(연동x)", 3, 30000),
+                row(7, "스마트스토어", "N배송(스마트스토어)", 4, 40000),
+                row(8, "쿠팡", "로켓그로스(쿠팡)", 6, 60000),
+                row(9, "11번가", "R_11번가", 1, 7000, d=date(2026, 10, 6)),
+            ])
+            s.commit()
+
+    def test_togle_rows_scope_and_fields(self) -> None:
+        self._seed()
+        self._seed_togle()
+        body = self._get(f"/erp/v1/channel-sku-sales?date_from={D}&date_to=2026-10-06").json()
+        togle = [x for x in body["rows"] if x["source"] == "togle_dispatch"]
+        self.assertEqual(sorted(x["mall_name"] for x in togle), ["R_11번가", "R_G마켓", "카페24", "한국어 쇼핑몰"])
+        for excluded in ("로아글로벌", "미용실", "24(연동x)", "N배송", "로켓그로스"):
+            self.assertNotIn(excluded, json.dumps(togle, ensure_ascii=False))
+        codes = {x["mall_name"]: (x["channel_code"], x["classification_status"], x["channel_group"]) for x in togle}
+        self.assertEqual(codes["R_G마켓"], ("TG_R_GMARKET", "CONFIRMED", "TG_R_GMARKET"))
+        self.assertEqual(codes["한국어 쇼핑몰"], ("TG_OTHER", "OTHER_CODE", "UNCLASSIFIED"))
+        for x in togle:
+            self.assertEqual(x["parent_channel"], "togle")
+            self.assertEqual(x["amount_basis"], "togle_product_payment_amount")
+            self.assertEqual(x["date_basis"], "order_date")
+            self.assertEqual(x["completeness_status"], "REFUND_NOT_COLLECTED")
+            self.assertIsNone(x["refund_amount"])
+            self.assertFalse(x["erp_auto_post_eligible"])
+        self.assertEqual(body["erp_excluded_mall_names"], ["로아글로벌 주식회사", "R)기타 미용실", "24(연동x)"])
+        # order: per date, direct rows first then togle rows; next date after
+        keys = [(x["date"], x["parent_channel"]) for x in body["rows"]]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual(keys[-1], ("2026-10-06", "togle"))
+        # hash stable across calls
+        again = self._get(f"/erp/v1/channel-sku-sales?date_from={D}&date_to=2026-10-06").json()
+        self.assertEqual([x["row_hash"] for x in again["rows"]], [x["row_hash"] for x in body["rows"]])
+
+    def test_togle_filters_and_paging(self) -> None:
+        self._seed()
+        self._seed_togle()
+        base = f"/erp/v1/channel-sku-sales?date_from={D}&date_to=2026-10-06"
+        only = self._get(base + "&parent_channel=togle").json()["rows"]
+        self.assertEqual({x["source"] for x in only}, {"togle_dispatch"})
+        self.assertEqual(len(only), 4)
+        self.assertEqual(len(self._get(base + "&source=togle_dispatch").json()["rows"]), 4)
+        self.assertFalse([x for x in self._get(base + "&parent_channel=smartstore").json()["rows"] if x["source"] == "togle_dispatch"])
+        self.assertEqual({x["mall_name"] for x in self._get(base + "&channel_code=TG_CAFE24").json()["rows"]}, {"카페24"})
+        unclassified = self._get(base + "&channel_group=UNCLASSIFIED").json()["rows"]
+        self.assertIn("TG_OTHER", {x["channel_code"] for x in unclassified})
+        confirmed = self._get(base + "&parent_channel=togle&include_unconfirmed=false").json()["rows"]
+        self.assertEqual(len(confirmed), 3)
+        whole = [x["row_key"] for x in self._get(base).json()["rows"]]
+        paged, cursor = [], "0"
+        while cursor is not None:
+            page = self._get(base + f"&limit=2&cursor={cursor}").json()
+            paged += [x["row_key"] for x in page["rows"]]
+            cursor = page["next_cursor"]
+        self.assertEqual(paged, whole)
+        self.assertEqual(len(set(whole)), len(whole))
+        self.assertEqual(self._get(base + "&parent_channel=other").status_code, 422)
+
+    def test_togle_sales_check_and_codes(self) -> None:
+        self._seed()
+        self._seed_togle()
+        rows = self._get(f"/erp/v1/channel-sales-check?date_from={D}&date_to={D}").json()["rows"]
+        t = [x for x in rows if x["source"] == "togle_dispatch"][0]
+        self.assertEqual(t["status"], "MATCH")
+        self.assertEqual(t["parent_total"]["amount"], 324000)
+        self.assertEqual(t["sent"]["amount"], 44000)
+        self.assertEqual(t["erp_excluded"]["amount"], 180000)
+        self.assertEqual(t["direct_duplicate"]["amount"], 100000)
+        self.assertEqual(set(t["excluded_malls"]), {"로아글로벌 주식회사", "R)기타 미용실", "24(연동x)"})
+        sent = sum(x["amount"] for x in self._get(f"/erp/v1/channel-sku-sales?date_from={D}&date_to={D}&parent_channel=togle").json()["rows"])
+        self.assertEqual(sent, t["sent"]["amount"])
+        self.assertTrue([x for x in rows if x["source"] == "commerce_orders"])
+        codes = self._get("/erp/v1/channel-codes").json()
+        self.assertIn("TG_CAFE24", {c["channel_code"] for c in codes["codes"]})
+        self.assertIn("24(연동x)", codes["erp_excluded_mall_names"])
+
+    def test_exclusion_unit(self) -> None:
+        self.assertEqual(cs.togle_erp_exclusion(" 로아글로벌  주식회사 "), "ERP_EXCLUDED_MALL")
+        self.assertEqual(cs.togle_erp_exclusion("24(연동X)"), "ERP_EXCLUDED_MALL")
+        self.assertEqual(cs.togle_erp_exclusion("스마트스토어", ""), "DIRECT_SOURCE_DUPLICATE")
+        self.assertEqual(cs.togle_erp_exclusion("x", "쿠팡"), "DIRECT_SOURCE_DUPLICATE")
+        self.assertIsNone(cs.togle_erp_exclusion("R_옥션", "옥션"))
+
+
 class LegacyHelperTest(ChannelSplitBase):
     def test_in_session_replace_does_not_commit(self) -> None:
         with SessionLocal() as s:

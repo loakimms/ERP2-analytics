@@ -5,6 +5,14 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 02:30 · Claude Code · ERP 조회 API에 토글 판매처 추가 (대표 결정)
+- 상태: 구현·시험 완료, 커밋·푸시. 로컬 재빌드는 같은 폴더의 다른 에이전트 재빌드와 겹치지 않게 별도 진행. NAS 미반영
+- 결정: ERP 전송 = 스마트스토어 API + 쿠팡 판매자센터 + 토글 발송(스마트스토어·N배송·쿠팡·로켓그로스·로아글로벌·R)기타 미용실·24(연동x) 제외). Analytics 집계 범위는 그대로
+- 한 일: `sales_channel_split.py`에서 조회 시점에 `togle_dispatch` 행을 붙임(DB 변경 없음), 판매처별 `TG_*` 코드, 제외 목록 `ERP_EXCLUDED_TOGLE_MALL_NAMES`, 대조 행(`channel-sales-check`)
+- 검증: 채널 분리 시험 33 OK, 매출 시험 107개 중 기존 실패 6건 동일. 로컬 DB 읽기 전용 모의: 11월 토글 전송 16,723,490원·대조 MATCH
+- 문서: `docs/ERP_TOGLE_TRANSFER_SCOPE_20261210.md`
+- 남은 것: ERP2-dev 수신 쪽에 `togle_dispatch` 추가, NAS 배포(사내망·승인)
+
 ## 2026-12-10 00:55 · Claude Code · 막힌 지식 로컬 저장 시험 환경
 - 상태: 기동 중(시험 끝나면 정리)
 - 한 일: 로컬 DB 복제 `analytics_isolated_test`(승인 테이블 생성), 시험 API `analytics-isotest-api`(127.0.0.1:5186, ISOLATED_TEST, 저장 켬), 시험 화면 `analytics-isotest-web`(127.0.0.1:5187). 표준 로컬(5188/5189)·운영 DB는 그대로
