@@ -79,8 +79,11 @@ function Get-GuardDecision {
   }
 
   # --- ERP2-dev 교차 오염 ---
-  if ($c -match '(?i)erp2-dev|erp2_dev|(?<!\d)(5299|8086)(?!\d)') {
-    if ($c -match '(?i)\b(docker|docker-compose|stop-process|taskkill|kill|remove-item|rm|del|set-content|out-file)\b|\bgit\b[^|;&]*\b(commit|push|checkout|reset|merge|rebase|restore)\b|\bcmd-erp2|\bstart-erp2') {
+  # 예외(2026-12-09 사용자 승인): NAS의 analytics 운영 폴더 경로는 상위 폴더 이름에 "ERP2-Dev"가 들어 있지만
+  # ERP2-dev 프로젝트가 아니다(deploy-analytics-nas.ps1 기본 NasPath). 이 경로 문자열만 지우고 나머지를 그대로 검사한다.
+  $cErp2 = $c -replace '(?i)/volume1/projects/ERP2-Dev/ERP2-analytics(?![\w-])', '<NAS_ANALYTICS_ROOT>'
+  if ($cErp2 -match '(?i)erp2-dev|erp2_dev|(?<!\d)(5299|8086)(?!\d)') {
+    if ($cErp2 -match '(?i)\b(docker|docker-compose|stop-process|taskkill|kill|remove-item|rm|del|set-content|out-file)\b|\bgit\b[^|;&]*\b(commit|push|checkout|reset|merge|rebase|restore)\b|\bcmd-erp2|\bstart-erp2') {
       return 'BLOCKED_ERP2_DEV_CROSS_PROJECT: 이 워크스페이스에서 ERP2-dev 코드·스택·포트(5299/8086)를 조작하지 않는다'
     }
   }

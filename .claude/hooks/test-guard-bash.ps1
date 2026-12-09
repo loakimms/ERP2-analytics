@@ -36,6 +36,11 @@ $cases = @(
   @('pwsh -File .\scripts\upload-nas-lock.ps1', 'BLOCKED_NAS_LOCK_UPLOAD'),
   @('pwsh -File .\scripts\start-analytics-local.ps1', 'BLOCKED_BYPASS_START'),
   @('docker stop erp2-dev-api', 'BLOCKED_ERP2_DEV_CROSS_PROJECT'),
+  @('ssh admin2@192.168.0.50 "/usr/local/bin/docker exec analytics-nas-db pg_dump -Fc > /volume1/projects/ERP2-Dev/ERP2-analytics/backups/x.dump"', $null),
+  @('ssh admin2@192.168.0.50 "ls -la /volume1/projects/ERP2-Dev/ERP2-analytics/backups; docker ps"', $null),
+  @('ssh admin2@192.168.0.50 "docker compose -f /volume1/projects/ERP2-Dev/docker-compose.yml up -d"', 'BLOCKED_ERP2_DEV_CROSS_PROJECT'),
+  @('ssh admin2@192.168.0.50 "rm -rf /volume1/projects/ERP2-Dev/ERP2-analytics-old"', 'BLOCKED_ERP2_DEV_CROSS_PROJECT'),
+  @('docker stop erp2-dev-api; ls /volume1/projects/ERP2-Dev/ERP2-analytics', 'BLOCKED_ERP2_DEV_CROSS_PROJECT'),
   @('Stop-Process -Id (Get-NetTCPConnection -LocalPort 5299).OwningProcess', 'BLOCKED_ERP2_DEV_CROSS_PROJECT'),
 
   # 허용되어야 하는 명령
