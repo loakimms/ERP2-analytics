@@ -4092,13 +4092,15 @@
      "qualifiers": [],
      "notes": [
       "근거 문서: Natural TC(RSOCA NAB-00013, ORG/PC/2407/000119, 2025-01-20, NPOP/NOP). 헤어팩은 공급사 인증서 제출 전까지 제외(recordLine 20).",
-      "내추럴·암라는 염모제 범위(products)가 아니므로 안내 문장에만 포함한다."
+      "내추럴·암라는 염모제 범위(products)가 아니므로 안내 문장에만 포함한다.",
+      "Archived 2026-12-10 (HOLD_UNRESOLVED) applicabilityBasis: 제품별 인증 범위 미확정: 인증서(Natural TC)는 헨나·인디고·암라만 기재하고, 레드 원료 중 시카카이·님·바코파·리타(각 4%)는 기재가 없음."
      ],
      "extractionVersion": "official_usage_guide_extraction_v2",
      "sourceFidelityStatus": "PASS",
      "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
-     "applicabilityStatus": "HOLD_UNRESOLVED",
-     "applicabilityBasis": "제품별 인증 범위 미확정: 인증서(Natural TC)는 헨나·인디고·암라만 기재하고, 레드 원료 중 시카카이·님·바코파·리타(각 4%)는 기재가 없음."
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 OPC-20261210-ORGANIC: 레드·브라운 원료 유기농 인증 확인. USDA NOP 인증 품목(NOP ID 4920005449)에 헨나·인디고·암라와 함께 시카카이·님·바코파(브라미)·리타(소프넛)도 포함되고, 2026 수출 거래인증서 ORG/PC/2606/001537(NPOP·NOP)에 Sujata Premium Henna RED·BROWN이 Organic으로 기재됨. 대표 결정: 주원료 인증이면 충분. 헤어팩·맥주효모 샴푸는 계속 제외.",
+     "applicabilityRecord": "OPC-20261210-ORGANIC"
     }
    ]
   }
@@ -4171,7 +4173,8 @@
   "basisRecord": "OPC-20261103-0618",
   "basisRecords": [
    "OPC-20261021-1431",
-   "OPC-20261103-0618"
+   "OPC-20261103-0618",
+   "OPC-20261210-ORGANIC"
   ],
   "supersedesRecordId": "HVS-20261021-1431",
   "confirmedBy": "ERP2-analytics 운영자 (Cursor 대화 사용자)",
@@ -4371,8 +4374,20 @@
      "review"
     ],
     "basisLine": 29,
-    "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분·유기농 인증 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
-    "basisRecord": "OPC-20261103-0618"
+    "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
+    "basisRecord": "OPC-20261103-0618",
+    "archivedText": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분·유기농 인증 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
+    "amendedBy": "OPC-20261210-ORGANIC"
+   },
+   {
+    "ruleId": "HV18",
+    "appliesTo": [
+     "generation",
+     "review"
+    ],
+    "basisLine": 3,
+    "text": "레드·브라운 헤나는 유기농 인증 원료를 쓰고 좋은(상급) 품질을 유지한다고 안내할 수 있다(지식). 품질은 '좋은(상급) 품질'로 표현하고 '최상위·최고·최상급' 같은 최상급 표현은 쓰지 않는다(표현). 헤어팩·맥주효모 샴푸에는 유기농 표현을 쓰지 않는다.",
+    "basisRecord": "OPC-20261210-ORGANIC"
    }
   ],
   "supersededFeedback": [
@@ -4415,6 +4430,27 @@
      5,
      13,
      14
+    ]
+   }
+  ],
+  "amendmentRecords": [
+   {
+    "recordId": "OPC-20261210-ORGANIC",
+    "confirmedBy": "ERP2-analytics 운영자 (Claude Code 대화 사용자)",
+    "confirmedAt": "2026-12-10T01:50:00+09:00",
+    "channel": "Claude Code conversation 2026-12-10 (막힌 지식 '최상위 유기농' 문장 검토)",
+    "statementVerbatim": [
+     "이 부분은 지식과 표현의 차이다.",
+     "이미 나는 증빙자료(인도 원료 성적서, 유기농인증서 등)을 지식 검증 자료로 제출을 했다.",
+     "즉, 최상위 유기농 제품의 품질 유지는 지식이다.  증빙 자료도 있다.  최상위 표현은 문제가 되지만 \"좋은(상급) 품질 유지\"로 표현, 유기농은 인증서가 있고 원료, 생산, 수출.입 서류가 있기때문에 표현을 해도 된다고 생각한다. 이것이 지식이다.",
+     "(질문: 인증서에 없는 레드 원료 4종(각 4%) 처리) 답: 주원료 인증이면 충분 (Main ingredients certified, OK)",
+     "이번에 쿠팡에 usda 유기농 관련한 증빙자료 이다."
+    ],
+    "recordSha256": "94b2a02d450846c53969640b9ffd680c6a3809926bba7e5f4c92e4e196af3421",
+    "evidenceDocuments": [
+     "USDA Organic Integrity Database Operation Profile: Sankhla Mehandi Udhyog, NOP ID 4920005449, Certifier OneCert International, Certified (HANDLING) since 2021-12-23, profile updated 2026-10-05. Certified products include Henna Powder, Indigofera Tinctoria Powder, Amla Powder, Shikakai Powder, Neem Leaves Powder, Brahmi/Bacopa Monnieri Powder, Soap Nut/Reetha Powder.",
+     "Provisional Transaction Certificate ORG/PC/2606/001537 (RSOCA NAB-00013, NPOP/NOP, 2026-06-20): Henna Powder = Sujata Premium Henna RED, Indigo Powder = Sujata (Premium) Henna BROWN, Organic, importer LOA GLOBAL.",
+     "2026 import records (commercial invoices, provisional TCs, customs declarations) and NOP/NPOP certificates 2019-2026, submitted to Coupang 2026-12-07 (owner file: SUJATA ORGANIC CERTIFICATE/20261207_쿠팡 해명 자료 제출.zip)."
     ]
    }
   ]

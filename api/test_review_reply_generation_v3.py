@@ -2539,8 +2539,10 @@ class HumanVerifiedKnowledgeTest(unittest.TestCase):
 class OwnerDecisions20261103Test(unittest.TestCase):
     """Owner decisions OPC-20261103-0618: generation, checklist, AI review and knowledge selection share one scope."""
 
-    HOLD_KEYS = {"opc3:storage:red-aging", "opc3:storage:leftover-paste", "opc3:ingredient:plant-100", "opc3:ingredient:organic-certified"}
-    VERIFIED_KEYS = {"opc3:storage:brown-no-aging", "opc3:storage:powder"}
+    # Owner 2026-12-10 (OPC-20261210-ORGANIC): organic-certified moved from HOLD to VERIFIED with USDA NOP / NPOP evidence.
+    # Archived: HOLD_KEYS also held "opc3:ingredient:organic-certified".
+    HOLD_KEYS = {"opc3:storage:red-aging", "opc3:storage:leftover-paste", "opc3:ingredient:plant-100"}
+    VERIFIED_KEYS = {"opc3:storage:brown-no-aging", "opc3:storage:powder", "opc3:ingredient:organic-certified"}
 
     def setUp(self) -> None:
         self.data = json.loads(v3.GUIDE_PATH.read_text(encoding="utf-8"))
@@ -2582,6 +2584,17 @@ class OwnerDecisions20261103Test(unittest.TestCase):
         for review in ("남은 반죽은 어떻게 보관하나요?", "숙성은 냉장에서 하나요?", "화학성분이 들어있나요?", "유기농 인증 원료인가요?"):
             guide = v3.select_guide(self.units, product_title="수자타 헤나 레드", review_text=review)
             self.assertFalse(self.HOLD_KEYS & {u["unit_key"] for u in guide["facts"] + guide["rules"]}, msg=review)
+
+    def test_organic_owner_record_is_verbatim_and_amends_hv17(self) -> None:
+        rec = next(r for r in self.data["reviewReplyWritingStandards"]["amendmentRecords"] if r["recordId"] == "OPC-20261210-ORGANIC")
+        self.assertEqual(rec["recordSha256"], hashlib.sha256("\n".join(rec["statementVerbatim"]).encode("utf-8")).hexdigest())
+        self.assertNotIn("유기농", self.rules["HV17"]["text"])
+        self.assertIn("유기농 인증 범위", self.rules["HV17"]["archivedText"])
+        self.assertIn("최상위", self.rules["HV18"]["text"])
+        unit = self.by_key["opc3:ingredient:organic-certified"]
+        self.assertEqual(set(unit["products"]), {"레드 헤나", "브라운 헤나"})
+        for product in ("헤어팩", "호호바 오일"):
+            self.assertNotIn("opc3:ingredient:organic-certified", {u["unit_key"] for u in v3.product_guide_reference(self.units, [product])})
 
     def test_storage_questions_get_the_verified_units_and_keep_cautions(self) -> None:
         self.assertIn("opc3:storage:brown-no-aging", self._keys("수자타 헤나 브라운", "브라운도 숙성해서 써야 하나요?"))

@@ -53,6 +53,10 @@
                                            "07d7c52f980abaf23716c71bf326ea5f4ac76d40b4a4c085b906b2d49deba393":  {
                                                                                                                       "copy":  "governance/guide_releases/official_usage_guide_v2/07d7c52f980abaf2.json",
                                                                                                                       "basis":  "2026-11-03 change (writing standards with 19 rules, one extra source); equals canonical/main api file"
+                                                                                                                  },
+                                           "aa1791ed2be1111589d13993d3b80de70f761d67911096d67c65976d5c2099bf":  {
+                                                                                                                      "copy":  "governance/guide_releases/official_usage_guide_v2/aa1791ed2be11115.json",
+                                                                                                                      "basis":  "2026-12-10 owner decision OPC-20261210-ORGANIC: organic-certified unit verified with USDA NOP / NPOP evidence, HV17 amended, HV18 added (no superlative quality wording)"
                                                                                                                   }
                                        },
                           "applied":  {
