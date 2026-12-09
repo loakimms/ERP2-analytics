@@ -2612,15 +2612,32 @@ class OwnerDecisions20261103Test(unittest.TestCase):
             "opc4:duration:herb-pack": "VERIFIED_CONSISTENT",
             "opc4:duration:jojoba-none": "VERIFIED_CONSISTENT",
             "opc4:storage:red-aging-time": "HOLD_UNRESOLVED",
-            "opc4:caution:pregnancy": "HOLD_UNRESOLVED",
+            "opc4:caution:pregnancy": "VERIFIED_CONSISTENT",  # Archived: HOLD_UNRESOLVED until the owner chose wording 1 (2026-12-10)
         })
         self.assertIn("40분~1시간", self.by_key["opc4:duration:herb-pack"]["text"])
         self.assertNotIn("opc4:storage:red-aging-time", self.by_key)
-        self.assertNotIn("opc4:caution:pregnancy", self.by_key)
-        self.assertIn("임산부·아이도 사용 가능", self.rules["HV14"]["text"])
+        self.assertIn("패치 테스트", self.by_key["opc4:caution:pregnancy"]["text"])
+        self.assertIn(record[5].split('"')[1], self.by_key["opc4:caution:pregnancy"]["text"])
+        # Archived: HV14 banned '임산부·아이도 사용 가능' until OPC-20261210-FACTS lines 5-6.
+        self.assertIn("임산부·아이도 사용 가능", self.rules["HV14"]["archivedTexts"][-1]["text"])
+        self.assertIn("고객이 먼저 말하거나 물었을 때만", self.rules["HV14"]["text"])
         self.assertNotIn("화학성분", self.rules["HV17"]["text"])
         self.assertIn("레드 숙성", self.rules["HV17"]["text"])
         self.assertEqual(self.rules["HV17"]["archivedTexts"][-1]["replacedBy"], "OPC-20261210-FACTS")
+
+    def test_pregnancy_question_gets_owner_sentence_and_gate_allows_only_that_form(self) -> None:
+        self.assertIn("opc4:caution:pregnancy", self._keys("수자타 헤나 레드", "임신 중인데 사용해도 되나요?"))
+        self.assertNotIn("opc4:caution:pregnancy", self._keys("수자타 헤나 레드", "색이 너무 연하게 나왔어요 ㅠ"))
+        owner = self.by_key["opc4:caution:pregnancy"]["text"]
+        review = "임신 중인데 사용해도 되나요?"
+        self.assertNotIn("PREGNANCY_MENTION", v3.check_reply_quality("안녕하세요, 고객님. " + owner + " 감사합니다.", review, 5)["blocking"])
+        for reply in (
+            "임산부도 안전하게 사용하실 수 있습니다.",
+            "임신 중에도 사용하셔도 괜찮습니다.",
+            "식물성 원료라 임신 중에도 사용하시는 분들이 있습니다.",
+        ):
+            self.assertIn("PREGNANCY_MENTION", v3.check_reply_quality(reply, review, 5)["blocking"], msg=reply)
+        self.assertIn("PREGNANCY_MENTION", v3.check_reply_quality(owner, "색이 예뻐요", 5)["blocking"])
 
     def test_storage_questions_get_the_verified_units_and_keep_cautions(self) -> None:
         self.assertIn("opc3:storage:brown-no-aging", self._keys("수자타 헤나 브라운", "브라운도 숙성해서 써야 하나요?"))

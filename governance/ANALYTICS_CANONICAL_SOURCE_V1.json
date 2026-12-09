@@ -61,6 +61,10 @@
                                                                                                                   "8d39f1db0f984e94faad68a6718a8ba5857609f3f5dc0c59f91ffe5b0f34b4d4":  {
                                                                                                                       "copy":  "governance/guide_releases/official_usage_guide_v2/8d39f1db0f984e94.json",
                                                                                                                       "basis":  "2026-12-10 owner decision OPC-20261210-FACTS: herb pack 40 min to 1 h, jojoba oil has no fixed time, plant-100 verified with full ingredient lists (HV17 amended); red aging time and pregnancy recorded but held"
+                                                                                                                  },
+                                                                                                                  "54826cad6718bcbe5b470c75bc23cdfb67609cfad3569093ab570c2c482d36b8":  {
+                                                                                                                      "copy":  "governance/guide_releases/official_usage_guide_v2/54826cad6718bcbe.json",
+                                                                                                                      "basis":  "2026-12-10 owner decision OPC-20261210-FACTS lines 5-6: pregnancy sentence (wording 1) verified, HV14 amended to allow it only when the customer raises pregnancy, with the patch test"
                                                                                                                   }
                                        },
                           "applied":  {

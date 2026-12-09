@@ -509,6 +509,8 @@ GUIDE_TOPICS: tuple[tuple[str, re.Pattern, frozenset, re.Pattern | None], ...] =
     ("first", re.compile(r"처음|첫\s*(?:사용|구매)|입문"), frozenset(), re.compile(r"처음|패치")),
     ("storage", re.compile(r"보관|남은|남으면|남아서|냉동|냉장|숙성|해동|곰팡|미리\s*(?:반죽|개어|만들)"), frozenset({"STORAGE"}), None),
     ("ingredient", re.compile(r"성분|원료|화학|식물성|유기농|오가닉|방부제|첨가물"), frozenset({"INGREDIENT_COMPOSITION", "CERTIFICATION"}), None),
+    # Owner 2026-12-10 (OPC-20261210-FACTS): a customer who raises pregnancy or nursing gets the owner-chosen pregnancy sentence.
+    ("pregnancy", re.compile(r"임산부|임신|임부|수유|모유|태아|산모"), frozenset(), re.compile(r"임신")),
 )
 
 _GUIDE_NEED_RE = re.compile(
@@ -914,6 +916,11 @@ _NEG_AFTER_RE = re.compile(
 )
 _NEG_BEFORE_RE = re.compile(r"(?:(?:^|\s)(?:전혀\s*|하나도\s*)?안\s*|저\s*)$")
 _PREGNANCY_RE = re.compile(r"임산부|임신|임부|수유|모유|태아|출산|산모")
+# Owner 2026-12-10 (OPC-20261210-FACTS, HV14): pregnancy may be answered only when the customer raised it, with the patch test,
+# and never as a safety assertion.
+_PREGNANCY_ASSERTION_RE = re.compile(
+    r"(?:임산부|임신|수유|산모|아이)[^.!?\n]{0,12}(?:안전|안심|문제\s*(?:없|되지\s*않)|괜찮|무해)|안전한\s*제품|부작용\s*(?:이\s*)?없"
+)
 _BODY_REACTION_RE = re.compile(
     r"두통|머리\s*(?:가|도)?\s*(?:아프|아파|아픔|띵|지끈)|어지러|어지럽|메스꺼|구역질|구토"
     r"|숨\s*(?:이|쉬기)?\s*(?:막|답답)|눈\s*(?:이)?\s*(?:따가|맵|아프|아파)"
@@ -1327,7 +1334,10 @@ def check_reply_quality(reply_text: object, review_text: object, rating: object 
         blocking.append("UNSUPPORTED_FACT")
     if unlisted_ratios(reply, review):
         blocking.append("GUIDE_RATIO_NOT_LISTED")
-    if _PREGNANCY_RE.search(reply):
+    # Archived 2026-12-10: any pregnancy word in the reply blocked it ("if _PREGNANCY_RE.search(reply)").
+    if _PREGNANCY_RE.search(reply) and not (
+        _PREGNANCY_RE.search(review) and "패치" in reply and not _PREGNANCY_ASSERTION_RE.search(reply)
+    ):
         blocking.append("PREGNANCY_MENTION")
     if _COLOR_REDUCE_INTENT_RE.search(review) and _WANTED_RE.search(reply):
         blocking.append("INTENT_REVERSAL_RISK")
