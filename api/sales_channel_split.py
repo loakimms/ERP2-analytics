@@ -183,6 +183,13 @@ TOGLE_MALL_CODES = {
 for _mall, _code in TOGLE_MALL_CODES.items():
     CHANNEL_GROUPS[_code] = _code
     CHANNEL_GROUP_LABELS[_code] = f"토글 {_mall}"
+# Owner decision 2026-12-10: the Cafe24 store is the Sujata homepage. Togle named it "한국어 쇼핑몰" (Cafe24 default store
+# name) for the first days of the API link (2026-10-18..10-27) and "카페24" afterwards; both are one ERP seller.
+# The alias applies only when togle's mall group is 카페24, so another mall with the same generic name is not folded in.
+SUJATA_HOMEPAGE_LABEL = "수자타홈페이지"
+CHANNEL_GROUP_LABELS["TG_CAFE24"] = f"토글 {SUJATA_HOMEPAGE_LABEL}(카페24)"
+TOGLE_GROUP_MALL_ALIASES = {("카페24", "한국어 쇼핑몰"): "TG_CAFE24"}
+TOGLE_CHANNEL_DISPLAY = {"TG_CAFE24": SUJATA_HOMEPAGE_LABEL}
 
 
 def _mall_norm(value: object) -> str:
@@ -191,6 +198,7 @@ def _mall_norm(value: object) -> str:
 
 _EXCLUDED_NORM = {_mall_norm(m) for m in ERP_EXCLUDED_TOGLE_MALL_NAMES}
 _TOGLE_CODE_BY_NORM = {_mall_norm(m): c for m, c in TOGLE_MALL_CODES.items()}
+_TOGLE_ALIAS_BY_NORM = {(_mall_norm(g), _mall_norm(m)): c for (g, m), c in TOGLE_GROUP_MALL_ALIASES.items()}
 
 
 def togle_erp_exclusion(mall_name: object, mall_group: object = None) -> str | None:
@@ -202,10 +210,10 @@ def togle_erp_exclusion(mall_name: object, mall_group: object = None) -> str | N
     return None
 
 
-def togle_channel(mall_name: object) -> tuple[str, str, str]:
+def togle_channel(mall_name: object, mall_group: object = None) -> tuple[str, str, str]:
     """-> (channel_code, channel_raw_value, classification_status). A mall without an agreed code stays TG_OTHER."""
     raw = _clean(mall_name)
-    code = _TOGLE_CODE_BY_NORM.get(_mall_norm(raw))
+    code = _TOGLE_CODE_BY_NORM.get(_mall_norm(raw)) or _TOGLE_ALIAS_BY_NORM.get((_mall_norm(mall_group), _mall_norm(raw)))
     if code:
         return code, raw, CONFIRMED
     return TOGLE_OTHER, raw, OTHER_CODE
@@ -285,6 +293,10 @@ def channel_code_catalog() -> list[dict]:
     rows += [
         {"parent_channel": PARENT_TOGLE, "source": TOGLE_SOURCE, "channel_code": c, "raw_value": m, "classification_status": CONFIRMED}
         for m, c in TOGLE_MALL_CODES.items()
+    ]
+    rows += [
+        {"parent_channel": PARENT_TOGLE, "source": TOGLE_SOURCE, "channel_code": c, "raw_value": m, "mall_group": g, "classification_status": CONFIRMED}
+        for (g, m), c in TOGLE_GROUP_MALL_ALIASES.items()
     ]
     rows += [
         {"parent_channel": PARENT_TOGLE, "source": TOGLE_SOURCE, "channel_code": TOGLE_OTHER, "raw_value": "(토글 쇼핑몰 이름 그대로)", "classification_status": OTHER_CODE},
@@ -849,6 +861,7 @@ def erp_row(row: dict, differ: set[date]) -> dict:
     if row["source"] == TOGLE_SOURCE:
         out["mall_name"] = row.get("mall_name")
         out["mall_group"] = row.get("mall_group")
+        out["seller_name"] = TOGLE_CHANNEL_DISPLAY.get(out["channel_code"]) or row.get("mall_name")
     return out
 
 
@@ -867,7 +880,7 @@ def togle_channel_rows(s: Session, legacy_model: Any, date_from: date, date_to: 
     for r in _togle_legacy_rows(s, legacy_model, date_from, date_to):
         if togle_erp_exclusion(r.mall_name, r.platform):
             continue
-        code, raw, status = togle_channel(r.mall_name)
+        code, raw, status = togle_channel(r.mall_name, r.platform)
         out.append({
             "date": r.date, "date_basis": "order_date", "source": TOGLE_SOURCE, "parent_channel": PARENT_TOGLE,
             "channel_code": code, "channel_raw_value": raw, "classification_status": status,
@@ -966,7 +979,7 @@ def query_channel_sku_sales(
             "source_evidence": "EXACT_SOURCE_MATCH=운영 집계에 쓰인 원본 파일과 SHA-256 동일, REEXPORT_METRICS_MATCH=다른 재다운로드 파일이며 옵션별 주문·수량·매출·취소수량·취소금액만 운영 집계와 동일(과거 원본의 판매방식과 같다는 직접 증거 아님, reference_file_sha256=운영 기록 파일 지문), NAS_METRICS_ZERO_ROW_DIFF=운영 원본 파일 없음. 재다운로드 파일과 매출 발생 옵션의 5개 지표가 같고 0원 옵션 행만 달라 운영 집계 수치를 그대로 쓰고 판매방식만 연결(source_file_sha256=운영 기록 파일 지문, reference_file_sha256=재다운로드 파일 지문), NAS_SNAPSHOT_OPTION_CLASSIFIED=운영 원본 파일 재현 불가. 운영 집계 수치를 그대로 쓰고 옵션별 고정 판매방식(재다운로드 파일 근거)만 연결한 분류이며 원본 일치가 아니다(2026-11-22)",
             "erp_mapping": "channel_code와 ERP 거래처 연결은 ERP 관리자가 직접 확정한다",
             "channel_group": "스마트스토어는 N배송(SS_N_DELIVERY)과 판매자발송(SS_GENERAL=일반·오늘출발) 두 묶음, N판매자배송(SS_SELLER_GUARANTEE)·기타·미확인은 UNCLASSIFIED",
-            "togle_scope": "source=togle_dispatch(parent_channel=togle)는 토글 발송내역 중 스마트스토어·스마트스토어 N배송·쿠팡·쿠팡 로켓그로스(직접 수집과 중복)와 ERP 전송 제외 판매처를 뺀 나머지 쇼핑몰이다. 판매처는 channel_code와 mall_name으로 구분하고, 코드가 정해지지 않은 쇼핑몰은 TG_OTHER(OTHER_CODE, 관리자 확인)로 보낸다",
+            "togle_scope": "source=togle_dispatch(parent_channel=togle)는 토글 발송내역 중 스마트스토어·스마트스토어 N배송·쿠팡·쿠팡 로켓그로스(직접 수집과 중복)와 ERP 전송 제외 판매처를 뺀 나머지 쇼핑몰이다. 판매처는 channel_code와 mall_name으로 구분하고, 코드가 정해지지 않은 쇼핑몰은 TG_OTHER(OTHER_CODE, 관리자 확인)로 보낸다. 카페24 분류의 '카페24'와 '한국어 쇼핑몰'은 같은 자사몰이라 TG_CAFE24(seller_name=수자타홈페이지) 하나로 묶고 원래 이름은 mall_name·channel_raw_value에 남긴다",
             "togle_amount": "amount_basis=togle_product_payment_amount 행의 amount는 토글 '상품결제금액' 합계(주문일 기준)이며 수수료·할인 정산과 후속 취소·반품이 반영되지 않았다. refund_basis=NOT_COLLECTED",
             "erp_excluded_mall_names": list(ERP_EXCLUDED_TOGLE_MALL_NAMES),
         },
@@ -1062,7 +1075,7 @@ def _togle_sales_check(s: Session, legacy_model: Any, date_from: date, date_to: 
             buckets.append(cur["direct_duplicate"])
         else:
             buckets.append(cur["sent"])
-            code = togle_channel(r.mall_name)[0]
+            code = togle_channel(r.mall_name, r.platform)[0]
             buckets.append(cur["channels"].setdefault(code, zero()))
         for b in buckets:
             for f in fields:
