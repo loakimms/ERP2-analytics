@@ -81,7 +81,9 @@ class SimpleReviewTest(ClaimApprovalApiBase):
             self.assertEqual(s["triage"], sr.DETAILED, unit_key)
             self.assertIsNone(s["payload"], unit_key)
             self.assertIn(s["suggested_hold_reason"], ca.HOLD_REASONS, unit_key)
-        self.assertIn(sr.R_LOCKED_ASPECT, self.unit(U_RATIO_2_8)["simple"]["reasons"])
+        # Owner 2026-12-09: the sample color is no longer locked; the admin judges the color (no official basis)
+        self.assertIn(sr.R_UNAPPROVED_DURATION_COLOR, self.unit(U_RATIO_2_8)["simple"]["reasons"])
+        self.assertIn(sr.R_LOCKED_ASPECT, self.unit(U_BROWN_PALE)["simple"]["reasons"])
         self.assertIn(sr.R_BUNDLE_UNTRACEABLE, self.unit(U_TRACE_INCOMPLETE)["simple"]["reasons"])
 
     def test_triage_endpoints_never_write_and_need_a_knowledge_admin(self):
@@ -369,7 +371,8 @@ class BoardTest(ClaimApprovalApiBase):
         for unit_key in (U_RATIO_2_8, U_EFFICACY, U_TRACE_INCOMPLETE, U_RATIO_3_7):
             self.assertNotIn(unit_key, pending)
             self.assertEqual(self.status_of(unit_key)["status"], sr.ST_HOLD, unit_key)
-        self.assertEqual(self.status_of(U_RATIO_2_8)["hold_kind"], sr.HOLD_BLOCKED)
+        # Owner 2026-12-09: a sample-color sentence needs the admin's judgement, it is not blocked
+        self.assertEqual(self.status_of(U_RATIO_2_8)["hold_kind"], sr.HOLD_JUDGEMENT)
         self.assertEqual(self.status_of(U_TRACE_INCOMPLETE)["hold_kind"], sr.HOLD_JUDGEMENT)
 
     def test_statuses_follow_stored_unit_records(self):

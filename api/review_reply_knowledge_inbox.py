@@ -243,12 +243,15 @@ def list_approval_payload(unit: dict, triage: dict | None, lane: str | None) -> 
 ACTION_APPROVE = "APPROVE"
 ACTION_EXCLUDE = "EXCLUDE"
 ACTION_HOLD = "HOLD"
-ACTIONS = (ACTION_APPROVE, ACTION_EXCLUDE, ACTION_HOLD)
+# Owner 2026-12-09 ("구현 진행"): the admin approves an opened row after reading the whole sentence, the other replies
+# and the guide; locked aspects are held and a partial approval is stated in the admin's own words.
+ACTION_ADMIN_APPROVE = "ADMIN_APPROVE"
+ACTIONS = (ACTION_APPROVE, ACTION_EXCLUDE, ACTION_HOLD, ACTION_ADMIN_APPROVE)
 # reasons the inbox offers (subset of the contract's lists, Owner 2026-12-09 stage 1)
 INBOX_EXCLUSION_REASONS = ("INCORRECT", "NOT_PRODUCT_KNOWLEDGE", "CUSTOMER_EXPERIENCE_ONLY", "OUTSIDE_SCOPE", "DUPLICATE")
 INBOX_HOLD_REASONS = ("EVIDENCE_CONFLICTED", "OWNER_DECISION_REQUIRED", "RISK_REVIEW_PENDING", "CONDITION_UNRESOLVED",
                       "PRODUCT_UNRESOLVED", "EVIDENCE_MISSING")
-DECISION_NOTE = {ACTION_EXCLUDE: "검토함 제외", ACTION_HOLD: "검토함 보류"}
+DECISION_NOTE = {ACTION_EXCLUDE: "검토함 제외", ACTION_HOLD: "검토함 보류", ACTION_ADMIN_APPROVE: "검토함 관리자 승인"}
 
 
 def decision_payload(ctx: ca.Context, unit: dict, records: list[dict], action: str, reason: str, note: str = "") -> dict:
@@ -277,6 +280,33 @@ def decision_payload(ctx: ca.Context, unit: dict, records: list[dict], action: s
         p["hold_reason"] = reason
     p["request_id"] = "inbox:" + ca._sha(f"{action}:{reason}:{unit['unit_key']}:{unit['unit_sha256']}:{p['supersedes_record_id']}")[:32]
     return {"status": LIST_OK, "payload": p}
+
+
+def admin_approval_payload(ctx: ca.Context, unit: dict, records: list[dict], statement: str = "", note: str = "") -> dict:
+    """Admin approval of one opened unit through the unchanged contract (dry run first)."""
+    import review_reply_knowledge_simple_review as sr
+
+    out = sr.admin_payload(ctx, unit, records, statement)
+    if not out["ok"]:
+        return {"status": LIST_NOT_APPROVABLE, "code": out["code"], "plan": out["plan"]}
+    p = dict(out["payload"])
+    p["note"] = (DECISION_NOTE[ACTION_ADMIN_APPROVE] + (": " + note.strip() if note and note.strip() else ""))[:500]
+    p["request_id"] = "inbox:" + ca._sha(f"{ACTION_ADMIN_APPROVE}:{unit['unit_key']}:{unit['unit_sha256']}:"
+                                         f"{p['supersedes_record_id']}:{statement.strip()}")[:32]
+    return {"status": LIST_OK, "payload": p, "plan": out["plan"]}
+
+
+def admin_plan_view(ctx: ca.Context, unit: dict, records: list[dict]) -> dict:
+    """What the opened row's approve button would do: approve as is, approve with the admin's sentence, or why not."""
+    import review_reply_knowledge_simple_review as sr
+
+    out = sr.admin_payload(ctx, unit, records, "")
+    plan = out["plan"]
+    if out["ok"]:
+        return plan | {"available": True, "needs_statement": False, "code": None}
+    if out["code"] == "APPROVED_STATEMENT_REQUIRED":
+        return plan | {"available": True, "needs_statement": True, "code": None}
+    return plan | {"available": False, "code": out["code"]}
 
 
 def reset_cache() -> None:

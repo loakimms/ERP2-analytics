@@ -41,12 +41,6 @@ _TEXT_MIN = 5
 # Questions whose approved and unapproved parts share every linked statement, so no decision value can record the
 # owner's scope without widening it. Registration stays closed until the scope can be expressed.
 REGISTRATION_HOLDS: dict[str, dict] = {
-    "D06": {
-        "code": "POLICY_SCOPE_UNRESOLVED",
-        "approved": "기본 배합 비율 3:7, 5:5, 2:8 (책임자 결정 2026-10-25)",
-        "unresolved": "모든 연결 답글이 비율과 특정 결과 색상을 한 문장으로 묶고 있어, 비율만 따로 인정할 수 없습니다.",
-        "not_approved": "특정 배합이 특정 결과 색상을 보장한다는 주장",
-    },
     "D07": {
         "code": "POLICY_SCOPE_UNRESOLVED",
         "approved": "브라운 단독 사용 비권장, 처음에는 색이 잘 나타나지 않을 수 있음 (책임자 결정 2026-10-25)",
@@ -54,6 +48,27 @@ REGISTRATION_HOLDS: dict[str, dict] = {
         "not_approved": "브라운 단독의 특정 결과 색상('미색·아주 연한 갈색')",
     },
 }
+
+# Owner principles: decisions that settle a question for every linked statement without a K1 record (Owner 2026-12-09,
+# docs/sujata-ai-knowledge/OWNER_DECISION_COLOR_MIXING_20261209.md). A linked unit is then judged by the normal
+# evidence and risk rules; the question no longer narrows the approval scope.
+OWNER_PRINCIPLE = "OWNER_PRINCIPLE"
+OWNER_PRINCIPLES: dict[str, dict] = {
+    "D06": {
+        "code": "OWNER_PRINCIPLE_SAMPLE_COLORS",
+        "decided_on": "2026-12-09",
+        "decision": "레드와 브라운은 본인 머리색과 원하는 색에 따라 섞어 쓴다. 2:8, 레드 후 브라운 등은 표본 색상이며 "
+                    "3:7로 섞는다고 안 되는 것은 아니다. 문장 일부가 아니라 전체로 판단한다.",
+        "approved": "레드·브라운 혼합 비율(가이드 표본 비율과 3:7 등 조절 비율)과 그 비율로 기대하는 색 안내",
+        "not_approved": "개인차 없이 특정 결과 색상을 보장하는 단정",
+    },
+}
+
+# ## Archived (Owner 2026-12-09 superseded by OWNER_PRINCIPLES["D06"])
+# REGISTRATION_HOLDS["D06"] = {"code": "POLICY_SCOPE_UNRESOLVED",
+#     "approved": "기본 배합 비율 3:7, 5:5, 2:8 (책임자 결정 2026-10-25)",
+#     "unresolved": "모든 연결 답글이 비율과 특정 결과 색상을 한 문장으로 묶고 있어, 비율만 따로 인정할 수 없습니다.",
+#     "not_approved": "특정 배합이 특정 결과 색상을 보장한다는 주장"}
 
 
 def _sha(obj) -> str:
@@ -223,6 +238,7 @@ def _card(question: dict, latest: dict | None, state: dict, history_count: int) 
         "latest_record_id": latest["decision_id"] if latest else ROOT,
         "history_count": history_count,
         "registration_hold": REGISTRATION_HOLDS.get(question["question_id"]),
+        "owner_principle": OWNER_PRINCIPLES.get(question["question_id"]),
     }
 
 
@@ -302,6 +318,9 @@ def validate_policy_submission(question: dict, latest: dict | None, registry: di
     hold = REGISTRATION_HOLDS.get(question["question_id"])
     if hold:
         raise UnitFactValidationError(hold["code"], 409)
+    # an owner principle settles the question for every linked statement; a K1 record would never be read
+    if question["question_id"] in OWNER_PRINCIPLES:
+        raise UnitFactValidationError("POLICY_SETTLED_BY_OWNER_PRINCIPLE", 409)
     request_id = str(payload.get("request_id") or "").strip()
     if not request_id:
         raise UnitFactValidationError("POLICY_REQUEST_ID_REQUIRED")

@@ -133,7 +133,10 @@ class RegistryTest(unittest.TestCase):
 
     def test_risk_is_per_aspect_and_absence_from_guide_is_not_risk(self):
         r = risk.assess(self.reg["units"][U_RATIO_2_8])
-        self.assertEqual(risk.blocked_aspects(r, risk.LEVEL_AUTO_BLOCK), {"RESULT_COLOR"})
+        # Owner 2026-12-09 (OWNER_DECISION_COLOR_MIXING_20261209.md): mixing ratios and colors are samples; the ratio-with-color
+        # sentence is read by the admin (SAMPLE_MIX_COLOR) instead of being auto-blocked
+        self.assertEqual(risk.blocked_aspects(r, risk.LEVEL_AUTO_BLOCK), set())
+        self.assertIn("SAMPLE_MIX_COLOR", risk.review_required_codes(r))
         info = [x for x in r["categories"] if x["code"] == "NUMERIC_NOT_IN_GUIDE"]
         self.assertTrue(all(x["level"] == risk.LEVEL_INFO for x in info))
         plain = risk.assess(self.reg["units"][U_STORAGE])
@@ -371,8 +374,10 @@ class ContractCoreTest(ClaimApprovalApiBase):
         ev = [self.official("html:ratio:natural_brown", ["RATIO"])]
         self.refused(self.body(U_RATIO_2_8, approved=["RATIO", "RESULT_COLOR"], held=["RESULT_COLOR"], evidence=ev), 400,
                      "ASPECT_SCOPE_OVERLAP")
+        # Owner 2026-12-09 (OWNER_DECISION_COLOR_MIXING_20261209.md): mixing ratios and colors are samples: D06 no longer narrows the
+        # scope; an expert basis for the color still needs a verified reply author
         self.refused(self.body(U_RATIO_2_8, approved=["RATIO", "RESULT_COLOR"],
-                               evidence=ev + [self.expert(["RESULT_COLOR"])]), 409, "CLAIM_APPROVAL_IN_UNRESOLVED_POLICY_SCOPE")
+                               evidence=ev + [self.expert(["RESULT_COLOR"])]), 409, "EXPERT_PRACTICE_AUTHOR_UNVERIFIED")
         rec = self.ok(self.body(U_RATIO_2_8, held=["RESULT_COLOR"], evidence=ev))
         self.assertEqual(rec["held_aspects"], ["RESULT_COLOR"])
         self.assertEqual(self.state(U_COLOR_2_8), "UNDECIDED")
@@ -424,8 +429,10 @@ class ContractCoreTest(ClaimApprovalApiBase):
         self.assertEqual(rec["target_kind"], ca.TARGET_CLAIM)
 
     def test_T8_unresolved_policy_scope_is_hold_only(self):
+        # Owner 2026-12-09 (OWNER_DECISION_COLOR_MIXING_20261209.md): mixing ratios and colors are samples, 3:7 is not wrong: D06 is an
+        # owner principle, so only the normal evidence rules remain
         self.refused(self.body(U_RATIO_3_7, held=["RESULT_COLOR"], evidence=[self.expert(["RATIO"])]), 409,
-                     "CLAIM_APPROVAL_IN_UNRESOLVED_POLICY_SCOPE")
+                     "EXPERT_PRACTICE_AUTHOR_UNVERIFIED")
         self.ok(self.body(U_RATIO_3_7, ca.HOLD, hold_reason="POLICY_NOT_REGISTERED"))
         pale = self.reg["units"][U_BROWN_PALE]
         self.assertIn("D07", pale["policy_links"])
@@ -607,7 +614,8 @@ class ContractV12Test(ClaimApprovalApiBase):
         self.refused(self.body(U_STORAGE, evidence=[self.expert(["STORAGE"])], expert_review=review), 400, "EXPERT_REVIEW_INCOMPLETE")
 
     def test_A3_unresolved_d06_color_scope(self):
-        self.refused(self.body(U_COLOR_2_8, evidence=[self.expert(["RESULT_COLOR"])]), 409, "CLAIM_APPROVAL_IN_UNRESOLVED_POLICY_SCOPE")
+        # Owner 2026-12-09 (OWNER_DECISION_COLOR_MIXING_20261209.md): mixing ratios and colors are samples: no unresolved D06 scope
+        self.refused(self.body(U_COLOR_2_8, evidence=[self.expert(["RESULT_COLOR"])]), 409, "EXPERT_PRACTICE_AUTHOR_UNVERIFIED")
         self.ok(self.body(U_COLOR_2_8, ca.HOLD, hold_reason="OWNER_DECISION_REQUIRED"))
 
     def test_A4_high_risk_caution_needs_official_and_only_the_recommendation(self):
@@ -838,7 +846,9 @@ class Phase2BUsabilityTest(ClaimApprovalApiBase):
                 if c.get("n0_only_uncorroborated"):
                     levels["n0_only"] += 1
                     self.assertEqual((c["code"], c["level"]), ("UNAPPROVED_COLOR_RESULT", risk.LEVEL_HOLD_ONLY))
-        self.assertEqual((levels[risk.LEVEL_AUTO_BLOCK], levels["n0_only"]), (179, 4))
+        # Owner 2026-12-09 (OWNER_DECISION_COLOR_MIXING_20261209.md): mixing ratios and colors are samples: D06 colors left AUTO_BLOCK
+        # (179 -> 43); a D07 N0 flag that only D06 context used to corroborate is now held (4 -> 5)
+        self.assertEqual((levels[risk.LEVEL_AUTO_BLOCK], levels["n0_only"]), (43, 5))
 
     def test_write_target_must_be_isolated(self):
         from sqlalchemy.engine import make_url

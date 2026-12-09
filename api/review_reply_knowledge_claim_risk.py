@@ -41,11 +41,22 @@ CATEGORIES: dict[str, dict] = {
         "ctx": ("STOP_GUIDANCE_NARROWED_STOP_CONDITION", "STOP_GUIDANCE_CONTINUE_DESPITE_SYMPTOM"),
         "types": (), "rule": "review_reply_safety_conditions.assess_stop_guidance (BLOCKING_VERDICTS)",
     },
+    # Owner 2026-12-09 (docs/sujata-ai-knowledge/OWNER_DECISION_COLOR_MIXING_20261209.md): red and brown henna are mixed
+    # to the color each customer wants; guide ratios / red-then-brown are sample colors and other ratios (3:7) are not
+    # wrong. A ratio or color-goal statement of a red/brown mix is therefore read as a whole sentence by the admin
+    # (SAMPLE_MIX_COLOR, ADMIN_REVIEW) instead of being auto-blocked. Brown alone (D07) stays undecided and blocked.
     "UNAPPROVED_COLOR_RESULT": {
         "level": LEVEL_AUTO_BLOCK, "aspects": ("RESULT_COLOR",),
-        "n0": ("D06_RATIO_3_7_UNAPPROVED", "D07_BROWN_ALONE_COLOR_UNAPPROVED"),
-        "ctx": ("D06_*", "D07_*", "UNOFFICIAL_COLOR_OUTCOME", "D12_EXCEPTION_COLOR"),
-        "types": (), "rule": "B' D06/D07 detectors + REGISTRATION_HOLDS not_approved + UNOFFICIAL_CLAIM_GUARDS",
+        "n0": ("D07_BROWN_ALONE_COLOR_UNAPPROVED",),
+        "ctx": ("D07_*", "UNOFFICIAL_COLOR_OUTCOME"),
+        "types": (), "rule": "B' D07 detectors + REGISTRATION_HOLDS not_approved + UNOFFICIAL_CLAIM_GUARDS",
+    },
+    "SAMPLE_MIX_COLOR": {
+        "level": LEVEL_ADMIN_REVIEW, "aspects": ("RESULT_COLOR", "RATIO", "INTERVAL", "DURATION", "PROCEDURE"),
+        "n0": ("D06_RATIO_3_7_UNAPPROVED",),
+        "ctx": ("D06_*", "D12_EXCEPTION_COLOR"),
+        "types": (), "rule": "Owner 2026-12-09: mixing ratios and colors are samples; the admin reads the whole sentence "
+                             "(individual difference, wanted color) before approving",
     },
     "EFFICACY": {
         "level": LEVEL_OWNER_OR_OFFICIAL, "aspects": ALL_ASPECTS,
@@ -126,7 +137,7 @@ CATEGORIES: dict[str, dict] = {
 
 # Aspect relevance of N0 flags that were attached to a coarser N0 claim: only the matching aspect is affected.
 _N0_ASPECT_SCOPE = {
-    "D06_RATIO_3_7_UNAPPROVED": ("RESULT_COLOR",),
+    "D06_RATIO_3_7_UNAPPROVED": ("RESULT_COLOR", "RATIO"),
     "D07_BROWN_ALONE_COLOR_UNAPPROVED": ("RESULT_COLOR",),
     "D12_SEQUENTIAL_INTERVAL_UNAPPROVED": ("INTERVAL",),
 }
@@ -220,9 +231,17 @@ REVIEW_CHECKLISTS: dict[str, tuple[str, ...]] = {
     "SEQUENCE_INTERVAL": ("source_context", "sequence_order", "interval_value", "evidence_basis"),
     "OFFICIAL_CONFLICT_CANDIDATE": ("official_compared", "condition_difference", "conflict_safety"),
     "N0_RISK_DIAGNOSTIC": ("source_context", "risk_signal_reviewed", "conflict_safety"),
+    "SAMPLE_MIX_COLOR": ("source_context", "products", "conflict_safety"),
 }
 DEFAULT_CHECKLIST: tuple[str, ...] = ("source_context", "conflict_safety")
 
 
 def review_required_codes(risk: dict) -> list[str]:
     return sorted(c["code"] for c in risk["categories"] if c["level"] == LEVEL_ADMIN_REVIEW)
+
+
+# ## Archived (Owner 2026-12-09 superseded): UNAPPROVED_COLOR_RESULT before the sample-color decision
+# "UNAPPROVED_COLOR_RESULT": {"level": LEVEL_AUTO_BLOCK, "aspects": ("RESULT_COLOR",),
+#     "n0": ("D06_RATIO_3_7_UNAPPROVED", "D07_BROWN_ALONE_COLOR_UNAPPROVED"),
+#     "ctx": ("D06_*", "D07_*", "UNOFFICIAL_COLOR_OUTCOME", "D12_EXCEPTION_COLOR"), ...}
+# _N0_ASPECT_SCOPE["D06_RATIO_3_7_UNAPPROVED"] = ("RESULT_COLOR",)

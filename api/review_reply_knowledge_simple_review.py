@@ -385,6 +385,88 @@ def triage_unit(ctx: ca.Context, unit: dict, records: list[dict], admin_claims: 
                    "payload": payload, "confirmations": confirmations, "expression": expr}
 
 
+# Inbox admin approval (Owner 2026-12-09, "부분 승인 먼저"): the admin has seen the other replies and the guide in the
+# inbox, so a peer-reply conflict no longer stops the approval. Aspects the risk rules lock (AUTO_BLOCK / HOLD_ONLY) or
+# that no official / owner source covers (durations, colors) are held; the rest is approved. A partial approval states
+# only the approved part in the admin's own words, because the contract refuses the original sentence for it. The
+# approval contract itself is unchanged: every payload goes through the same validation and save path.
+ADMIN_BLOCKING = (R_BUNDLE_UNTRACEABLE, R_CONDITION_UNRESOLVED, R_OWNER_DECISION_HOLD, R_BUNDLE_MIXED, R_CLAIM_DECISION_DIFFERS)
+ADMIN_REVISION_REASON = "검토함 관리자 승인: 위험·미승인 항목은 보류하고 승인할 부분만 다시 씀"
+ADMIN_NOTHING_APPROVABLE = "NOTHING_APPROVABLE"
+
+
+def admin_plan(ctx: ca.Context, unit: dict, records: list[dict], admin_claims: dict[str, dict] | None = None) -> dict:
+    """What an admin approval of the unit would approve and hold, or why it cannot (no write, no dry run)."""
+    risk = risk_module.assess(unit)
+    reasons = _structural_reasons(ctx, unit, risk)
+    if member_differences(unit, ca.admin_claims_index() if admin_claims is None else admin_claims, risk):
+        reasons.append(R_BUNDLE_MIXED)
+    if any(not _same_as_bulk(r, unit) for r in claim_level_records(records, unit["unit_key"])):
+        reasons.append(R_CLAIM_DECISION_DIFFERS)
+    blocking = [r for r in reasons if r in ADMIN_BLOCKING]
+    if blocking:
+        return {"ok": False, "code": blocking[0], "approved_aspects": [], "held_aspects": list(unit["aspects"])}
+    expr = expression_choice(unit)
+    expression = {"modality": expr["modality"], "assertion_role": expr["assertion_role"]}
+    evidence = _accepted_evidence(ctx, unit, risk, expression)
+    covered = {a for e in evidence for a in e["aspects"]}
+    practice_locked = set(PRACTICE_LOCKED_ASPECTS)
+    if any(c["code"] == "SAMPLE_MIX_COLOR" for c in risk["categories"]):
+        # Owner 2026-12-09: the color of a red/brown mix is a sample color the admin may approve from the whole sentence
+        practice_locked.discard("RESULT_COLOR")
+    held = sorted((_locked_aspects(risk) | {a for a in practice_locked if a not in covered}) & set(unit["aspects"]))
+    approved = [a for a in unit["aspects"] if a not in held]
+    if not approved:
+        return {"ok": False, "code": ADMIN_NOTHING_APPROVABLE, "approved_aspects": [], "held_aspects": held}
+    colored = False
+    if "RESULT_COLOR" not in unit["aspects"]:
+        excerpts = ca.source_excerpts(ctx.db, unit["members"])
+        colored = any(e.get("status") == "OK" and COLOR_RESULT_TEXT.search(e["text"]) for e in excerpts.values())
+    # the original sentence can stand only for a full approval that carries no extra color statement
+    needs_statement = bool(held) or R_COLOR_CONDITION in reasons or colored
+    ev = [dict(e, aspects=[a for a in e["aspects"] if a in approved]) for e in evidence]
+    ev = [e for e in ev if e["aspects"]]
+    uncovered = [a for a in approved if a not in covered]
+    if uncovered:
+        ev.append({"type": ca.EV_EXPERT, "aspects": uncovered})
+    return {"ok": True, "code": None, "approved_aspects": approved, "held_aspects": held,
+            "needs_statement": needs_statement, "evidence": ev, "risk": risk, "expression": expr}
+
+
+def admin_payload(ctx: ca.Context, unit: dict, records: list[dict], statement: str = "",
+                  admin_claims: dict[str, dict] | None = None) -> dict:
+    """The admin approval payload with every confirmation ticked (Owner 2026-12-09 "모두 확인으로 기록"), dry-run
+    against the unchanged contract. Returns {ok, code, detail, payload, plan}."""
+    plan = admin_plan(ctx, unit, records, admin_claims)
+    view = {k: plan.get(k) for k in ("ok", "code", "approved_aspects", "held_aspects", "needs_statement")}
+    if not plan["ok"]:
+        return {"ok": False, "code": plan["code"], "detail": None, "payload": None, "plan": view}
+    statement = (statement or "").strip()
+    if plan["needs_statement"] and len(statement) < ca.NOTE_MIN:
+        return {"ok": False, "code": "APPROVED_STATEMENT_REQUIRED", "detail": None, "payload": None, "plan": view}
+    payload = recommended_payload(ctx, unit, records, plan["evidence"])
+    payload["approved_aspects"] = list(plan["approved_aspects"])
+    payload["held_aspects"] = list(plan["held_aspects"])
+    if plan["held_aspects"]:
+        payload["decision"] = ca.APPROVED_WITH_LIMIT
+    if plan["needs_statement"]:
+        payload["decision"] = ca.APPROVED_WITH_LIMIT
+        payload["expression_source"] = ca.EXPRESSION_REVISED
+        payload["approved_statement"] = statement
+        payload["revision_reason"] = ADMIN_REVISION_REASON
+    confirmations = human_confirmations(plan["risk"], plan["evidence"],
+                                        ca.machine_confirmed_items(ctx, unit, plan["risk"], ca.TARGET_UNIT,
+                                                                   member_differences(unit, ca.admin_claims_index() if admin_claims is None else admin_claims, plan["risk"])))
+    if confirmations["expert_review"]:
+        payload["expert_review"] = {k: True for k in confirmations["expert_review"]}
+    payload["risk_review"] = {c: {i: True for i in items} for c, items in confirmations["risk_review"].items()}
+    try:
+        ca.validate_request(ctx, payload, records=records)
+    except ca.ApprovalError as exc:
+        return {"ok": False, "code": exc.code, "detail": exc.detail, "payload": None, "plan": view}
+    return {"ok": True, "code": None, "detail": None, "payload": payload, "plan": view}
+
+
 _QUEUE_LOCK = threading.Lock()
 _QUEUE: dict = {"key": None, "rows": None, "triage": None}
 
@@ -1105,7 +1187,8 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
             raise HTTPException(status_code=404, detail="approval_unit_not_found")
         records = load_records(db)
         row = next(r for r in _inbox(ctx, records) if r["unit_key"] == unit_key)
-        return rk.private_view(request, response, inbox.unit_detail(ctx, unit, row, conflict_peer_view) | {"save": _save_state(db)})
+        return rk.private_view(request, response, inbox.unit_detail(ctx, unit, row, conflict_peer_view)
+                               | {"save": _save_state(db), "admin_plan": inbox.admin_plan_view(ctx, unit, records or [])})
 
     @app.post(base + "/inbox/approve", response_model=dict)
     def knowledge_inbox_approve(request: Request, response: Response, payload: dict = Body(default_factory=dict),
@@ -1120,6 +1203,7 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
         action = str(payload.get("action") or inbox.ACTION_APPROVE)
         reason = str(payload.get("reason") or "")
         note = str(payload.get("note") or "")
+        statement = str(payload.get("statement") or "")
         if action not in inbox.ACTIONS:
             raise HTTPException(status_code=400, detail="invalid_inbox_action")
         if action == inbox.ACTION_EXCLUDE and reason not in inbox.INBOX_EXCLUSION_REASONS:
@@ -1145,6 +1229,8 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
                 item = inbox.list_approval_payload(unit, t, lanes.get(key))
             elif lanes.get(key) == inbox.LANE_DECIDED:
                 item = {"status": inbox.LIST_NOT_APPROVABLE}
+            elif action == inbox.ACTION_ADMIN_APPROVE:
+                item = inbox.admin_approval_payload(ctx, unit, records, statement, note)
             else:
                 item = inbox.decision_payload(ctx, unit, records, action, reason, note)
             if item["status"] != inbox.LIST_OK:

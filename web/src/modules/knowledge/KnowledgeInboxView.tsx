@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { KmBadge, KmNotice, KmResource } from './KnowledgeCommon';
-import { valueText } from './KnowledgeSimpleReviewView';
+import { aspectText, valueText } from './KnowledgeSimpleReviewView';
 import {
+	INBOX_ADMIN_BLOCK_TEXT,
 	INBOX_LANES,
 	INBOX_POINT_LABELS,
 	INBOX_SAVE_REASON_TEXT,
+	InboxAdminPlan,
 	InboxApproveResult,
 	InboxDetail,
 	InboxItems,
@@ -243,15 +245,22 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 												{isOpen ? (
 													<tr className="km-inbox-detail-row">
 														<td colSpan={approvable ? 6 : 5}>
-															<Detail get={get} unitKey={r.unit_keys[0] ?? r.unit_key} groupSize={r.unit_keys.length} />
-															{approvable ? (
-																<DecidePanel
-																	canApprove={okKeys(r).length > 0}
-																	saveAvailable={l.save.available}
-																	onApprove={() => approve(okKeys(r), l.save.available)}
-																	onDecide={(d) => approve(r.unit_keys, l.save.available, d)}
-																/>
-															) : null}
+															<Detail
+																get={get}
+																unitKey={r.unit_keys[0] ?? r.unit_key}
+																groupSize={r.unit_keys.length}
+																render={(x) =>
+																	approvable ? (
+																		<DecidePanel
+																			canApprove={okKeys(r).length > 0}
+																			plan={x.admin_plan}
+																			saveAvailable={l.save.available}
+																			onApprove={() => approve(okKeys(r), l.save.available)}
+																			onDecide={(d) => approve(r.unit_keys, l.save.available, d)}
+																		/>
+																	) : null
+																}
+															/>
 														</td>
 													</tr>
 												) : null}
@@ -281,7 +290,7 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 	);
 }
 
-function Detail({ get, unitKey, groupSize }: { get: KnowledgeGet; unitKey: string; groupSize: number }) {
+function Detail({ get, unitKey, groupSize, render }: { get: KnowledgeGet; unitKey: string; groupSize: number; render?: (x: InboxDetail) => React.ReactNode }) {
 	const d = useKnowledgeResource<InboxDetail>(get, `${INBOX}/units/${encodeURIComponent(unitKey)}`);
 	return (
 		<KmResource resource={d} loadingText="원문을 불러오는 중…">
@@ -336,13 +345,16 @@ function Detail({ get, unitKey, groupSize }: { get: KnowledgeGet; unitKey: strin
 							이 지식에서 읽어 낸 값: {[valueText(x.values), ...x.result_colors].filter(Boolean).join(', ')}
 						</p>
 					) : null}
+					{render ? render(x) : null}
 				</div>
 			)}
 		</KmResource>
 	);
 }
 
-type InboxDecision = { action: 'EXCLUDE' | 'HOLD'; reason: string; note?: string };
+type InboxDecision =
+	| { action: 'EXCLUDE' | 'HOLD'; reason: string; note?: string }
+	| { action: 'ADMIN_APPROVE'; statement?: string; note?: string };
 
 const EXCLUDE_REASONS: [string, string][] = [
 	['INCORRECT', '사용법 앱이 맞음 (답글 내용이 틀림)'],
@@ -362,22 +374,40 @@ const HOLD_REASONS: [string, string][] = [
 
 /** In-row decision (Owner 2026-12-09 stage 1): approve where the list approval allows it, otherwise exclude or hold
  * with a reason. Conditional approval and owner-decision approval are stage 2. */
-function DecidePanel({ canApprove, saveAvailable, onApprove, onDecide }: { canApprove: boolean; saveAvailable: boolean; onApprove: () => void; onDecide: (d: InboxDecision) => void }) {
-	const [mode, setMode] = useState<'EXCLUDE' | 'HOLD' | null>(null);
+function DecidePanel({
+	canApprove,
+	plan,
+	saveAvailable,
+	onApprove,
+	onDecide,
+}: {
+	canApprove: boolean;
+	plan?: InboxAdminPlan;
+	saveAvailable: boolean;
+	onApprove: () => void;
+	onDecide: (d: InboxDecision) => void;
+}) {
+	const [mode, setMode] = useState<'EXCLUDE' | 'HOLD' | 'APPROVE' | null>(null);
 	const [reason, setReason] = useState('');
 	const [note, setNote] = useState('');
+	const [statement, setStatement] = useState('');
 	const reasons = mode === 'EXCLUDE' ? EXCLUDE_REASONS : HOLD_REASONS;
+	// list approval first; otherwise the admin approval of the opened row (Owner 2026-12-09)
+	const adminOk = !canApprove && !!plan?.available;
+	const approveOk = canApprove || adminOk;
+	const needsStatement = adminOk && !!plan?.needs_statement;
+	const blockedText = plan && !plan.available ? INBOX_ADMIN_BLOCK_TEXT[plan.code ?? ''] ?? `저장 규칙 검사에서 막혔습니다 (${plan.code})` : null;
 	return (
 		<div className="km-inbox-decide" data-testid="km-inbox-decide">
 			<h4>판단</h4>
 			<div className="km-inbox-decide-buttons">
 				<button
 					type="button"
-					className="km-btn"
+					className={`km-btn${mode === 'APPROVE' ? ' is-selected' : ''}`}
 					data-testid="km-inbox-decide-approve"
-					disabled={!canApprove}
-					title={canApprove ? undefined : '지금 규칙으로는 승인할 수 없습니다'}
-					onClick={onApprove}
+					disabled={!approveOk}
+					title={approveOk ? undefined : '지금 규칙으로는 승인할 수 없습니다'}
+					onClick={() => (canApprove ? onApprove() : setMode('APPROVE'))}
 				>
 					승인
 				</button>
@@ -404,13 +434,53 @@ function DecidePanel({ canApprove, saveAvailable, onApprove, onDecide }: { canAp
 					보류
 				</button>
 			</div>
-			{!canApprove ? (
+			{!approveOk ? (
 				<p className="km-muted" data-testid="km-inbox-decide-why">
-					승인 불가: 표준 사용법 앱이나 다른 답글과 값이 다르거나, 효능·안전 등 공식 근거가 필요한 표현이 있어 지금 규칙으로는 승인할 수 없습니다. 지금은 답글 제외 또는 보류를 선택하고, 상황에
-					따라 다르다는 조건부 승인과 대표 결정 승인은 2단계에서 추가됩니다.
+					승인 불가: {blockedText ?? '표준 사용법 앱이나 다른 답글과 값이 다르거나, 공식 근거가 필요한 표현이 있어 지금 규칙으로는 승인할 수 없습니다.'} 답글 제외 또는 보류를 선택할 수 있습니다.
 				</p>
 			) : null}
-			{mode ? (
+			{mode === 'APPROVE' && plan ? (
+				<div className="km-inbox-decide-form" data-testid="km-inbox-admin-approve">
+					<p>
+						승인할 항목: <strong>{aspectText(plan.approved_aspects)}</strong>
+						{plan.held_aspects.length ? (
+							<>
+								{' '}
+								· 보류할 항목: <strong>{aspectText(plan.held_aspects)}</strong>
+							</>
+						) : null}
+					</p>
+					{needsStatement ? (
+						<label className="km-inbox-statement">
+							승인 문장(필수, 승인할 항목만 담아 다시 씁니다){' '}
+							<textarea
+								data-testid="km-inbox-admin-statement"
+								value={statement}
+								maxLength={300}
+								rows={2}
+								onChange={(e) => setStatement(e.target.value)}
+								placeholder="예: 레드 2시간 후 당일 또는 다음날 브라운 2시간 염색합니다."
+							/>
+						</label>
+					) : (
+						<p className="km-muted">원문 문장 그대로 승인합니다.</p>
+					)}
+					<label>
+						메모(선택) <input data-testid="km-inbox-admin-note" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} />
+					</label>
+					<button
+						type="button"
+						className="km-btn"
+						data-testid="km-inbox-admin-save"
+						disabled={needsStatement && statement.trim().length < 5}
+						title={saveAvailable ? undefined : INBOX_SAVE_REASON_TEXT}
+						onClick={() => onDecide({ action: 'ADMIN_APPROVE', statement: statement.trim() || undefined, note: note.trim() || undefined })}
+					>
+						승인 저장
+					</button>
+				</div>
+			) : null}
+			{mode === 'EXCLUDE' || mode === 'HOLD' ? (
 				<div className="km-inbox-decide-form">
 					<label>
 						사유{' '}

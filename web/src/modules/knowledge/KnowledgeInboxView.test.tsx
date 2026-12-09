@@ -28,7 +28,7 @@ const ROWS: Record<string, any[]> = {
 	NOT_KNOWLEDGE: [row('u4', 'NOT_KNOWLEDGE', '만족할만한 효과를 보셨다니 정말 기쁩니다.', ['GREETING_OR_AGREEMENT'])],
 };
 
-function makeGet(save: InboxSave = SAVE_OFF): KnowledgeGet {
+function makeGet(save: InboxSave = SAVE_OFF, adminPlan?: unknown): KnowledgeGet {
 	return (async (url: string, config?: Record<string, any>) => {
 		if (url === I)
 			return { data: { lanes: { CONFLICT: 1, CAUTION: 1, READY: 2, NOT_KNOWLEDGE: 1, DECIDED: null }, lane_sentences: { CONFLICT: 1, CAUTION: 1, READY: 1, NOT_KNOWLEDGE: 1, DECIDED: 0 }, total: 5, decisions_known: false, save } };
@@ -42,7 +42,7 @@ function makeGet(save: InboxSave = SAVE_OFF): KnowledgeGet {
 					unit_key: 'u1', lane: 'CONFLICT', points: ['OFFICIAL_VALUE_DIFFERS'], member_count: 12, products: [], values: ['RED:BROWN=3:7'], result_colors: [],
 					originals: [{ kind: 'review', excerpt: { status: 'OK', before: '고객님 ', text: '레드 3 : 브라운 7', after: ' 비율' } }],
 					guide_differs: [{ entry_key: 'e1', source_id: 's', statement: '레드 5 : 브라운 5 가 기본입니다.', original_text: null, products: [], reply_value: 'RED:BROWN=3:7', guide_values: ['RED:BROWN=5:5'] }],
-					guide_related: [], other_replies: null, caution_codes: [], save,
+					guide_related: [], other_replies: null, caution_codes: [], save, admin_plan: adminPlan,
 				},
 			};
 		throw Object.assign(new Error('nf'), { response: { status: 404, data: { detail: 'not_found' } } });
@@ -122,6 +122,40 @@ describe('KnowledgeInboxView', () => {
 			expect(sent).toEqual([{ url: `${I}/approve`, body: { unit_keys: ['u2'], action: 'EXCLUDE', reason: 'INCORRECT', note: '사용법 앱 기준이 맞음' } }]),
 		);
 		expect(await screen.findByTestId('km-inbox-message')).toHaveTextContent('제외 저장 1건');
+	});
+
+	it('approves an opened row as the admin with a rewritten sentence when part of it is held', async () => {
+		const sent: any[] = [];
+		const post = (async (url: string, body: unknown) => {
+			sent.push({ url, body });
+			return { data: { results: [], counts: { SAVED: 1 } } };
+		}) as KnowledgePost;
+		const plan = { available: true, needs_statement: true, code: null, approved_aspects: ['INTERVAL'], held_aspects: ['RESULT_COLOR'] };
+		render(<KnowledgeInboxView get={makeGet(SAVE_ON, plan)} post={post} />);
+		fireEvent.click(await screen.findByTestId('km-inbox-tab-CAUTION'));
+		fireEvent.click(await screen.findByTestId('km-inbox-needs-detail'));
+		const panel = await screen.findByTestId('km-inbox-decide');
+		const approveBtn = within(panel).getByTestId('km-inbox-decide-approve');
+		expect(approveBtn).toBeEnabled();
+		fireEvent.click(approveBtn);
+		const form = within(panel).getByTestId('km-inbox-admin-approve');
+		const save = within(form).getByTestId('km-inbox-admin-save');
+		expect(save).toBeDisabled();
+		fireEvent.change(within(form).getByTestId('km-inbox-admin-statement'), { target: { value: '레드 후 당일 또는 다음날 브라운 염색합니다.' } });
+		fireEvent.click(save);
+		await waitFor(() =>
+			expect(sent).toEqual([{ url: `${I}/approve`, body: { unit_keys: ['u2'], action: 'ADMIN_APPROVE', statement: '레드 후 당일 또는 다음날 브라운 염색합니다.' } }]),
+		);
+		expect(await screen.findByTestId('km-inbox-message')).toHaveTextContent('승인 저장 1건');
+	});
+
+	it('explains why the opened row cannot be approved', async () => {
+		render(<KnowledgeInboxView get={makeGet(SAVE_ON, { available: false, code: 'NOTHING_APPROVABLE', approved_aspects: [], held_aspects: ['STATEMENT'] })} post={(async () => ({ data: {} })) as KnowledgePost} />);
+		fireEvent.click(await screen.findByTestId('km-inbox-tab-CAUTION'));
+		fireEvent.click(await screen.findByTestId('km-inbox-needs-detail'));
+		const panel = await screen.findByTestId('km-inbox-decide');
+		expect(within(panel).getByTestId('km-inbox-decide-approve')).toBeDisabled();
+		expect(within(panel).getByTestId('km-inbox-decide-why')).toHaveTextContent('승인할 부분이 없습니다');
 	});
 
 	it('does not send a hold off the NAS store', async () => {

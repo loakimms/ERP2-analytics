@@ -6,7 +6,7 @@ import review_reply_knowledge_inbox as inbox
 from unittest import mock
 
 import review_reply_knowledge_simple_review as sr
-from test_review_reply_knowledge_claim_approval import ADMIN, L_BROWN, L_RED, MARKETING, U_RATIO_5_5, ClaimApprovalApiBase
+from test_review_reply_knowledge_claim_approval import ADMIN, L_BROWN, L_RED, MARKETING, U_BROWN_PALE, U_RATIO_5_5, ClaimApprovalApiBase
 from db import SessionLocal
 
 BASE = "/reviews/reply-knowledge/simple-review/inbox"
@@ -159,6 +159,37 @@ class InboxApiTest(ClaimApprovalApiBase):
         # a decided unit is not decided again from the inbox
         again = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5], "action": "HOLD", "reason": "EVIDENCE_CONFLICTED"}, headers=ADMIN)
         self.assertEqual(again.json()["results"][0]["status"], inbox.LIST_NOT_APPROVABLE)
+
+    def test_admin_approves_an_opened_conflicting_row_through_the_unchanged_contract(self):
+        # Owner 2026-12-09: the admin reads the whole sentence, the other replies and the guide, then approves; a peer
+        # conflict no longer stops it, locked aspects are held and a partial approval is restated by the admin
+        self.k2("html:ratio:red_brown", [L_RED, L_BROWN])
+        sr._QUEUE.update({"key": None, "rows": None, "triage": None})
+        inbox.reset_cache()
+        d = self.client.get(f"{BASE}/units/{U_RATIO_5_5}", headers=ADMIN).json()
+        plan = d["admin_plan"]
+        self.assertTrue(plan["available"], plan)
+        self.assertIn("RATIO", plan["approved_aspects"])
+        body = {"unit_keys": [U_RATIO_5_5], "action": "ADMIN_APPROVE", "note": "다른 답글과 비교함"}
+        if plan["needs_statement"]:
+            short = self.client.post(f"{BASE}/approve", json=body, headers=ADMIN).json()["results"][0]
+            self.assertEqual((short["status"], short["code"]), (inbox.LIST_NOT_APPROVABLE, "APPROVED_STATEMENT_REQUIRED"))
+            body["statement"] = "레드와 브라운을 5:5 비율로 섞어 사용합니다."
+        r = self.client.post(f"{BASE}/approve", json=body, headers=ADMIN)
+        self.assertEqual(r.json()["results"][0]["status"], "SAVED", r.json())
+        with SessionLocal() as db:
+            row = db.query(inbox.ca.ReviewReplyKnowledgeClaimApproval).filter_by(approval_unit_key=U_RATIO_5_5).one()
+        self.assertIn(row.decision, ("APPROVED", "APPROVED_WITH_LIMIT"))
+        self.assertIn("검토함 관리자 승인", row.note)
+        self.assertEqual(self.lanes()[U_RATIO_5_5]["lane"], inbox.LANE_DECIDED)
+
+    def test_admin_approval_explains_a_unit_that_stays_locked(self):
+        d = self.client.get(f"{BASE}/units/{U_BROWN_PALE}", headers=ADMIN)
+        if d.status_code == 404:
+            self.skipTest("brown-alone fixture not in the inbox")
+        plan = d.json()["admin_plan"]
+        self.assertFalse(plan["available"] and not plan["held_aspects"], plan)
+        self.assertNotIn("RESULT_COLOR", plan["approved_aspects"])
 
     def test_hold_needs_a_known_reason(self):
         bad = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5], "action": "HOLD", "reason": "X"}, headers=ADMIN)

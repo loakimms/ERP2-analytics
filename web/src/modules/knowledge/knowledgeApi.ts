@@ -1380,6 +1380,28 @@ export type InboxDetail = {
 	other_replies: unknown;
 	caution_codes: string[];
 	save: InboxSave;
+	/** what the opened row's approve button does (Owner 2026-12-09 admin approval); older servers send none */
+	admin_plan?: InboxAdminPlan;
+};
+export type InboxAdminPlan = {
+	available: boolean;
+	needs_statement?: boolean;
+	code: string | null;
+	approved_aspects: string[];
+	held_aspects: string[];
+};
+export const INBOX_ADMIN_BLOCK_TEXT: Record<string, string> = {
+	NOTHING_APPROVABLE: '모든 항목이 잠겨 있어 승인할 부분이 없습니다(제품 불명확·고위험 표현 등).',
+	CONDITION_UNRESOLVED: '적용 조건(어떤 경우인지)이 원문에서 확정되지 않았습니다.',
+	BUNDLE_UNTRACEABLE: '이 지식을 이루는 답글을 모두 추적하지 못했습니다.',
+	BUNDLE_MEMBERS_DIFFER: '같은 묶음 안의 답글끼리 내용이 다릅니다.',
+	CLAIM_DECISION_DIFFERS: '이 묶음의 일부 답글에 이미 다른 결정이 있습니다.',
+	OWNER_DECISION_HOLD: '대표 결정이 보류된 정책 질문에 걸려 있습니다(예: 브라운 단독 결과색).',
+	CLAIM_APPROVAL_HIGH_RISK_REQUIRES_OFFICIAL_OR_OWNER: '효능·안전 등 고위험 표현이라 공식 근거나 대표 결정이 필요합니다.',
+	CLAIM_APPROVAL_OUTSIDE_POLICY_SCOPE: '연결된 대표 결정이 아직 등록되지 않았거나 그 범위 밖입니다.',
+	CLAIM_APPROVAL_CONFLICTS_POLICY: '등록된 대표 결정의 예외에 해당합니다.',
+	CLAIM_APPROVAL_CONFLICTS_OFFICIAL: '표준 사용법 앱의 값과 실제로 충돌합니다.',
+	EXPERT_PRACTICE_AUTHOR_UNVERIFIED: '답글 작성 주체를 확인할 수 없어 실무 근거로 쓸 수 없습니다.',
 };
 export const INBOX_LANES: { id: InboxLane; label: string; help: string }[] = [
 	{ id: 'CONFLICT', label: '충돌 확인 필요', help: '답글·Q&A·표준 사용법 앱의 내용이 서로 다릅니다. 이 탭만 꼭 검토하면 됩니다.' },

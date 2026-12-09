@@ -74,7 +74,9 @@ OWNER_DECISION_VALUES = {
             "레드 후 브라운은 당일에도 되고 다음날에도 된다. 레드 2시간, 브라운 2시간은 각 단계 사용 시간.".encode("utf-8")).hexdigest(),
         "values": {"INTERVAL": {"INTERVAL_TERM=SAME_DAY", "INTERVAL_TERM=NEXT_DAY", "INTERVAL_TERM=SAME_DAY+NEXT_DAY"},
                    "DURATION": {"HOURS=2"}},
-        "conflict_flags": {"D12_EXCEPTION_COLOR", "D12_EXCEPTION_REVERSE_ORDER"},
+        # Owner 2026-12-09: a color goal ("진한 갈색을 원하면 레드 후 브라운") is a sample-color usage, not a conflict
+        # (archived: {"D12_EXCEPTION_COLOR", "D12_EXCEPTION_REVERSE_ORDER"})
+        "conflict_flags": {"D12_EXCEPTION_REVERSE_ORDER"},
         "outside_flags": {"D12_EXCEPTION_OTHER_INTERVAL", "D12_EXCEPTION_PREFERENCE"},
         "outside_qualifiers": {"PREFERENCE", "VALUE_RANGE_QUALIFIER"},
     },
@@ -628,6 +630,9 @@ class Context:
         hold = policy_module.REGISTRATION_HOLDS.get(qid)
         if hold:
             return {"question_id": qid, "status": "REGISTRATION_HOLD", "hold": hold}
+        principle = policy_module.OWNER_PRINCIPLES.get(qid)
+        if principle:
+            return {"question_id": qid, "status": policy_module.OWNER_PRINCIPLE, "principle": principle}
         if self.policy_latest is None:
             return {"question_id": qid, "status": "POLICY_STORE_NOT_CONFIGURED"}
         latest = self.policy_latest.get(qid)
@@ -1184,6 +1189,8 @@ def validate_request(ctx: Context, payload: dict, *, records: list[dict]) -> dic
             elif st["status"] == "PENDING":
                 if any(EV_OFFICIAL not in covered.get(a, set()) for a in q_aspects):
                     raise ApprovalError(409, "CLAIM_APPROVAL_OUTSIDE_POLICY_SCOPE", {"question_id": qid})
+            elif st["status"] == policy_module.OWNER_PRINCIPLE:
+                pass  # the owner settled the question for every linked statement; normal evidence rules apply
             elif st["status"] == "REGISTERED":
                 in_scope = q_aspects & ctx.question_aspects(qid)
                 if any(not covered.get(a, set()) & {EV_OFFICIAL, EV_OWNER} for a in in_scope):

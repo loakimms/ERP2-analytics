@@ -78,9 +78,11 @@ class PolicyArtifactTest(unittest.TestCase):
         self.assertEqual(d["decision_text"], d["owner_decision"]["scope"])
         for phrase in ("2026-10-25", "다른 간격의 승인 아님", "과거 D12 표시 문장 전체의 승인 아님", "사람 답글로 확정하지 않음"):
             self.assertIn(phrase, d["note"])
-        self.assertEqual(len(d["exception_knowledge_ids"]), 29)
+        # Owner 2026-12-09 amendment: color-goal-only exceptions (25) apply; 4 remain (preference / not traced)
+        self.assertEqual(len(d["exception_knowledge_ids"]), 4)
+        self.assertEqual(d["amended_on"], "2026-12-09")
         self.assertLessEqual(set(d["exception_knowledge_ids"]), {m["knowledge_id"] for m in q["linked_replies"]})
-        self.assertEqual(d["expected_applications"], {"APPLIES": 33, "EXCEPTION": 29, "OUT_OF_SCOPE_PRODUCT": 1})
+        self.assertEqual(d["expected_applications"], {"APPLIES": 58, "EXCEPTION": 4, "OUT_OF_SCOPE_PRODUCT": 1})
         self.assertEqual(policy.prepared_payload(d)["supersedes_record_id"], policy.ROOT)
         self.assertNotIn("reviewer", json.dumps(d, ensure_ascii=False))
 
@@ -350,15 +352,18 @@ class PolicyApiTest(unittest.TestCase):
 
     def test_unresolved_scope_questions_are_blocked_server_side(self) -> None:
         cards = {c["question_id"]: c for c in self._cards()["cards"]}
-        self.assertEqual({q for q, c in cards.items() if c["registration_hold"]}, {"D06", "D07"})
-        self.assertEqual(self._detail("D06")["registration_hold"]["code"], "POLICY_SCOPE_UNRESOLVED")
+        # Owner 2026-12-09: D06 became an owner principle (mixing ratios and colors are samples); D07 stays held
+        self.assertEqual({q for q, c in cards.items() if c["registration_hold"]}, {"D07"})
+        self.assertEqual(cards["D06"]["owner_principle"]["code"], "OWNER_PRINCIPLE_SAMPLE_COLORS")
+        self.assertEqual(self._detail("D07")["registration_hold"]["code"], "POLICY_SCOPE_UNRESOLVED")
         with patch.dict(os.environ, self._WRITE_ENV):
             for qid in ("D06", "D07"):
                 for decision in policy.DECISIONS:
                     body = self._body(qid, decision=decision, evidence=[cards[qid]["guide_refs"][0]],
                                       decision_text="격리 검증용 결정 문장입니다.")
                     resp = self._post(body)
-                    self.assertEqual((resp.status_code, self._code(resp)), (409, "POLICY_SCOPE_UNRESOLVED"), (qid, decision))
+                    code = "POLICY_SETTLED_BY_OWNER_PRINCIPLE" if qid == "D06" else "POLICY_SCOPE_UNRESOLVED"
+                    self.assertEqual((resp.status_code, self._code(resp)), (409, code), (qid, decision))
             ok = self._post(self._body("D12", decision="HUMAN_SUPPLEMENT", evidence=[],
                                        decision_text="레드 후 브라운은 당일에도 되고 다음날에도 됩니다."))
             self.assertEqual(ok.status_code, 200, ok.text)
@@ -390,10 +395,11 @@ class PolicyApiTest(unittest.TestCase):
                 self.assertEqual(resp.status_code, 200, resp.text)
                 view = resp.json()
         self.assertEqual((view["registered"], view["stored"], view["policy_write_enabled"]), (False, False, False))
-        self.assertEqual(view["preview"]["applications"], {"APPLIES": 33, "EXCEPTION": 29, "OUT_OF_SCOPE_PRODUCT": 1})
+        # Owner 2026-12-09: 25 replies excepted only for a color goal moved to APPLIES
+        self.assertEqual(view["preview"]["applications"], {"APPLIES": 58, "EXCEPTION": 4, "OUT_OF_SCOPE_PRODUCT": 1})
         body = view["payload"]
         self.assertEqual((body["request_id"], body["supersedes_record_id"], body["products"], len(body["exception_knowledge_ids"])),
-                         ("owner-d12-20261025-human-supplement-v1", policy.ROOT, ["HENNA"], 29))
+                         ("owner-d12-20261025-human-supplement-v1", policy.ROOT, ["HENNA"], 4))
         self.assertTrue(body["note"])
         with SessionLocal() as db:
             self.assertEqual(db.query(ReviewReplyKnowledgePolicyDecision).count(), 0)
@@ -424,13 +430,14 @@ class PolicyApiTest(unittest.TestCase):
                     resp = self.client.get(url.format(qid), headers=ADMIN)
                 self.assertEqual((resp.status_code, self._code(resp)), (409, code), code)
             held = self._prepared_for_test_corpus()
-            q06 = policy.policy_artifact()["questions"]["D06"]
-            d06 = {**held["by_question"]["D12"], "question_id": "D06", "question_sha256": q06["question_sha256"],
-                   "issue_ids": q06["issue_ids"], "exception_knowledge_ids": [],
-                   "linked_reply_sha256_map_sha256": policy._sha(policy.linked_reply_fingerprints(q06, {}))}
-            with patch.object(policy, "_PREPARED", {**held, "by_question": {"D06": d06}}), \
+            # Owner 2026-12-09: D06 is an owner principle now; D07 is the held question
+            q07 = policy.policy_artifact()["questions"]["D07"]
+            d07 = {**held["by_question"]["D12"], "question_id": "D07", "question_sha256": q07["question_sha256"],
+                   "issue_ids": q07["issue_ids"], "exception_knowledge_ids": [],
+                   "linked_reply_sha256_map_sha256": policy._sha(policy.linked_reply_fingerprints(q07, {}))}
+            with patch.object(policy, "_PREPARED", {**held, "by_question": {"D07": d07}}), \
                     patch.object(review_reply_knowledge_api, "load_corpus", lambda db: {"items": [], "fact_registry": {}}):
-                resp = self.client.get(url.format("D06"), headers=ADMIN)
+                resp = self.client.get(url.format("D07"), headers=ADMIN)
             self.assertEqual((resp.status_code, self._code(resp)), (409, "POLICY_SCOPE_UNRESOLVED"))
         with SessionLocal() as db:
             self.assertEqual(db.query(ReviewReplyKnowledgePolicyDecision).count(), 0)

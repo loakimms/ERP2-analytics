@@ -1144,3 +1144,4 @@
 .km-inbox-block h4 { color: var(--km-text); }
 .km-inbox-detail .km-muted { color: var(--km-text-2); }
 .km-inbox-peer-value { font-weight: 700; color: #fca5a5; }
+.km-inbox-statement textarea { width: 100%; min-width: 420px; }
