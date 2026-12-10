@@ -73,13 +73,20 @@
                                                         "runtimeTag":  "analytics_20261210_085941"
                                                     },
                                           "nas":  {
-                                                      "sha256":  "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106",
-                                                      "runtimeTag":  "analytics_20261106_092758",
-                                                      "lastConfirmed":  "2026-11-06",
-                                                      "currentState":  "UNVERIFIED_NAS_UNREACHABLE"
+                                                      "sha256":  "54826cad6718bcbe5b470c75bc23cdfb67609cfad3569093ab570c2c482d36b8",
+                                                      "runtimeTag":  "analytics_20261210_085941",
+                                                      "approvedAt":  "2026-12-10",
+                                                      "approvalEvidence":  "Owner chose '코드·가이드 함께 반영' in the Claude Code conversation on 2026-12-10 (NAS deploy of code and guide together)",
+                                                      "currentState":  "PENDING_NAS_DEPLOY",
+                                                      "previous":  {
+                                                          "sha256":  "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106",
+                                                          "runtimeTag":  "analytics_20261106_092758",
+                                                          "lastConfirmed":  "2026-12-10",
+                                                          "nasBackupCopy":  "policy/official_usage_guide_v2.20261110_06061354.json"
+                                                      }
                                                   }
                                       },
-                          "pendingDecision":  "Applying the 2026-11-03 change on NAS needs an owner decision. Until then a NAS candidate must ship the NAS applied guide bytes, proven by hash inside the built image."
+                          "pendingDecision":  "None. Archived 2026-12-10: Applying the 2026-11-03 change on NAS needs an owner decision. Until then a NAS candidate must ship the NAS applied guide bytes, proven by hash inside the built image."
                       },
     "nasDeployContract":  [
                               "Use an approved release built from canonical/main.",
