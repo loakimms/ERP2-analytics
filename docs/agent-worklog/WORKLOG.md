@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 16:50 · Claude Code · 리뷰 답글 시험 초안 10건(NAS)과 검증 AI 기준 확인
+- 배경: 대표가 12-07 일일 답글 초안 일정을 끔(답글 생성이 지식 사전을 참조하지 않았고 지식 사전이 정리되지 않았기 때문). 11-23 이후 답글 없는 리뷰 344건
+- 확인: 생성과 검증 AI(단건 `_review_reply_ai_review`, 묶음 `build_ai_review_batch_messages`) 모두 `load_guide_units()` = 지식 사전 '확정 지식 92'를 씀. 검증 AI는 생성 때 고른 항목 + 해당 상품의 확정 지식 전체 + 작성 기준(HV) + 운영자 반려 규칙으로 판정. 코드 규칙 검사(`check_reply_quality`)도 같은 가이드 기준(예: 공식 비율 3:7)
+- 대표 승인 "시험 초안 10건": NAS에서 최근 미답글 리뷰 10건(지식 연결 6, 낮은 평점 2, 일반 2) 초안 생성(status generated, 승인·게시 없음). 검증 AI 판정만 실행(기록 저장 없음): PASS 9, HOLD 1(★1 불만 리뷰, INTENT_REVERSAL). 코드 규칙 검사 걸림 2(SAFETY_GUIDANCE_MISSING, USAGE_ADVICE_NEEDS_REVIEW)
+- 결과 원본: scratchpad `trial_drafts.json`(저장소 밖). 일일 초안 일정은 그대로 꺼짐
+
 ## 2026-12-10 16:20 · Claude Code · NAS 배포 analytics_20261210_160256 (지식 화면 재구성)
 - 상태: 완료 (NAS 150033 → 160256 FORWARD, 16:12:38). 대표 승인 "NAS 배포 진행"
 - 사전 확인: 최근 2시간 수집 실행 없음. NAS DB 백업 `backups/analytics_nas_db_pre_160256_deploy_20261210_160555.dump`(442,094,069B, sha256 4b78ed26…, 표 데이터 105 = 실제 표 105, 답글 지식 승인 0건)
