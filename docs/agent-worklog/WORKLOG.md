@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 13:25 · Claude Code · NAS 배포 analytics_20261210_125131 (답글 지식 승인 제외)
+- 상태: 완료 (NAS 085941 → 125131 FORWARD, 13:21:21). 대표 승인 "NAS 배포 진행"
+- 사전 확인: 실행 중 수집 없음. 최근 3시간 토글 판매 수집 실패 3건(`cdp_command_timeout:Input.dispatchMouseEvent`, 2026-12-09분, 1시간 간격 자동 재시도 중, 마감 18:00). 이번 배포와 무관
+- NAS DB 백업 `backups/analytics_nas_db_pre_125131_deploy_20261210_130553.dump`(442,000,234B, sha256 7906f6c4…, 표 데이터 105 = 실제 표 105, 답글 지식 승인 0건)
+- `canonical/main` 빨리감기 a116902 → f0abce4(origin 푸시). 가이드는 바뀌지 않음(54826cad)
+- `-LocalRelease -VerifyOnly` PASS → 실제 배포 exit 0, 기록 `releases\_nas_deploys\analytics_20261210_125131__20261210_132121.json`
+- 비교: CODE MATCH · POLICY MATCH · IMAGE MATCH → FULL MATCH. NAS api에서 `reply_knowledge_excluded()` = True 확인
+- 되돌리기: 이전 이미지 085941(배포 도구 복구)
+
 ## 2026-12-10 12:55 · Claude Code · 리뷰·Q&A 답글 지식 승인 제외(OPC-20261210-REPLY-KNOWLEDGE-EXCLUDED)와 로컬 재빌드
 - 대표 결정: "리뷰 답글과 Q&A 답글의 지식은 제외를 하고 진행하는 것이 현재는 맞는 것 같다" → "제외 작업 진행"
 - 사전 확인: NAS 승인 저장소의 답글 지식 승인 0건, 검증 기록 0건(보존할 승인 없음). 답글 생성 v3는 원래 공식 가이드·대표 결정만 사실 근거로 쓰고, 과거 답글은 말투 참고 사례로만 씀 → 생성 결과 변화 없음
