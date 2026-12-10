@@ -3856,7 +3856,8 @@
      "limitation": [],
      "qualifiers": [],
      "notes": [
-      "2026-12-10: 숙성 시간 값은 opc4:storage:red-aging-time(실온 1~3시간, 냉장 8~12시간, 권장)이 대체. 이 항목은 보류 유지."
+      "2026-12-10: 숙성 시간 값은 opc4:storage:red-aging-time(실온 1~3시간, 냉장 8~12시간, 권장)이 대체. 이 항목은 보류 유지.",
+      "2026-12-10 OPC-20261210-CONFLICTS 6행: 숙성 시간은 opc4:storage:red-aging-time(확정)을 쓴다."
      ],
      "extractionVersion": "official_usage_guide_extraction_v2",
      "sourceFidelityStatus": "PASS",
@@ -3949,7 +3950,9 @@
      "caution": [],
      "limitation": [],
      "qualifiers": [],
-     "notes": [],
+     "notes": [
+      "2026-12-10 OPC-20261210-CONFLICTS 6행: opc5:storage:leftover-frozen(확정, '실온에서 해동')으로 대체. 이 항목은 보류로 남긴다."
+     ],
      "extractionVersion": "official_usage_guide_extraction_v2",
      "sourceFidelityStatus": "PASS",
      "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
@@ -4259,12 +4262,15 @@
      "caution": [],
      "limitation": [],
      "qualifiers": [],
-     "notes": [],
+     "notes": [
+      "Archived 2026-12-10 (HOLD_UNRESOLVED) applicabilityBasis: 숙성 시간 값은 2026-12-10 대표 결정(OPC-20261210-FACTS 2행, 권장 시간)으로 확정. 이전 기록(OPC-20261103-0618 4행: 상온 3시간, 냉장 12~24시간)을 대체. 다만 반죽을 두는 것 자체가 허가 문서 주의사항(혼합액 밀폐 보존 금지, 사용 후 잔액 폐기)과 어떻게 맞는지 대표 확인 전까지 보류(opc3:storage:red-aging 보류 사유와 같음)."
+     ],
      "extractionVersion": "official_usage_guide_extraction_v2",
      "sourceFidelityStatus": "PASS",
      "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
-     "applicabilityStatus": "HOLD_UNRESOLVED",
-     "applicabilityBasis": "숙성 시간 값은 2026-12-10 대표 결정(OPC-20261210-FACTS 2행, 권장 시간)으로 확정. 이전 기록(OPC-20261103-0618 4행: 상온 3시간, 냉장 12~24시간)을 대체. 다만 반죽을 두는 것 자체가 허가 문서 주의사항(혼합액 밀폐 보존 금지, 사용 후 잔액 폐기)과 어떻게 맞는지 대표 확인 전까지 보류(opc3:storage:red-aging 보류 사유와 같음)."
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 6행 Q6: '숙성은 오늘 정한 내용 적용'). 값은 OPC-20261210-FACTS 2행(권장 시간). 허가 문서 주의사항과의 충돌을 질문 문서(Q6)에서 알린 뒤 대표가 적용을 결정.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
     },
     {
      "unitKey": "opc4:caution:pregnancy",
@@ -4322,6 +4328,553 @@
      "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
      "applicabilityStatus": "VERIFIED_CONSISTENT",
      "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-FACTS 4~6행): 식물성 원료 100%라 임산부 사용에 문제 없음, 패치 테스트 필수. 염모제 표시 기준(임산부 주의)과 맞추기 위해 대표가 고른 문장(6행) 그대로만 쓰고, HV14를 이 문장 기준으로 고침. 고객이 임신·수유를 먼저 말하거나 물었을 때만 안내."
+    }
+   ]
+  },
+  {
+   "sourceId": "operator_confirmed_owner_decisions_20261210_conflicts",
+   "sourceType": "OPERATOR_CONFIRMED_CURRENT_GUIDANCE",
+   "authorityClass": "OPERATOR_CONFIRMED_CURRENT_GUIDANCE",
+   "sourceVersion": "OPC-20261210-CONFLICTS",
+   "confirmation": {
+    "recordId": "OPC-20261210-CONFLICTS",
+    "confirmedBy": "ERP2-analytics 운영자 (Claude Code 대화 사용자)",
+    "confirmedAt": "2026-12-10T15:00:00+09:00",
+    "channel": "Claude Code conversation 2026-12-10 (충돌 지식 결정 질문 Q1~Q6, docs/sujata-ai-knowledge/OWNER_DECISION_QUESTIONS_CONFLICT_20261210.md)",
+    "approvalStatus": "APPROVED",
+    "approvedScope": {
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "excludedProducts": [
+      "맥주효모 샴푸"
+     ]
+    },
+    "statementVerbatim": [
+     "Q1 - A",
+     "Q2 - 예, 예, 예",
+     "Q3 - 추가, 40분 ~ 1시간,  아니오",
+     "Q4 - A, A, A",
+     "Q5 - 예, 예",
+     "Q6 - 숙성은 오늘 정한 내용 적용, 반죽된 것은 냉동 보관 후 실온에서 해동하여 사용"
+    ],
+    "recordSha256": "46b63357eabd5dd30f6d96c661e8344b6354db0baa50e5cd3ec98de19a36c3ab",
+    "questionsDocument": "docs/sujata-ai-knowledge/OWNER_DECISION_QUESTIONS_CONFLICT_20261210.md",
+    "answerMap": [
+     "Q1 A: 레드 3 : 브라운 7을 공식 비율로 추가(붉은기가 살짝 있는 자연스러운 갈색)",
+     "Q2-1 예: 흰머리에 브라운만 쓰면 한 번에 진하게 되지 않고 연한 갈색 정도",
+     "Q2-2 예: 검은머리에는 레드·브라운 모두 색 변화가 거의 없음",
+     "Q2-3 예: 검정색으로는 안 되고 진한 갈색까지",
+     "Q3-1 추가: 3시간을 넘겨도 색 변화가 거의 없으니 3시간 넘게 두지 않음",
+     "Q3-2 40분~1시간: 암라·내추럴은 오늘 결정(OPC-20261210-FACTS) 유지, 상담원 옛 안내(1시간~1시간 30분)는 쓰지 않음",
+     "Q3-3 아니오: 호호바 오일 '1~2시간 또는 밤새 두고 다음 날 샴푸'는 공식 안내로 쓰지 않음",
+     "Q4-1 A: 펌 전후 2~3주",
+     "Q4-2 A: 레드 후 브라운은 당일 또는 다음 날",
+     "Q4-3 A: 다시 염색하는 주기는 흰머리 자라는 정도에 맞춰 보통 2~6주, 개인차",
+     "Q5-1 예: 패치 테스트 48시간 명시",
+     "Q5-2 예: 패치 테스트 제공, 알레르기가 있으면 미개봉 상품에 한해 반품(지금도 맞는 운영 조건)",
+     "Q6: 레드 숙성은 오늘 정한 권장 시간(실온 1~3시간, 냉장 8~12시간) 적용, 남은 반죽은 냉동 보관 후 실온에서 해동해 사용"
+    ]
+   },
+   "units": [
+    {
+     "unitKey": "opc5:ratio:red3-brown7",
+     "factType": "RATIO",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 1,
+        "text": "Q1 - A"
+       }
+      ]
+     },
+     "originalText": "붉은기가 살짝 있는 자연스러운 갈색 / 레드 30% + 브라운 70% (레드 3 : 브라운 7) / 비율로 섞어 반죽해 사용하세요.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [
+      "RED:BROWN=3:7"
+     ],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 1행 Q1 A): 상담 답글 약 100건이 안내하던 레드 3 : 브라운 7을 공식 비율로 추가. 색 이름은 '붉은기가 살짝 있는 자연스러운 갈색'.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:color:brown-alone-gray",
+     "factType": "COLOR_RESULT",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 2,
+        "text": "Q2 - 예, 예, 예"
+       }
+      ]
+     },
+     "originalText": "흰머리에 브라운만 사용하면 한 번에 진하게 염색되지 않고 연한 갈색 정도로 나옵니다.",
+     "productScope": [
+      "수자타 브라운"
+     ],
+     "products": [
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [
+      "진한 갈색을 원하면 기존 가이드의 레드 후 브라운 2단계 안내를 쓴다."
+     ],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 2행 Q2-1 예). 브라운 단독 결과색(D07) 보류를 이 문장 범위에서 확정. 브라운 단독 사용을 권하지는 않는다(HV15).",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:color:dark-hair",
+     "factType": "COLOR_RESULT",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 2,
+        "text": "Q2 - 예, 예, 예"
+       }
+      ]
+     },
+     "originalText": "검은머리(자연 갈색 모발)에는 레드·브라운 모두 색 변화가 거의 없습니다.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 2행 Q2-2 예).",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:color:no-black",
+     "factType": "COLOR_RESULT",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 2,
+        "text": "Q2 - 예, 예, 예"
+       }
+      ]
+     },
+     "originalText": "화학 성분이 없는 천연 헤나라 검정색으로는 염색되지 않고 진한 갈색까지 염색됩니다.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 2행 Q2-3 예). '화학 성분이 없는'은 opc3:ingredient:plant-100(확정) 범위.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:duration:max-3h",
+     "factType": "CONDITIONAL_DURATION_ADJUSTMENT",
+     "kind": "restriction",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 3,
+        "text": "Q3 - 추가, 40분 ~ 1시간,  아니오"
+       }
+      ]
+     },
+     "originalText": "레드·브라운 헤나는 3시간을 넘겨도 색 변화가 거의 없으므로 3시간 넘게 두지 않습니다.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [
+      "HOURS<=3"
+     ],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 3행 Q3-1 추가). 기존 기준(기본 2시간, 덜 되면 2~3시간)과 함께 쓴다.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:interval:perm",
+     "factType": "USAGE_INTERVAL",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 4,
+        "text": "Q4 - A, A, A"
+       }
+      ]
+     },
+     "originalText": "펌 전후로 2~3주 정도 간격을 두고 헤나 염색을 해 주세요.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [
+      "WEEKS=2-3"
+     ],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 4행 Q4-1 A).",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:interval:red-then-brown",
+     "factType": "USAGE_INTERVAL",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 4,
+        "text": "Q4 - A, A, A"
+       }
+      ]
+     },
+     "originalText": "레드 후 브라운 2단계 염색은 레드를 한 뒤 당일 또는 다음 날 브라운을 이어서 해 주세요.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [
+      "DAYS=0-1"
+     ],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 4행 Q4-2 A). 기존 순서 안내(레드 → 헹굼 → 브라운)에 간격을 더함.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:interval:redye",
+     "factType": "USAGE_INTERVAL",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 4,
+        "text": "Q4 - A, A, A"
+       }
+      ]
+     },
+     "originalText": "다시 염색하는 주기는 흰머리가 자라는 정도에 맞춰 보통 2~6주이며 개인차가 있습니다.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [
+      "WEEKS=2-6"
+     ],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 4행 Q4-3 A). '매일 해도 괜찮다' 같은 단정은 쓰지 않는다.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:caution:patch-48h",
+     "factType": "CAUTION",
+     "kind": "caution",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 5,
+        "text": "Q5 - 예, 예"
+       }
+      ]
+     },
+     "originalText": "사용 전 팔 안쪽에 패치 테스트를 하고 48시간 동안 이상이 없는지 확인한 뒤 사용해 주세요.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [
+      "HOURS=48"
+     ],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 5행 Q5-1 예). 염모제 표시 기준과 같은 48시간.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:service:patch-test-allergy-return",
+     "factType": "SERVICE_POLICY",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 5,
+        "text": "Q5 - 예, 예"
+       }
+      ]
+     },
+     "originalText": "패치 테스트를 따로 제공해 드리며, 패치 테스트에서 알레르기 반응이 있으면 미개봉 상품에 한해 반품하실 수 있습니다.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": "고객이 알레르기·패치 테스트·반품을 묻거나 말했을 때",
+     "conditionBasis": null,
+     "conditionRequired": true,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 확인(OPC-20261210-CONFLICTS 5행 Q5-2 예): 지금도 맞는 운영 조건.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
+    },
+    {
+     "unitKey": "opc5:storage:leftover-frozen",
+     "factType": "STORAGE",
+     "kind": "variant",
+     "sourceLocation": {
+      "section": null,
+      "quotes": [
+       {
+        "recordLine": 6,
+        "text": "Q6 - 숙성은 오늘 정한 내용 적용, 반죽된 것은 냉동 보관 후 실온에서 해동하여 사용"
+       }
+      ]
+     },
+     "originalText": "사용하고 남은 반죽은 냉동 보관하고, 다시 사용할 때는 실온에서 해동해 사용합니다.",
+     "productScope": [
+      "수자타 레드",
+      "수자타 브라운"
+     ],
+     "products": [
+      "레드 헤나",
+      "브라운 헤나"
+     ],
+     "scopeBasis": null,
+     "applicationModes": null,
+     "condition": null,
+     "conditionBasis": null,
+     "conditionRequired": false,
+     "conditionPatterns": [],
+     "procedure": null,
+     "numericValue": null,
+     "numericRange": null,
+     "unit": null,
+     "numericTokens": [],
+     "caution": [],
+     "limitation": [],
+     "qualifiers": [],
+     "notes": [
+      "브라운 숙성 금지(opc3:storage:brown-no-aging)는 그대로 둔다. 이 문장은 남은 반죽 보관에만 쓴다."
+     ],
+     "extractionVersion": "official_usage_guide_extraction_v2",
+     "sourceFidelityStatus": "PASS",
+     "fidelityBasis": "OPERATOR_RECORD_VERBATIM_MATCH",
+     "applicabilityStatus": "VERIFIED_CONSISTENT",
+     "applicabilityBasis": "2026-12-10 대표 결정(OPC-20261210-CONFLICTS 6행 Q6). 허가 문서 주의사항(혼합액 밀폐 보존 금지, 사용 후 잔액 폐기)과의 충돌을 질문 문서(Q6)에서 알린 뒤 대표가 적용을 결정. opc3:storage:leftover-paste(보류, '자연 해동')를 대체.",
+     "applicabilityRecord": "OPC-20261210-CONFLICTS"
     }
    ]
   }
@@ -4396,7 +4949,8 @@
    "OPC-20261021-1431",
    "OPC-20261103-0618",
    "OPC-20261210-ORGANIC",
-   "OPC-20261210-FACTS"
+   "OPC-20261210-FACTS",
+   "OPC-20261210-CONFLICTS"
   ],
   "supersedesRecordId": "HVS-20261021-1431",
   "confirmedBy": "ERP2-analytics 운영자 (Cursor 대화 사용자)",
@@ -4454,8 +5008,16 @@
      "review"
     ],
     "basisLine": 8,
-    "text": "레드·브라운 헤나 염색 시간은 공식 기준(기본 2시간, 염색이 덜 되면 2~3시간 범위로 조정)을 권장 기준으로만 안내한다. '최소', '반드시' 같은 절대 조건으로 쓰지 않고, 헤어팩 등 다른 제품에는 이 시간을 적용하지 않는다. 레드·브라운 헤나에 '2시간 이상 충분히 두시면' 수준의 안내는 결과를 보장하지 않으면 허용한다.",
-    "basisRecord": "OPC-20261021-1431"
+    "text": "레드·브라운 헤나 염색 시간은 공식 기준(기본 2시간, 염색이 덜 되면 2~3시간 범위로 조정, 3시간을 넘겨도 색 변화가 거의 없어 3시간 넘게 두지 않음)을 권장 기준으로만 안내한다. '최소', '반드시' 같은 절대 조건으로 쓰지 않고, 헤어팩 등 다른 제품에는 이 시간을 적용하지 않는다. 레드·브라운 헤나에 '2시간 이상 충분히 두시면' 수준의 안내는 결과를 보장하지 않으면 허용한다.",
+    "basisRecord": "OPC-20261021-1431",
+    "archivedTexts": [
+     {
+      "text": "레드·브라운 헤나 염색 시간은 공식 기준(기본 2시간, 염색이 덜 되면 2~3시간 범위로 조정)을 권장 기준으로만 안내한다. '최소', '반드시' 같은 절대 조건으로 쓰지 않고, 헤어팩 등 다른 제품에는 이 시간을 적용하지 않는다. 레드·브라운 헤나에 '2시간 이상 충분히 두시면' 수준의 안내는 결과를 보장하지 않으면 허용한다.",
+      "amendedBy": "OPC-20261021-1431",
+      "replacedBy": "OPC-20261210-CONFLICTS"
+     }
+    ],
+    "amendedBy": "OPC-20261210-CONFLICTS"
    },
    {
     "ruleId": "HV05",
@@ -4584,8 +5146,16 @@
      "review"
     ],
     "basisLine": 31,
-    "text": "결과 색상은 허가 색상(주황색·갈색)과 [공식 사용가이드]의 색상 명칭까지만 쓴다. 판매자가 안내하는 배합 비율은 [공식 사용가이드]에 있는 비율만이며, 가이드에 없는 비율(예: 3:7)은 판매자가 권하거나 결과 색상을 말하지 않는다(고객이 직접 쓴 비율은 고객 경험으로만 되받는다). 브라운 단독 사용은 권하지 않는다.",
-    "basisRecord": "OPC-20261103-0618"
+    "text": "결과 색상은 허가 색상(주황색·갈색)과 [공식 사용가이드]의 색상 명칭·결과 안내까지만 쓴다. 판매자가 안내하는 배합 비율은 [공식 사용가이드]에 있는 비율(레드 100%, 5:5, 3:7, 2:8)만이며, 가이드에 없는 비율은 판매자가 권하거나 결과 색상을 말하지 않는다(고객이 직접 쓴 비율은 고객 경험으로만 되받는다). 브라운 단독 사용은 권하지 않는다. 고객이 브라운 단독 사용을 말하거나 물으면 [공식 사용가이드]의 결과 안내(흰머리에는 연한 갈색 정도)까지만 쓴다.",
+    "basisRecord": "OPC-20261103-0618",
+    "archivedTexts": [
+     {
+      "text": "결과 색상은 허가 색상(주황색·갈색)과 [공식 사용가이드]의 색상 명칭까지만 쓴다. 판매자가 안내하는 배합 비율은 [공식 사용가이드]에 있는 비율만이며, 가이드에 없는 비율(예: 3:7)은 판매자가 권하거나 결과 색상을 말하지 않는다(고객이 직접 쓴 비율은 고객 경험으로만 되받는다). 브라운 단독 사용은 권하지 않는다.",
+      "amendedBy": "OPC-20261103-0618",
+      "replacedBy": "OPC-20261210-CONFLICTS"
+     }
+    ],
+    "amendedBy": "OPC-20261210-CONFLICTS"
    },
    {
     "ruleId": "HV16",
@@ -4604,15 +5174,20 @@
      "review"
     ],
     "basisLine": 29,
-    "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법은 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
+    "text": "레드 숙성은 [공식 사용가이드]의 권장 시간(실온 1~3시간, 냉장 8~12시간)으로 안내하고 꼭 지켜야 하는 시간처럼 쓰지 않는다. 브라운은 숙성하지 않는다. 사용하고 남은 반죽은 냉동 보관하고 실온에서 해동해 사용한다고 안내할 수 있다. 이 밖의 보관·재사용 방법은 판매자가 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
     "basisRecord": "OPC-20261103-0618",
     "archivedText": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분·유기농 인증 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
-    "amendedBy": "OPC-20261210-FACTS",
+    "amendedBy": "OPC-20261210-CONFLICTS",
     "archivedTexts": [
      {
       "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법, 제품별 원료 100%·화학성분 범위는 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
       "amendedBy": "OPC-20261210-ORGANIC",
       "replacedBy": "OPC-20261210-FACTS"
+     },
+     {
+      "text": "사용하고 남은 혼합 반죽의 보관·재사용, 레드 숙성 시 보관 방법은 확인 중인 기준이다. 판매자가 이 내용을 안내하지 않고, 고객이 물으면 고객센터 상담을 안내한다.",
+      "amendedBy": "OPC-20261210-FACTS",
+      "replacedBy": "OPC-20261210-CONFLICTS"
      }
     ]
    },
@@ -4714,6 +5289,48 @@
     ],
     "notAmended": [
      "Archived 2026-12-10: HV14 '임산부·아이도 사용 가능'은 쓰지 않음: 대표 결정 4행과 충돌, 표현 확인 전까지 유지(opc4:caution:pregnancy 보류)"
+    ]
+   },
+   {
+    "recordId": "OPC-20261210-CONFLICTS",
+    "confirmedBy": "ERP2-analytics 운영자 (Claude Code 대화 사용자)",
+    "confirmedAt": "2026-12-10T15:00:00+09:00",
+    "channel": "Claude Code conversation 2026-12-10 (충돌 지식 결정 질문 Q1~Q6, docs/sujata-ai-knowledge/OWNER_DECISION_QUESTIONS_CONFLICT_20261210.md)",
+    "statementVerbatim": [
+     "Q1 - A",
+     "Q2 - 예, 예, 예",
+     "Q3 - 추가, 40분 ~ 1시간,  아니오",
+     "Q4 - A, A, A",
+     "Q5 - 예, 예",
+     "Q6 - 숙성은 오늘 정한 내용 적용, 반죽된 것은 냉동 보관 후 실온에서 해동하여 사용"
+    ],
+    "recordSha256": "46b63357eabd5dd30f6d96c661e8344b6354db0baa50e5cd3ec98de19a36c3ab",
+    "answerMap": [
+     "Q1 A: 레드 3 : 브라운 7을 공식 비율로 추가(붉은기가 살짝 있는 자연스러운 갈색)",
+     "Q2-1 예: 흰머리에 브라운만 쓰면 한 번에 진하게 되지 않고 연한 갈색 정도",
+     "Q2-2 예: 검은머리에는 레드·브라운 모두 색 변화가 거의 없음",
+     "Q2-3 예: 검정색으로는 안 되고 진한 갈색까지",
+     "Q3-1 추가: 3시간을 넘겨도 색 변화가 거의 없으니 3시간 넘게 두지 않음",
+     "Q3-2 40분~1시간: 암라·내추럴은 오늘 결정(OPC-20261210-FACTS) 유지, 상담원 옛 안내(1시간~1시간 30분)는 쓰지 않음",
+     "Q3-3 아니오: 호호바 오일 '1~2시간 또는 밤새 두고 다음 날 샴푸'는 공식 안내로 쓰지 않음",
+     "Q4-1 A: 펌 전후 2~3주",
+     "Q4-2 A: 레드 후 브라운은 당일 또는 다음 날",
+     "Q4-3 A: 다시 염색하는 주기는 흰머리 자라는 정도에 맞춰 보통 2~6주, 개인차",
+     "Q5-1 예: 패치 테스트 48시간 명시",
+     "Q5-2 예: 패치 테스트 제공, 알레르기가 있으면 미개봉 상품에 한해 반품(지금도 맞는 운영 조건)",
+     "Q6: 레드 숙성은 오늘 정한 권장 시간(실온 1~3시간, 냉장 8~12시간) 적용, 남은 반죽은 냉동 보관 후 실온에서 해동해 사용"
+    ],
+    "evidenceDocuments": [
+     "docs/sujata-ai-knowledge/OWNER_DECISION_QUESTIONS_CONFLICT_20261210.md (충돌 204건을 주제 7개로 묶은 질문과 권장안)"
+    ],
+    "amends": [
+     "HV04: 3시간을 넘겨도 색 변화가 거의 없어 3시간 넘게 두지 않음(Q3-1)",
+     "HV15: 3:7을 공식 비율에 추가(Q1 A), 브라운 단독 결과 안내 허용 범위(Q2-1)",
+     "HV17: 레드 숙성 권장 시간과 남은 반죽 냉동·실온 해동 안내 허용(Q6)"
+    ],
+    "notAmended": [
+     "Q3-3 아니오: 호호바 오일 사용 예시는 공식 안내로 쓰지 않음(opc4:duration:jojoba-none 유지)",
+     "Q3-2: 암라·내추럴 40분~1시간(opc4:duration:herb-pack) 유지"
     ]
    }
   ]

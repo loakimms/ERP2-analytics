@@ -492,12 +492,14 @@ _STAIN_RE = re.compile(r"이염|착색|(?:피부|손|손톱|이마|얼굴|목|�
 # (topic, review cue, fact types, unit text cue). A unit is relevant when the review raises the topic and the
 # unit either has one of the fact types or mentions the topic in its own text.
 GUIDE_TOPICS: tuple[tuple[str, re.Pattern, frozenset, re.Pattern | None], ...] = (
-    ("gray", re.compile(r"새치|흰\s*머리|커버"), frozenset({"SEQUENTIAL_APPLICATION", "CONDITIONAL_DURATION_ADJUSTMENT", "VARIABILITY_PRINCIPLE"}), re.compile(r"흰머리|새치")),
+    # Owner 2026-12-10 (OPC-20261210-CONFLICTS): COLOR_RESULT units (brown alone on gray hair, dark hair, no black) join
+    # the gray / color / single-use topics. Archived: those topics had no COLOR_RESULT fact type.
+    ("gray", re.compile(r"새치|흰\s*머리|커버"), frozenset({"SEQUENTIAL_APPLICATION", "CONDITIONAL_DURATION_ADJUSTMENT", "VARIABILITY_PRINCIPLE", "COLOR_RESULT"}), re.compile(r"흰머리|새치")),
     ("color", re.compile(r"색상|색깔|색이|컬러|오렌지|주황|붉|빨갛|빨간|브라운|갈색|레드|검정|검게|까맣|진하|연하|톤"),
-     frozenset({"RATIO", "SEQUENTIAL_APPLICATION", "MIXED_APPLICATION", "PRODUCT_DESCRIPTION", "RESTRICTION", "VARIABILITY_PRINCIPLE"}), re.compile(r"현재\s*색|컬러")),
+     frozenset({"RATIO", "SEQUENTIAL_APPLICATION", "MIXED_APPLICATION", "PRODUCT_DESCRIPTION", "RESTRICTION", "VARIABILITY_PRINCIPLE", "COLOR_RESULT"}), re.compile(r"현재\s*색|컬러")),
     # A single-product plan is answered with the single-use time, the two-step guide and individual variation together.
     ("single_use", re.compile(r"(?:브라운|레드)\s*(?:만|단독|하나만)|(?:그냥|안\s*섞(?:고)?)\s*(?:브라운|레드)|단독(?:으로)?\s*(?:사용|쓰|하|해)"),
-     frozenset({"SEQUENTIAL_APPLICATION", "VARIABILITY_PRINCIPLE"}), re.compile(r"단독\s*사용")),
+     frozenset({"SEQUENTIAL_APPLICATION", "VARIABILITY_PRINCIPLE", "COLOR_RESULT"}), re.compile(r"단독\s*사용|브라운만")),
     ("time", re.compile(r"시간|방치|오래\s*(?:두|둬|놔)|몇\s*분"), frozenset({"STANDARD_DURATION", "CONDITIONAL_DURATION_ADJUSTMENT", "VARIABILITY_PRINCIPLE"}), None),
     ("stain", _STAIN_RE, frozenset({"SKIN_STAINING"}), None),
     ("amount", re.compile(r"몇\s*(?:개|봉|포|팩)|양이|양을|부족|모자라|길이"), frozenset({"USAGE_AMOUNT"}), None),
@@ -505,10 +507,19 @@ GUIDE_TOPICS: tuple[tuple[str, re.Pattern, frozenset, re.Pattern | None], ...] =
      frozenset({"PROCEDURE_ORDER", "PROCEDURE_STEP", "APPLICATION_TIP", "MIXING_RULE"}), None),
     ("rinse", re.compile(r"샴푸|헹|물\s*빠|(?<!나)빠져|(?<!나)빠지|씻"), frozenset({"RINSE"}), re.compile(r"샴푸|헹")),
     ("bleach", re.compile(r"탈색|염색모|하이라이트|브릿지"), frozenset(), re.compile(r"탈색|하이라이트")),
-    ("skin", re.compile(r"두피|피부|민감|가려|따가|자극|알러지|알레르기|트러블|패치"), frozenset(), re.compile(r"민감|불편감|중단")),
+    # 2026-12-10: the 48-hour patch test unit (opc5:caution:patch-48h) answers skin worries too. Archived unit cue: r"민감|불편감|중단".
+    ("skin", re.compile(r"두피|피부|민감|가려|따가|자극|알러지|알레르기|트러블|패치"), frozenset(), re.compile(r"민감|불편감|중단|패치")),
     ("first", re.compile(r"처음|첫\s*(?:사용|구매)|입문"), frozenset(), re.compile(r"처음|패치")),
-    ("storage", re.compile(r"보관|남은|남으면|남아서|냉동|냉장|숙성|해동|곰팡|미리\s*(?:반죽|개어|만들)"), frozenset({"STORAGE"}), None),
+    # 2026-12-10: '남은 반죽' / '남은 가루' match as one cue so the leftover-paste unit and the powder unit are told apart.
+    # Archived cue: r"보관|남은|남으면|남아서|냉동|냉장|숙성|해동|곰팡|미리\s*(?:반죽|개어|만들)"
+    ("storage", re.compile(r"보관|남은\s*(?:반죽|가루)|남은|남으면|남아서|냉동|냉장|숙성|해동|곰팡|미리\s*(?:반죽|개어|만들)"), frozenset({"STORAGE"}), None),
     ("ingredient", re.compile(r"성분|원료|화학|식물성|유기농|오가닉|방부제|첨가물"), frozenset({"INGREDIENT_COMPOSITION", "CERTIFICATION"}), None),
+    # Owner 2026-12-10 (OPC-20261210-CONFLICTS): perm gap, red-then-brown gap and re-dye cycle.
+    ("interval", re.compile(r"펌|파마|매직|간격|주기|얼마나\s*자주|자주|며칠|몇\s*(?:주|일)|다음\s*날|다음날|이틀|당일"),
+     frozenset({"USAGE_INTERVAL"}), None),
+    # Owner 2026-12-10 (OPC-20261210-CONFLICTS Q5-2): patch test provided, allergy return of unopened items.
+    # Allergy / patch-test cues only: a plain exchange or refund request is a C/S case, not this policy.
+    ("service", re.compile(r"패치\s*테스트|테스트\s*(?:용|샘플|키트)|알러지|알레르기"), frozenset({"SERVICE_POLICY"}), None),
     # Owner 2026-12-10 (OPC-20261210-FACTS): a customer who raises pregnancy or nursing gets the owner-chosen pregnancy sentence.
     ("pregnancy", re.compile(r"임산부|임신|임부|수유|모유|태아|산모"), frozenset(), re.compile(r"임신")),
 )
@@ -591,6 +602,8 @@ def declined_methods(review_text: object) -> list[str]:
 _METHOD_FACT_TYPES = frozenset({
     "RATIO", "SEQUENTIAL_APPLICATION", "MIXED_APPLICATION", "MIXING_RULE", "STANDARD_DURATION",
     "CONDITIONAL_DURATION_ADJUSTMENT", "PRODUCT_DESCRIPTION", "USAGE_AMOUNT", "COMPANION_USAGE", "APPLICATION_TIP",
+    # 2026-12-10: result-color units ('흰머리에 브라운만 사용하면 ...') steer toward that product, so a declined product drops them too.
+    "COLOR_RESULT",
 })
 
 
@@ -653,7 +666,10 @@ def _cover_topics(ranked: list[dict], topic_defs: list[tuple], limit: int, revie
             break
         matching = [i for i, u in enumerate(ranked) if _unit_matches_topic(u, topic)]
         words = {m.group(0) for m in topic[1].finditer(review)}
-        shared = [i for i in matching if any(w in ranked[i]["text"] for w in words)]
+        # 2026-12-10: the unit sharing the most cue words wins ('남은 반죽' + '보관' beats '보관' alone); ties keep rank order.
+        # Archived: shared = [i for i in matching if any(w in ranked[i]["text"] for w in words)]
+        hits = {i: sum(1 for w in words if w in ranked[i]["text"]) for i in matching}
+        shared = sorted((i for i in matching if hits[i]), key=lambda i: -hits[i])
         best = (shared or matching or [None])[0]
         if best is not None:
             picked.add(best)
@@ -1064,8 +1080,9 @@ _DECLINED_CLAIM_TAIL_RE = re.compile(
     r"^(?:(?:[^.!?]{0,18})(?:없|않|아니|어렵|금지|보류|불가|수는\s*없|수\s*없|드릴\s*수\s*없|안내드릴\s*수\s*없))"
 )
 _RATIO_RE = re.compile(r"(?<![\d.:])(\d{1,3})\s*(?::|대)\s*(\d{1,3})(?![\d.:])")
-# Normalized red:brown pairs the official guide lists (100%, 50:50, 20:80 either way round).
-_GUIDE_RATIO_PAIRS = frozenset({(1, 1), (1, 4), (4, 1)})
+# Normalized red:brown pairs the official guide lists (100%, 50:50, 30:70, 20:80 either way round).
+# Owner 2026-12-10 (OPC-20261210-CONFLICTS Q1 A) added 3:7. Archived: frozenset({(1, 1), (1, 4), (4, 1)}).
+_GUIDE_RATIO_PAIRS = frozenset({(1, 1), (1, 4), (4, 1), (3, 7), (7, 3)})
 
 
 def _restates_customer(sentence: str, match: re.Match, review: str, stem: str) -> bool:
@@ -1656,7 +1673,9 @@ AI_REVIEW_SYSTEM_PROMPT = (
     "- 고객 발언을 수자타의 주장으로 바꿈 (예: '저희 제품은 두피 건강을 개선합니다', '두피염이 있는 분들에게도 효과적인 제품입니다', "
     "'헤나가 독소 제거에 도움을 줍니다')\n"
     "- 고객이 그 모발·두피 상태를 말하지 않았는데 모발·두피 효능 표현을 덧붙이거나, 탈모 예방·개선·빠지는 모발 수 감소를 판매자 효능으로 주장\n"
-    "- [공식 사용가이드]에 없는 사용법·비율·시간 안내, 공식 가이드와 다른 안내 (가이드에 없는 배합 비율의 권유·결과 색상, 남은 혼합 반죽의 보관·재사용 안내 포함)\n"
+    # 2026-12-10 (OPC-20261210-CONFLICTS Q6): leftover paste freezing is now in the guide. Archived tail:
+    # "(가이드에 없는 배합 비율의 권유·결과 색상, 남은 혼합 반죽의 보관·재사용 안내 포함)"
+    "- [공식 사용가이드]에 없는 사용법·비율·시간 안내, 공식 가이드와 다른 안내 (가이드에 없는 배합 비율의 권유·결과 색상, 가이드에 없는 보관·재사용 방법 포함)\n"
     "- 고객이 묻거나 말하지 않은 제품 사실 단정 (성분·유기농·인증 등), [공식 사용가이드]에 없는 원료·인증 안내, 레드 성분을 '헨나 100%'로 안내\n"
     "- 비율·시간으로 특정 색상이나 결과를 보장하거나 누구나 같은 결과라고 함, 고객 경험을 보편적인 효능·방법으로 일반화\n"
     "- 리뷰에 없는 고객의 피부·모발·건강 상태를 추정·단정 (예: '예민한 피부이신')\n"

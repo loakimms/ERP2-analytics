@@ -65,11 +65,15 @@
                                                                                                                   "54826cad6718bcbe5b470c75bc23cdfb67609cfad3569093ab570c2c482d36b8":  {
                                                                                                                       "copy":  "governance/guide_releases/official_usage_guide_v2/54826cad6718bcbe.json",
                                                                                                                       "basis":  "2026-12-10 owner decision OPC-20261210-FACTS lines 5-6: pregnancy sentence (wording 1) verified, HV14 amended to allow it only when the customer raises pregnancy, with the patch test"
+                                                                                                                  },
+                                                                                                                  "a39c6f2ee6d8cd7539a6480bde3c8bfd679eed460c05df7cfeeacf37d0a95dd9":  {
+                                                                                                                      "copy":  "governance/guide_releases/official_usage_guide_v2/a39c6f2ee6d8cd75.json",
+                                                                                                                      "basis":  "2026-12-10 owner decision OPC-20261210-CONFLICTS (Q1-Q6 on 204 conflicting reply knowledge rows): ratio 3:7 added, brown-alone / dark-hair / no-black result colors, 3 h maximum, perm and re-dye intervals, 48 h patch test, allergy return, red aging times and leftover paste freezing verified; HV04, HV15, HV17 amended"
                                                                                                                   }
                                        },
                           "applied":  {
                                           "local":  {
-                                                        "sha256":  "54826cad6718bcbe5b470c75bc23cdfb67609cfad3569093ab570c2c482d36b8",
+                                                        "sha256":  "a39c6f2ee6d8cd7539a6480bde3c8bfd679eed460c05df7cfeeacf37d0a95dd9",
                                                         "runtimeTag":  "analytics_20261210_085941"
                                                     },
                                           "nas":  {

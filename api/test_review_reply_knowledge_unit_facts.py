@@ -343,7 +343,8 @@ class ProductionSourceConfigurationTest(_ArtifactDirMixin, unittest.TestCase):
         view = registry_view(self.registry)
         by_id = {s["source_id"]: s for s in view["sources"]}
         self.assertEqual(list(by_id), [HTML, OPC, "operator_confirmed_review_knowledge", "review_knowledge_project_policy",
-                                       "operator_confirmed_owner_decisions", "operator_confirmed_owner_decisions_20261210", "content_product_info"])
+                                       "operator_confirmed_owner_decisions", "operator_confirmed_owner_decisions_20261210",
+                                       "operator_confirmed_owner_decisions_20261210_conflicts", "content_product_info"])
         # Owner 2026-12-10 (OPC-20261210-FACTS) added one source; archived list ended with "operator_confirmed_owner_decisions", "content_product_info".
         self.assertEqual(by_id["operator_confirmed_owner_decisions_20261210"]["confirmation"]["recordId"], "OPC-20261210-FACTS")
         owner = by_id["operator_confirmed_owner_decisions"]
@@ -361,7 +362,8 @@ class ProductionSourceConfigurationTest(_ArtifactDirMixin, unittest.TestCase):
         self.assertEqual(by_id[OPC]["applicability_verified_count"], 5)
         self.assertEqual(by_id[OPC]["confirmation"]["approvalStatus"], "APPROVED")
         self.assertFalse(by_id["review_knowledge_project_policy"]["can_verify"])
-        self.assertEqual(view["restriction_entry_count"], 3 + 3 + 6 + 1)  # +1: opc4:storage:red-aging-time (2026-12-10); archived 3 + 3 + 6
+        # +1: opc5:duration:max-3h (OPC-20261210-CONFLICTS). Archived: 3 + 3 + 6 + 1
+        self.assertEqual(view["restriction_entry_count"], 3 + 3 + 6 + 1 + 1)  # +1: opc4:storage:red-aging-time (2026-12-10); archived 3 + 3 + 6
         self.assertEqual(view["registry_version"], "official_fact_source_registry_v2")
         self.assertEqual({p["source_id"] for p in view["pending_registrations"]}, {"official_product_detail_pages"})
 
@@ -866,7 +868,8 @@ class UnitFactApiProductionConfigurationTest(UnitFactApiTest):
             self.assertEqual((ev["authority_class"], ev["current_applicability"]["review_id"]), ("OPERATOR_CONFIRMED_CURRENT_GUIDANCE", "GBR-20261009-2122"))
             sources = self.client.get("/reviews/reply-knowledge/official-sources").json()
             self.assertNotIn(GUIDE, [s["source_id"] for s in sources["sources"]])
-            self.assertEqual(sources["restriction_entry_count"], 3 + 3 + 6 + 1)  # +1: opc4:storage:red-aging-time (2026-12-10)
+            # +1: opc5:duration:max-3h (OPC-20261210-CONFLICTS). Archived: 3 + 3 + 6 + 1
+            self.assertEqual(sources["restriction_entry_count"], 3 + 3 + 6 + 1 + 1)  # +1: opc4:storage:red-aging-time (2026-12-10)
             self.assertEqual(sources["verifiable_entry_count"], 1 + 5)
             resp = self._post({"knowledge_id": self.KID, "unit_key": pack_key, "fact_status": "HOLD", "note": "공식 근거 미등록"})
             self.assertEqual((resp.status_code, resp.json()["unit_fact_validation"]["hold_reason"]), (200, HOLD_SOURCE_MISSING))

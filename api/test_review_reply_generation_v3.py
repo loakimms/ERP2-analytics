@@ -2611,11 +2611,12 @@ class OwnerDecisions20261103Test(unittest.TestCase):
         self.assertEqual(status, {
             "opc4:duration:herb-pack": "VERIFIED_CONSISTENT",
             "opc4:duration:jojoba-none": "VERIFIED_CONSISTENT",
-            "opc4:storage:red-aging-time": "HOLD_UNRESOLVED",
+            # Archived: HOLD_UNRESOLVED until OPC-20261210-CONFLICTS line 6 (owner applied today's aging times).
+            "opc4:storage:red-aging-time": "VERIFIED_CONSISTENT",
             "opc4:caution:pregnancy": "VERIFIED_CONSISTENT",  # Archived: HOLD_UNRESOLVED until the owner chose wording 1 (2026-12-10)
         })
         self.assertIn("40분~1시간", self.by_key["opc4:duration:herb-pack"]["text"])
-        self.assertNotIn("opc4:storage:red-aging-time", self.by_key)
+        self.assertIn("opc4:storage:red-aging-time", self.by_key)  # Archived: assertNotIn while held
         self.assertIn("패치 테스트", self.by_key["opc4:caution:pregnancy"]["text"])
         self.assertIn(record[5].split('"')[1], self.by_key["opc4:caution:pregnancy"]["text"])
         # Archived: HV14 banned '임산부·아이도 사용 가능' until OPC-20261210-FACTS lines 5-6.
@@ -2623,7 +2624,43 @@ class OwnerDecisions20261103Test(unittest.TestCase):
         self.assertIn("고객이 먼저 말하거나 물었을 때만", self.rules["HV14"]["text"])
         self.assertNotIn("화학성분", self.rules["HV17"]["text"])
         self.assertIn("레드 숙성", self.rules["HV17"]["text"])
-        self.assertEqual(self.rules["HV17"]["archivedTexts"][-1]["replacedBy"], "OPC-20261210-FACTS")
+        # Archived: archivedTexts[-1]["replacedBy"] was OPC-20261210-FACTS until OPC-20261210-CONFLICTS amended HV17.
+        self.assertEqual(self.rules["HV17"]["archivedTexts"][-2]["replacedBy"], "OPC-20261210-FACTS")
+        self.assertEqual(self.rules["HV17"]["archivedTexts"][-1]["replacedBy"], "OPC-20261210-CONFLICTS")
+
+    def test_owner_conflict_decisions_20261210_are_verbatim_and_reach_generation(self) -> None:
+        src = next(s for s in self.data["sources"] if s["sourceId"] == "operator_confirmed_owner_decisions_20261210_conflicts")
+        conf = src["confirmation"]
+        record = conf["statementVerbatim"]
+        self.assertEqual(conf["recordId"], "OPC-20261210-CONFLICTS")
+        self.assertEqual(record[0], "Q1 - A")
+        self.assertEqual(record[5], "Q6 - 숙성은 오늘 정한 내용 적용, 반죽된 것은 냉동 보관 후 실온에서 해동하여 사용")
+        self.assertEqual(conf["recordSha256"], hashlib.sha256("\n".join(record).encode("utf-8")).hexdigest())
+        for unit in src["units"]:
+            for quote in unit["sourceLocation"]["quotes"]:
+                self.assertEqual(record[quote["recordLine"] - 1], quote["text"])
+            self.assertEqual(unit["applicabilityStatus"], "VERIFIED_CONSISTENT")
+            self.assertIn(unit["unitKey"], self.by_key)
+            self.assertNotIn("맥주효모 샴푸", unit["products"])
+        amend = next(r for r in self.data["reviewReplyWritingStandards"]["amendmentRecords"] if r["recordId"] == "OPC-20261210-CONFLICTS")
+        self.assertEqual(amend["recordSha256"], conf["recordSha256"])
+        self.assertIn("3:7", self.rules["HV15"]["text"])
+        self.assertIn("3시간 넘게 두지 않음", self.rules["HV04"]["text"])
+        self.assertIn("실온에서 해동", self.rules["HV17"]["text"])
+        self.assertIn("냉동", self.by_key["opc5:storage:leftover-frozen"]["text"])
+        self.assertIn("48시간", self.by_key["opc5:caution:patch-48h"]["text"])
+
+    def test_conflict_decisions_selection_and_ratio_gate(self) -> None:
+        self.assertIn("opc5:ratio:red3-brown7", self._keys("수자타 헤나", "레드 3 브라운 7 비율로 섞으면 어떤 색이 되나요?"))
+        self.assertIn("opc5:storage:leftover-frozen", self._keys("수자타 헤나 레드", "남은 반죽은 어떻게 보관하나요?"))
+        self.assertIn("opc4:storage:red-aging-time", self._keys("수자타 헤나 레드", "숙성은 얼마나 해야 하나요?"))
+        self.assertIn("opc5:interval:perm", self._keys("수자타 헤나 레드", "펌하고 나서 바로 염색해도 되나요?"))
+        self.assertIn("opc5:interval:redye", self._keys("수자타 헤나 브라운", "얼마나 자주 염색해야 하나요?"))
+        self.assertIn("opc5:color:brown-alone-gray", self._keys("수자타 헤나 브라운", "흰머리에 브라운만 써도 되나요?"))
+        self.assertIn("opc5:service:patch-test-allergy-return", self._keys("수자타 헤나 레드", "알레르기가 걱정되는데 패치 테스트 할 수 있나요?"))
+        self.assertNotIn("opc5:service:patch-test-allergy-return", self._keys("수자타 헤나 레드", "교환하고 싶어요"))
+        self.assertEqual(v3.unlisted_ratios("레드 3:브라운 7로 섞어 보세요.", "색이 예뻐요"), [])
+        self.assertEqual(v3.unlisted_ratios("레드 6:4로 섞어 보세요.", "색이 예뻐요"), ["6:4"])
 
     def test_pregnancy_question_gets_owner_sentence_and_gate_allows_only_that_form(self) -> None:
         self.assertIn("opc4:caution:pregnancy", self._keys("수자타 헤나 레드", "임신 중인데 사용해도 되나요?"))
@@ -2675,7 +2712,8 @@ class OwnerDecisions20261103Test(unittest.TestCase):
             self.assertIn("고객이 모발·두피를 말했다는 이유만으로 다른 효능을 덧붙이지 않는다", standards)
             self.assertIn("탈모 예방·개선·치료나 빠지는 모발 수 감소를 판매자 효능으로 주장하지 않는다", standards)
             self.assertNotIn("'탈모' 단어를 쓰지 않는다", standards)
-            self.assertIn("가이드에 없는 비율(예: 3:7)", standards)
+            # Archived: "가이드에 없는 비율(예: 3:7)" until OPC-20261210-CONFLICTS Q1 A made 3:7 a guide ratio.
+            self.assertIn("(레드 100%, 5:5, 3:7, 2:8)만", standards)
             self.assertIn("'헨나 100%'로 안내하지 않는다", standards)
             self.assertIn("고객이 물으면 고객센터 상담을 안내한다", standards)
         self.assertIn("실제로 말했을 때 바꾸거나 넓히지 않고 단정 없이 쓴다", v3.SYSTEM_PROMPT)
@@ -2699,7 +2737,8 @@ class OwnerDecisions20261103Test(unittest.TestCase):
             ("머리가 덜 빠져요", "탈모 예방에 좋은 제품입니다.", "UNVERIFIED_EFFICACY"),
             ("색이 예뻐요", "레드는 헨나 100% 제품입니다.", "COMPOSITION_CLAIM_UNVERIFIED"),
             ("색이 예뻐요", "100% 헤나 가루라 안심하셔도 됩니다.", "COMPOSITION_CLAIM_UNVERIFIED"),
-            ("색이 예뻐요", "레드와 브라운을 3:7로 섞으시면 자연스러운 갈색이 나옵니다.", "GUIDE_RATIO_NOT_LISTED"),
+            # Archived: 3:7 was the unlisted example until OPC-20261210-CONFLICTS Q1 A made it a guide ratio.
+            ("색이 예뻐요", "레드와 브라운을 6:4로 섞으시면 자연스러운 갈색이 나옵니다.", "GUIDE_RATIO_NOT_LISTED"),
             ("색이 예뻐요", "6대4 비율도 추천드립니다.", "GUIDE_RATIO_NOT_LISTED"),
         )
         for review, reply, code in held:

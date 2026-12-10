@@ -101,3 +101,25 @@
 - 결정마다 대표 원문을 그대로 기록한다(OPC-YYYYMMDD-… 형식). 가이드 항목은 확정 또는 보류로 표시한다.
 - 해당 충돌 묶음은 "결정됨"으로 바꿔 지식 검토함에서 빠지게 한다. 이 처리는 화면 개편 단계에서 한다.
 - 답글 생성의 주제 선택(GUIDE_TOPICS)과 점검 규칙에 새 사실을 연결한다.
+
+## 대표 답변 (2026-12-10, 기록 OPC-20261210-CONFLICTS)
+
+원문(가이드 `statementVerbatim`에 그대로 기록, sha256 `46b63357…`):
+
+```
+Q1 - A
+Q2 - 예, 예, 예
+Q3 - 추가, 40분 ~ 1시간,  아니오
+Q4 - A, A, A
+Q5 - 예, 예
+Q6 - 숙성은 오늘 정한 내용 적용, 반죽된 것은 냉동 보관 후 실온에서 해동하여 사용
+```
+
+| 질문 | 반영 |
+|---|---|
+| Q1 A | `opc5:ratio:red3-brown7` 추가(붉은기가 살짝 있는 자연스러운 갈색), 답글 점검 공식 비율에 3:7 추가, HV15 개정 |
+| Q2 예×3 | `opc5:color:brown-alone-gray`, `opc5:color:dark-hair`, `opc5:color:no-black` 추가 (브라운 단독 사용 권유 금지는 유지) |
+| Q3 | `opc5:duration:max-3h` 추가·HV04 개정 / 암라·내추럴 40분~1시간 유지 / 호호바 오일 사용 예시는 공식 안내로 쓰지 않음 |
+| Q4 A×3 | `opc5:interval:perm`(2~3주), `opc5:interval:red-then-brown`(당일 또는 다음 날), `opc5:interval:redye`(보통 2~6주, 개인차) |
+| Q5 예×2 | `opc5:caution:patch-48h`, `opc5:service:patch-test-allergy-return` (고객이 알레르기·패치 테스트를 물을 때만) |
+| Q6 | `opc4:storage:red-aging-time` 보류 해제(실온 1~3시간, 냉장 8~12시간 권장), `opc5:storage:leftover-frozen`(냉동 보관 후 실온 해동) 추가, HV17 개정. 허가 문서 주의사항(혼합액 밀폐 보존 금지)과 다르다는 점을 알린 뒤 대표가 결정 |
