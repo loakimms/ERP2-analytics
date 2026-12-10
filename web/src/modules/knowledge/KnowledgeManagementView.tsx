@@ -10,7 +10,7 @@ import { KnowledgeReleaseView } from './KnowledgeReleaseView';
 import { KnowledgeReplyQuickReview } from './KnowledgeReplyQuickReview';
 import { KnowledgeSimpleReviewView } from './KnowledgeSimpleReviewView';
 import { KnowledgeStatusOverview } from './KnowledgeStatusOverview';
-import { KnowledgeInboxView } from './KnowledgeInboxView';
+import { KnowledgeOverviewView } from './KnowledgeOverviewView';
 import { KnowledgeWorkflowView } from './KnowledgeWorkflowView';
 import { ReviewKnowledgeValidationPanel, type KnowledgePanelSection } from '../reviews/ReviewKnowledgeValidationPanel';
 import {
@@ -150,7 +150,8 @@ export function KnowledgeManagementView({ apiBaseUrl, initialTab, initialReviewM
 					<p className="km-subtitle">답글·Q&amp;A·표준 사용법 앱에서 모은 지식과 그 상태를 봅니다.</p>
 				</div>
 			</header>
-			<KnowledgeInboxView get={get} post={post} />
+			{/* 2026-12-10: confirmed facts and decided topics first, reply lists folded below. Archived: <KnowledgeInboxView get={get} post={post} /> */}
+			<KnowledgeOverviewView get={get} post={post} />
 			<details className="km-advanced km-legacy-flow" data-testid="km-legacy-flow" open={legacyOpen} onToggle={(e) => setLegacyOpen(e.currentTarget.open)}>
 				<summary>상세 검토 화면 (기존 단계별 검토)</summary>
 				{legacyOpen ? <KnowledgeWorkflowView get={get} post={post} /> : null}

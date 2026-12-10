@@ -141,6 +141,20 @@ const BOARD_FIXTURE = {
 const httpError = (status: number, detail?: unknown) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: detail === undefined ? 'Internal Server Error' : { detail } } });
 
 const INBOX_SAVE_OFF = { available: false, reason: 'WRITE_SWITCH_OFF', store_configured: false, single_store: 'NAS_OPERATIONAL' };
+const OVERVIEW_FIXTURE = {
+	facts: [
+		{ unit_key: 'opc5:ratio:red3-brown7', fact_type: 'RATIO', group: 'ratio', group_label: '비율·배합', text: '붉은기가 살짝 있는 자연스러운 갈색 / 레드 30% + 브라운 70%', products: ['레드 헤나', '브라운 헤나'], official: true, source_kind: 'OWNER_DECISION', record: 'OPC-20261210-CONFLICTS' },
+		{ unit_key: 'opc4:duration:herb-pack', fact_type: 'STANDARD_DURATION', group: 'duration', group_label: '사용 시간', text: '헤어팩은 40분~1시간', products: ['헤어팩'], official: true, source_kind: 'OWNER_DECISION', record: 'OPC-20261210-FACTS' },
+	],
+	groups: [{ group: 'ratio', label: '비율·배합', count: 1 }, { group: 'duration', label: '사용 시간', count: 1 }],
+	held: [{ unit_key: 'opc3:storage:leftover-paste', text: '남은 반죽은 냉동 보관', products: ['레드 헤나'], status: 'HOLD_UNRESOLVED', basis: '대체됨', group: 'storage', group_label: '보관' }],
+	topics: [
+		{ claim_type: 'MIXING_RATIO', label: '레드·브라운 비율', question: 'Q1', record: 'OPC-20261210-CONFLICTS', decision: '레드 3 : 브라운 7 추가', units: 31, sentences: 31, source_replies: 129, status: 'DECIDED' },
+		{ claim_type: 'EXCHANGE_RETURN', label: '교환·반품', question: null, record: null, decision: '결정 불필요', units: 4, sentences: 4, source_replies: 4, status: 'NO_DECISION_NEEDED' },
+	],
+	guide_sha256: 'a'.repeat(64),
+	save: INBOX_SAVE_OFF,
+};
 const INBOX_SUMMARY_FIXTURE = { lanes: { CONFLICT: 0, CAUTION: 0, READY: 0, NOT_KNOWLEDGE: 0, DECIDED: null }, lane_sentences: { CONFLICT: 0, CAUTION: 0, READY: 0, NOT_KNOWLEDGE: 0, DECIDED: 0 }, total: 0, decisions_known: false, save: INBOX_SAVE_OFF };
 function makeGet(overrides: Record<string, () => Promise<unknown>> = {}, seen: unknown[] = []): KnowledgeGet {
 	const routes: Record<string, () => Promise<unknown>> = {
@@ -156,6 +170,7 @@ function makeGet(overrides: Record<string, () => Promise<unknown>> = {}, seen: u
 		'/reviews/reply-knowledge/simple-review/board': async () => BOARD_FIXTURE,
 		'/reviews/reply-knowledge/simple-review/board/items': async () => ({ status: 'PENDING', hold_kind: null, total: 0, offset: 0, limit: 20, items: [], store_configured: true, write_enabled: false }),
 		'/reviews/reply-knowledge/simple-review/inbox': async () => INBOX_SUMMARY_FIXTURE,
+		'/reviews/reply-knowledge/simple-review/inbox/overview': async () => OVERVIEW_FIXTURE,
 		'/reviews/reply-knowledge/simple-review/inbox/items': async () => ({ lane: 'CONFLICT', total: 0, total_units: 0, offset: 0, limit: 20, items: [], save: INBOX_SAVE_OFF }),
 		...overrides,
 	};
@@ -171,6 +186,20 @@ const renderView = (get: KnowledgeGet, initialTab: KnowledgeTabId = 'status') =>
 	render(<KnowledgeManagementView apiBaseUrl="" getOverride={get} initialTab={initialTab} initialReviewMode="claims" />);
 
 describe('KnowledgeManagementView', () => {
+	it('leads with the confirmed facts and decided topics, product filter and reply lists below (Owner 2026-12-10)', async () => {
+		render(<KnowledgeManagementView apiBaseUrl="" getOverride={makeGet()} />);
+		expect(await screen.findByTestId('km-confirmed')).toHaveTextContent('확정 지식 2');
+		expect(screen.getByTestId('km-confirmed-fact-opc5:ratio:red3-brown7')).toHaveTextContent('대표 결정 OPC-20261210-CONFLICTS');
+		expect(screen.getByTestId('km-confirmed-held')).toHaveTextContent('보류 중 (답글 AI가 쓰지 않음) 1');
+		expect(screen.getByTestId('km-topic-MIXING_RATIO')).toHaveTextContent('결정됨');
+		expect(screen.getByTestId('km-topic-EXCHANGE_RETURN')).toHaveTextContent('결정 불필요');
+		expect(screen.getByTestId('km-topics')).toHaveTextContent('모든 주제가 정리됐습니다');
+		fireEvent.click(screen.getByTestId('km-confirmed-product-헤어팩'));
+		expect(screen.queryByTestId('km-confirmed-fact-opc5:ratio:red3-brown7')).toBeNull();
+		expect(screen.getByTestId('km-confirmed-fact-opc4:duration:herb-pack')).toBeInTheDocument();
+		expect(await screen.findByTestId('km-inbox')).toBeInTheDocument();
+	});
+
 	it('shows only an admin-only notice to a non-admin and loads no knowledge data', async () => {
 		const seen: { url: string }[] = [];
 		renderView(

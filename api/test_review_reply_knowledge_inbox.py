@@ -323,3 +323,31 @@ class ReplyKnowledgeExclusionTest(ClaimApprovalApiBase):
         self.assertEqual(r.json()["detail"]["code"], "REPLY_KNOWLEDGE_EXCLUDED")
         with SessionLocal() as db:
             self.assertEqual(db.query(inbox.ca.ReviewReplyKnowledgeClaimApproval).count(), 0)
+
+
+class KnowledgeOverviewTest(ClaimApprovalApiBase):
+    """Owner 2026-12-10: the page leads with the confirmed guide facts the generator uses and the decided topics."""
+
+    def test_overview_lists_the_generator_facts_and_decided_topics(self):
+        import review_reply_generation_v3 as v3
+        import review_reply_knowledge_confirmed as confirmed
+
+        r = self.client.get(f"{BASE}/overview", headers=ADMIN)
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual({f["unit_key"] for f in body["facts"]}, {u["unit_key"] for u in v3.load_guide_units()})
+        by_key = {f["unit_key"]: f for f in body["facts"]}
+        self.assertEqual(by_key["opc5:ratio:red3-brown7"]["record"], "OPC-20261210-CONFLICTS")
+        self.assertEqual(by_key["opc5:ratio:red3-brown7"]["group"], "ratio")
+        self.assertEqual(by_key["opc5:ratio:red3-brown7"]["source_kind"], "OWNER_DECISION")
+        self.assertEqual(sum(g["count"] for g in body["groups"]), len(body["facts"]))
+        held = {h["unit_key"] for h in body["held"]}
+        self.assertIn("opc3:storage:leftover-paste", held)
+        self.assertFalse(held & set(by_key))
+        topics = {t["claim_type"]: t for t in body["topics"]}
+        for ct in ("MIXING_RATIO", "COLOR_RESULT", "USAGE_DURATION", "USAGE_INTERVAL", "SAFETY_CAUTION", "STORAGE"):
+            self.assertEqual(topics[ct]["status"], "DECIDED", ct)
+        self.assertEqual(topics["EXCHANGE_RETURN"]["status"], "NO_DECISION_NEEDED")
+        self.assertEqual(len(body["guide_sha256"]), 64)
+        self.assertEqual(confirmed._group_of("SERVICE_POLICY"), ("service", "운영 안내"))
+        self.assertEqual(self.client.get(f"{BASE}/overview").status_code in (401, 403), True)

@@ -74,7 +74,8 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 							</KmNotice>
 						) : null}
 						<div className="km-tabs km-inbox-tabs" role="tablist">
-							{INBOX_LANES.map((l) => (
+							{/* 2026-12-10: while reply knowledge is excluded the 'not knowledge' and 'blocked' tabs add nothing to a reference list. */}
+							{INBOX_LANES.filter((l) => !(isReplyKnowledgeExcluded(s.save) && l.id === 'NOT_KNOWLEDGE')).map((l) => (
 								<button
 									key={l.id}
 									type="button"
@@ -90,6 +91,7 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 									{l.label} <strong>{fmt(s.lane_sentences?.[l.id] ?? null)}</strong>
 								</button>
 							))}
+							{isReplyKnowledgeExcluded(s.save) ? null : (
 							<button
 								type="button"
 								role="tab"
@@ -100,6 +102,7 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 							>
 								{isReplyKnowledgeExcluded(s.save) ? '막힌 지식' : '막힌 지식 (이유 입력 승인)'}
 							</button>
+							)}
 						</div>
 						{lane === 'BLOCKED' ? (
 							<KnowledgeBlockedView get={get} post={post} onSaved={summary.reload} />

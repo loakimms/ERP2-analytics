@@ -1170,6 +1170,19 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
                                                    "lane_sentences": sentences,
                                                    "decisions_known": records is not None, "save": _save_state(db)})
 
+    @app.get(base + "/inbox/overview", response_model=dict)
+    def knowledge_inbox_overview(request: Request, response: Response, db: Session = Depends(get_db_dep)):
+        """Owner 2026-12-10: confirmed guide facts first, then the conflict topics and how each was decided."""
+        import review_reply_knowledge_confirmed as confirmed
+
+        require_reader(request)
+        ctx = _ctx(db)
+        records = load_records(db)
+        conflict = [r for r in _inbox(ctx, records) if r["lane"] == inbox.LANE_CONFLICT]
+        return rk.private_view(request, response, confirmed.confirmed_overview()
+                               | {"topics": confirmed.decision_topics(conflict, inbox.grouped(conflict)),
+                                  "save": _save_state(db)})
+
     @app.get(base + "/inbox/items", response_model=dict)
     def knowledge_inbox_items(request: Request, response: Response, db: Session = Depends(get_db_dep),
                               lane: str = Query(inbox.LANE_CONFLICT), offset: int = Query(0, ge=0),

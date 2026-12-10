@@ -1413,6 +1413,38 @@ export const INBOX_ADMIN_BLOCK_TEXT: Record<string, string> = {
 	EXPERT_PRACTICE_AUTHOR_UNVERIFIED: '답글 작성 주체를 확인할 수 없어 실무 근거로 쓸 수 없습니다.',
 };
 // refHelp (2026-12-10): shown while review / Q&A reply knowledge is excluded from approval (reference only).
+// Owner 2026-12-10 (after OPC-20261210-CONFLICTS): confirmed guide facts and decided conflict topics lead the page.
+export type ConfirmedFact = {
+	unit_key: string;
+	fact_type: string;
+	group: string;
+	group_label: string;
+	text: string;
+	products: string[];
+	official: boolean;
+	source_kind: 'OFFICIAL_GUIDE' | 'OWNER_DECISION';
+	record: string | null;
+};
+export type HeldFact = { unit_key: string; text: string | null; products: string[]; status: string; basis: string | null; group: string; group_label: string };
+export type DecisionTopic = {
+	claim_type: string;
+	label: string;
+	question: string | null;
+	record: string | null;
+	decision: string | null;
+	units: number;
+	sentences: number;
+	source_replies: number;
+	status: 'DECIDED' | 'NO_DECISION_NEEDED' | 'OPEN';
+};
+export type KnowledgeOverview = {
+	facts: ConfirmedFact[];
+	groups: { group: string; label: string; count: number }[];
+	held: HeldFact[];
+	topics: DecisionTopic[];
+	guide_sha256: string;
+	save: InboxSave;
+};
 export const INBOX_LANES: { id: InboxLane; label: string; help: string; refHelp: string }[] = [
 	{ id: 'CONFLICT', label: '충돌 확인 필요', help: '답글·Q&A·표준 사용법 앱의 내용이 서로 다릅니다. 이 탭만 꼭 검토하면 됩니다.', refHelp: '답글·Q&A·표준 사용법 앱의 내용이 서로 다른 문장입니다.' },
 	{ id: 'CAUTION', label: '주의 표현', help: '충돌은 없지만 효능·안전·광고 표현이 들어 있습니다. 문장을 읽고 승인합니다.', refHelp: '충돌은 없지만 효능·안전·광고 표현이 들어 있는 문장입니다.' },

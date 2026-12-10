@@ -68,7 +68,10 @@ describe('KnowledgeInboxView', () => {
 		expect(screen.queryByLabelText('선택')).toBeNull();
 		expect(screen.getByTestId('km-inbox-lane-help')).toHaveTextContent('서로 다른 문장입니다.');
 		expect(screen.getByTestId('km-inbox-lane-help')).not.toHaveTextContent('승인');
-		expect(screen.getByTestId('km-inbox-tab-BLOCKED')).toHaveTextContent(/^막힌 지식$/);
+		// Archived 2026-12-10: the 'blocked' tab stayed as '막힌 지식'; now it and the 'not knowledge' tab are hidden while excluded.
+		expect(screen.queryByTestId('km-inbox-tab-BLOCKED')).toBeNull();
+		expect(screen.queryByTestId('km-inbox-tab-NOT_KNOWLEDGE')).toBeNull();
+		expect(screen.getByTestId('km-inbox-tab-CONFLICT')).toBeInTheDocument();
 		fireEvent.click(screen.getByTestId('km-inbox-open'));
 		expect(await screen.findByTestId('km-inbox-detail')).toBeInTheDocument();
 		expect(screen.queryByText('승인 저장')).toBeNull();
