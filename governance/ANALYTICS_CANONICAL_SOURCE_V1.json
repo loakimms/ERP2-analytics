@@ -69,11 +69,15 @@
                                                                                                                   "a39c6f2ee6d8cd7539a6480bde3c8bfd679eed460c05df7cfeeacf37d0a95dd9":  {
                                                                                                                       "copy":  "governance/guide_releases/official_usage_guide_v2/a39c6f2ee6d8cd75.json",
                                                                                                                       "basis":  "2026-12-10 owner decision OPC-20261210-CONFLICTS (Q1-Q6 on 204 conflicting reply knowledge rows): ratio 3:7 added, brown-alone / dark-hair / no-black result colors, 3 h maximum, perm and re-dye intervals, 48 h patch test, allergy return, red aging times and leftover paste freezing verified; HV04, HV15, HV17 amended"
+                                                                                                                  },
+                                                                                                                  "40b0332bce7cba42a5ed04f40d51b06935a9a159dab135c34c1e2d94df5e2f42":  {
+                                                                                                                      "copy":  "governance/guide_releases/official_usage_guide_v2/40b0332bce7cba42.json",
+                                                                                                                      "basis":  "2026-12-10 owner decision OPC-20261210-REPLY-RULES (trial drafts 10/5/6): HV19 no recall mention (apologise for the inconvenience), HV20 no safety guidance on positive no-irritation reviews, HV21 guide-based usage advice needs no human check"
                                                                                                                   }
                                        },
                           "applied":  {
                                           "local":  {
-                                                        "sha256":  "a39c6f2ee6d8cd7539a6480bde3c8bfd679eed460c05df7cfeeacf37d0a95dd9",
+                                                        "sha256":  "40b0332bce7cba42a5ed04f40d51b06935a9a159dab135c34c1e2d94df5e2f42",
                                                         "runtimeTag":  "analytics_20261210_150033"
                                                     },
                                           "nas":  {

@@ -948,10 +948,22 @@ _HAIR_LOSS_REVIEW_RE = re.compile(
 )
 
 
-def _skin_mention_negated(text: str, match: re.Match) -> bool:
+# Owner 2026-12-10 (OPC-20261210-REPLY-RULES line 2): "따갑거나 가렵지 않아서 좋습니다" is a positive message; the first word of
+# a '~거나 / ~고 / ~며' chain shares the negation of the next one.
+_SKIN_CHAIN_RE = re.compile(r"^[가-힣]{0,3}?(?:거나|고|며|든지|나)\s*(?:(?:두피|피부)\s*(?:가|도|이)?\s*)?")
+
+
+def _skin_mention_negated(text: str, match: re.Match, _depth: int = 0) -> bool:
     if _NEG_AFTER_RE.search(text[match.end() : match.end() + 16]):
         return True
-    return bool(_NEG_BEFORE_RE.search(text[max(0, match.start() - 8) : match.start()]))
+    if _NEG_BEFORE_RE.search(text[max(0, match.start() - 8) : match.start()]):
+        return True
+    chain = _SKIN_CHAIN_RE.match(text[match.end() : match.end() + 14])
+    if chain and _depth < 3:
+        nxt = _SKIN_RE.match(text, match.end() + chain.end())
+        if nxt:
+            return _skin_mention_negated(text, nxt, _depth + 1)
+    return False
 
 
 _REDNESS_WORDS = ("붉어", "빨개")
@@ -1079,6 +1091,7 @@ _RESTATED_TAIL_RE = re.compile(r"^[^.!?]{0,16}(?:셨다니|었다니|았다니|�
 _DECLINED_CLAIM_TAIL_RE = re.compile(
     r"^(?:(?:[^.!?]{0,18})(?:없|않|아니|어렵|금지|보류|불가|수는\s*없|수\s*없|드릴\s*수\s*없|안내드릴\s*수\s*없))"
 )
+_RECALL_RE = re.compile(r"리콜|회수\s*(?:조치|명령|대상)|판매\s*(?:중지|중단)\s*(?:조치|명령)?|제품\s*결함")
 _RATIO_RE = re.compile(r"(?<![\d.:])(\d{1,3})\s*(?::|대)\s*(\d{1,3})(?![\d.:])")
 # Normalized red:brown pairs the official guide lists (100%, 50:50, 30:70, 20:80 either way round).
 # Owner 2026-12-10 (OPC-20261210-CONFLICTS Q1 A) added 3:7. Archived: frozenset({(1, 1), (1, 4), (4, 1)}).
@@ -1254,6 +1267,16 @@ def _makes_unprompted_comparison_claim(reply: str) -> bool:
     )
 
 
+_BROWN_ALONE_RE = re.compile(r"브라운\s*(?:을|를)?\s*(?:단독|만\s*(?:으로|사용|쓰|단독|하))")
+
+
+def _advises_brown_alone(reply: str) -> bool:
+    """HV15: the seller never recommends brown alone. An explanation ('브라운 단독 사용의 기본 시간은 ...') is not advice."""
+    return any(
+        _BROWN_ALONE_RE.search(s) and (_ADVICE_RE.search(s) or _CONDITIONAL_OFFER_RE.search(s)) for s in _reply_sentences(reply)
+    )
+
+
 def _gives_usage_advice(reply: str) -> bool:
     return any(
         _USAGE_TERM_RE.search(_HAIR_RATIO_RE.sub(" ", s)) and _ADVICE_RE.search(s) for s in _reply_sentences(reply)
@@ -1363,8 +1386,17 @@ def check_reply_quality(reply_text: object, review_text: object, rating: object 
         not review_compares and _makes_unprompted_comparison_claim(reply)
     ):
         blocking.append("COMPARISON_NEEDS_REVIEW")
+    # Owner 2026-12-10 (OPC-20261210-REPLY-RULES line 3, HV21): usage advice that follows the guide needs no human check; the
+    # guide checks (GUIDE_RATIO_NOT_LISTED, the AI review) still hold anything outside it. Archived: blocking.append(...).
     if _CUSTOMER_METHOD_RE.search(review) and _gives_usage_advice(reply):
-        blocking.append("USAGE_ADVICE_NEEDS_REVIEW")
+        # Advice against the guide (brown alone, HV15) still holds; the rest is a note for the admin screen.
+        if _advises_brown_alone(reply):
+            blocking.append("USAGE_ADVICE_NEEDS_REVIEW")
+        else:
+            warnings.append("USAGE_ADVICE_NEEDS_REVIEW")
+    # Owner 2026-12-10 (line 1, HV19): product issues such as a recall are never mentioned in a reply.
+    if _RECALL_RE.search(reply):
+        blocking.append("RECALL_MENTION")
     if declined_method_offers(reply, review):
         blocking.append("DECLINED_METHOD_RECOMMENDED")
     if _COMPENSATION_RE.search(reply):

@@ -4950,7 +4950,8 @@
    "OPC-20261103-0618",
    "OPC-20261210-ORGANIC",
    "OPC-20261210-FACTS",
-   "OPC-20261210-CONFLICTS"
+   "OPC-20261210-CONFLICTS",
+   "OPC-20261210-REPLY-RULES"
   ],
   "supersedesRecordId": "HVS-20261021-1431",
   "confirmedBy": "ERP2-analytics 운영자 (Cursor 대화 사용자)",
@@ -5200,6 +5201,36 @@
     "basisLine": 3,
     "text": "레드·브라운 헤나는 유기농 인증 원료를 쓰고 좋은(상급) 품질을 유지한다고 안내할 수 있다(지식). 품질은 '좋은(상급) 품질'로 표현하고 '최상위·최고·최상급' 같은 최상급 표현은 쓰지 않는다(표현). 헤어팩·맥주효모 샴푸에는 유기농 표현을 쓰지 않는다.",
     "basisRecord": "OPC-20261210-ORGANIC"
+   },
+   {
+    "ruleId": "HV19",
+    "appliesTo": [
+     "generation",
+     "review"
+    ],
+    "basisLine": 1,
+    "basisRecord": "OPC-20261210-REPLY-RULES",
+    "text": "리콜·회수·판매 중지 같은 제품 이슈는 고객이 리뷰에서 말해도 답글에 언급하지 않는다. 기다리게 하거나 불편을 드린 점은 '불편을 드려서 죄송합니다' 정도로 사과하고, 이슈 내용을 되풀이하거나 설명하지 않는다."
+   },
+   {
+    "ruleId": "HV20",
+    "appliesTo": [
+     "generation",
+     "review"
+    ],
+    "basisLine": 2,
+    "basisRecord": "OPC-20261210-REPLY-RULES",
+    "text": "고객이 따가움·가려움·자극이 없었다고 좋게 말한 리뷰는 긍정적인 사용 경험이다. 공감과 감사로 답하고, 사용 중단·전문의 상담 같은 안전 안내를 덧붙이지 않는다(안전 안내가 없다는 이유로 HOLD하지 않는다)."
+   },
+   {
+    "ruleId": "HV21",
+    "appliesTo": [
+     "generation",
+     "review"
+    ],
+    "basisLine": 3,
+    "basisRecord": "OPC-20261210-REPLY-RULES",
+    "text": "고객이 말한 사용법(섞어 쓰기·순서·시간 등)에 대해 [공식 사용가이드]에 있는 기준대로 안내한 답글은 사람 확인 없이 쓸 수 있다. 사용법이 들어갔다는 이유만으로 HOLD하지 않고, 가이드에 없거나 다른 사용법만 HOLD한다."
    }
   ],
   "supersededFeedback": [
@@ -5331,6 +5362,26 @@
     "notAmended": [
      "Q3-3 아니오: 호호바 오일 사용 예시는 공식 안내로 쓰지 않음(opc4:duration:jojoba-none 유지)",
      "Q3-2: 암라·내추럴 40분~1시간(opc4:duration:herb-pack) 유지"
+    ]
+   },
+   {
+    "recordId": "OPC-20261210-REPLY-RULES",
+    "confirmedBy": "ERP2-analytics 운영자 (Claude Code 대화 사용자)",
+    "confirmedAt": "2026-12-10T17:00:00+09:00",
+    "channel": "Claude Code conversation 2026-12-10 (NAS 시험 답글 초안 10건 검토: 10번·5번·6번)",
+    "statementVerbatim": [
+     "10번: 리콜 이슈를 언급은 하지 말고 불편을 드려서 죄송합니다. 등으로 처리",
+     "5번 : 따갑지 않아 좋다는 고객의 긍정적 반응의 메세지이다. 여기에 안전 안내는 필요 없다.",
+     "6번 사용법이 들어간 답글도 이제는 사람 확인이 필요 없다.  지식 사전의 기준대로 답변을 하면 된다."
+    ],
+    "recordSha256": "27c82c4988cbee093f18a945d5a8cca74e6a96c86811d923f6b85ebc3c8d70e0",
+    "evidenceDocuments": [
+     "NAS 시험 초안 2026-12-10: naver_review:5124707979(10번, 리콜 언급), naver_review:5123777772(5번, SAFETY_GUIDANCE_MISSING), naver_review:5123763955(6번, USAGE_ADVICE_NEEDS_REVIEW)"
+    ],
+    "amends": [
+     "HV19 추가: 리콜 등 제품 이슈 언급 금지, 불편 사과로 처리",
+     "HV20 추가: 자극 없음 등 긍정 반응 리뷰에 안전 안내 불필요",
+     "HV21 추가: 가이드 기준의 사용법 안내는 사람 확인 불필요(코드 검사 USAGE_ADVICE_NEEDS_REVIEW를 차단에서 참고 경고로)"
     ]
    }
   ]

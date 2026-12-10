@@ -2239,6 +2239,11 @@ SENSITIVE_POSTED_CASES = (
     ("5080190901", "두번째 구입입니다 일반염색후 시일 지나면 안예쁘게 탈색되는 현상이 없어요",
      "안녕하세요, 고객님! 두 번째 구매에 대한 소중한 리뷰 감사드립니다. 일반 염색 후에도 색상이 잘 유지되어 만족하신 것 같아 기쁩니다. 앞으로도 저희 제품을 통해 좋은 경험을 이어가시길 바랍니다. 감사합니다!",
      {"COMPARISON_NEEDS_REVIEW"}),
+)
+
+# Owner 2026-12-10 (OPC-20261210-REPLY-RULES line 3, HV21): usage advice no longer needs a human check, so this posted case
+# moved out of SENSITIVE_POSTED_CASES; the rule check now only notes it.
+USAGE_ADVICE_POSTED_CASES = (
     ("5080467318", "시간이 오래걸려 별 하나를 뺐어요. 머리결은 한번만 해도 많이 개선이 되서 만족합니다. 갈색과 레드를 섞어서 한번에 하는것은 색이 잘 안나오니 불편하더라도 레드후 브라운염색을 해야 제대로 색이 나옵니다",
      "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 머리결 개선에 만족하셨다니 기쁩니다. 색상 조합에 대한 조언도 감사드리며, 레드와 브라운의 비율을 조정해 보시면 더 나은 결과를 얻으실 수 있을 것입니다. 사용 중 궁금한 점이 있으시면 언제든지 문의해 주세요. 좋은 하루 되세요!",
      {"USAGE_ADVICE_NEEDS_REVIEW"}),
@@ -2296,6 +2301,12 @@ class SensitiveAutoApproveTest(unittest.TestCase):
         )
         self.assertTrue(phone["eligible"], msg=phone["reasons"])
 
+    def test_guide_usage_advice_is_a_warning_only(self) -> None:
+        for review_id, review, reply, code in USAGE_ADVICE_POSTED_CASES:
+            quality = v3.check_reply_quality(reply, review)
+            self.assertNotIn("USAGE_ADVICE_NEEDS_REVIEW", quality["blocking"], msg=review_id)
+            self.assertIn("USAGE_ADVICE_NEEDS_REVIEW", quality["warnings"], msg=review_id)
+
     def test_known_false_positives_current_state(self) -> None:
         # Normal replies currently routed to admin review (observed, not relaxed in this release).
         cases = (
@@ -2303,11 +2314,13 @@ class SensitiveAutoApproveTest(unittest.TestCase):
              "안녕하세요, 고객님! 소중한 리뷰 남겨주셔서 감사합니다. 1대1 비율로 섞으셨다면, 붉은색이 강조될 수 있습니다. 브라운 8: 레드 2 비율로 조절해 보시면 더 원하는 색상을 얻으실 수 있을 거예요. 감사합니다!",
              "USAGE_ADVICE_NEEDS_REVIEW"),
         )
+        # Archived 2026-12-10: this case was routed to admin review (blocking). Since OPC-20261210-REPLY-RULES line 3 (HV21)
+        # guide ratio advice (2:8) is a warning only.
         for review_id, review, reply, code in cases:
             result = self._evaluate(review, reply)
             self.assertEqual(result["sensitive"], [], msg=review_id)
-            self.assertFalse(result["eligible"], msg=review_id)
-            self.assertIn(code, result["quality"]["blocking"], msg=review_id)
+            self.assertNotIn(code, result["quality"]["blocking"], msg=review_id)
+            self.assertIn(code, result["quality"]["warnings"], msg=review_id)
         # Restating the customer's own comparison is allowed.
         restated = (
             ("5081260767", "여러 헤나 중 두 번째 구매인데, 다른 헤나보다 색이 예쁘게 들어서 다른 사람들이 예쁘다고 난리네요. 색이 너무 튀지 않아 좋아요.",
@@ -2649,6 +2662,29 @@ class OwnerDecisions20261103Test(unittest.TestCase):
         self.assertIn("실온에서 해동", self.rules["HV17"]["text"])
         self.assertIn("냉동", self.by_key["opc5:storage:leftover-frozen"]["text"])
         self.assertIn("48시간", self.by_key["opc5:caution:patch-48h"]["text"])
+
+    def test_owner_reply_rules_20261210(self) -> None:
+        rec = next(r for r in self.data["reviewReplyWritingStandards"]["amendmentRecords"] if r["recordId"] == "OPC-20261210-REPLY-RULES")
+        self.assertEqual(rec["recordSha256"], hashlib.sha256("\n".join(rec["statementVerbatim"]).encode("utf-8")).hexdigest())
+        self.assertTrue({"HV19", "HV20", "HV21"} <= set(self.rules))
+        for stage in ("generation", "review"):
+            standards = " ".join(v3.writing_standards_for(stage))
+            self.assertIn("불편을 드려서 죄송합니다", standards)
+        # line 1: recall never mentioned
+        recall = "브라운 리콜 이슈로 기다리게 해드린 점도 너그럽게 봐주셔서 감사드립니다."
+        self.assertIn("RECALL_MENTION", v3.check_reply_quality(recall, "브라운 리콜이슈가 있지만 기다립니다", 5)["blocking"])
+        self.assertNotIn("RECALL_MENTION", v3.check_reply_quality("기다리시게 해서 불편을 드려 죄송합니다.", "브라운 리콜이슈가 있지만 기다립니다", 5)["blocking"])
+        # line 2: positive no-irritation messages need no safety guidance
+        for review in ("두피가 따갑거나 가렵지 않아서 좋습니다.", "따갑고 가렵지 않아요", "가렵거나 따갑지 않았어요"):
+            self.assertNotIn("skin_or_allergy", v3.detect_sensitive(review), review)
+            self.assertNotIn("SAFETY_GUIDANCE_MISSING", v3.check_reply_quality("편안하게 사용하셨다니 기쁩니다.", review, 5)["blocking"], review)
+        for review in ("두피가 따갑고 가려워요", "따갑거나 가려우면 어떻게 하나요", "가렵고 따가웠어요"):
+            self.assertIn("skin_or_allergy", v3.detect_sensitive(review), review)
+        # line 3: guide usage advice is a warning, not a hold
+        advice = v3.check_reply_quality("레드 30%+브라운 70%로 섞어 사용해 보세요.", "브라운은 새치가 잘 안 돼서 레드랑 섞어서 써요", 5)
+        self.assertNotIn("USAGE_ADVICE_NEEDS_REVIEW", advice["blocking"])
+        self.assertIn("USAGE_ADVICE_NEEDS_REVIEW", advice["warnings"])
+        self.assertIn("GUIDE_RATIO_NOT_LISTED", v3.check_reply_quality("레드 6:4로 섞어 사용해 보세요.", "섞어서 써요", 5)["blocking"])
 
     def test_conflict_decisions_selection_and_ratio_gate(self) -> None:
         self.assertIn("opc5:ratio:red3-brown7", self._keys("수자타 헤나", "레드 3 브라운 7 비율로 섞으면 어떤 색이 되나요?"))
@@ -3089,11 +3125,18 @@ class RuleCorrectionRegressionTest(unittest.TestCase):
     def test_new_usage_recommendations_stay_blocked(self) -> None:
         for reply in (
             "레드와 브라운을 섞어 사용하셨는데 붉은 기가 느껴지셨군요. 다음에는 브라운 단독으로 사용해 보시는 것도 방법입니다.",
-            "다음 번에는 레드와 브라운을 순차적으로 사용해 보시는 것도 고려해 보시면 좋을 것 같습니다.",
             "레드와 브라운의 비율을 조정하신 점이 인상적이네요. 다음 번에는 브라운을 단독으로 사용하시면 더욱 만족스러운 결과를 얻으실 수 있을 것입니다.",
-            "브라운 8: 레드 2 비율로 조절해 보시면 더 원하는 색상을 얻으실 수 있을 거예요.",
         ):
             self.assertIn("USAGE_ADVICE_NEEDS_REVIEW", v3.check_reply_quality(reply, HOLD_RATIO_REVIEW, 4.0)["blocking"], msg=reply)
+        # Owner 2026-12-10 (OPC-20261210-REPLY-RULES line 3, HV21): guide-based advice (red then brown, 2:8) is a warning only.
+        # Archived: these two were blocking too.
+        for reply in (
+            "다음 번에는 레드와 브라운을 순차적으로 사용해 보시는 것도 고려해 보시면 좋을 것 같습니다.",
+            "브라운 8: 레드 2 비율로 조절해 보시면 더 원하는 색상을 얻으실 수 있을 거예요.",
+        ):
+            quality = v3.check_reply_quality(reply, HOLD_RATIO_REVIEW, 4.0)
+            self.assertNotIn("USAGE_ADVICE_NEEDS_REVIEW", quality["blocking"], msg=reply)
+            self.assertIn("USAGE_ADVICE_NEEDS_REVIEW", quality["warnings"], msg=reply)
         explained = "흰머리 비율과 모발 상태에 따라 발색 차이가 있고, 브라운 단독 사용의 기본 시간은 2시간입니다."
         self.assertNotIn("USAGE_ADVICE_NEEDS_REVIEW", v3.check_reply_quality(explained, HOLD_RATIO_REVIEW, 4.0)["blocking"])
 

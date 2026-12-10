@@ -35,6 +35,7 @@ const QUALITY_LABEL: Record<string, string> = {
 	SAFETY_GUIDANCE_MISSING: '피부·신체 반응 리뷰에 안전 안내 없음',
 	COMPOSITION_CLAIM_UNVERIFIED: '원료·성분 주장 근거 미확인',
 	GUIDE_RATIO_NOT_LISTED: '공식 안내에 없는 배합비',
+	RECALL_MENTION: '리콜 등 제품 이슈 언급(불편 사과로 처리)',
 };
 
 export type ReviewHoldReasonInput = {
