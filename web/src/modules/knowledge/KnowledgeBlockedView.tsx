@@ -32,10 +32,16 @@ export function KnowledgeBlockedView({ get, post, onSaved }: { get: KnowledgeGet
 	const [offset, setOffset] = useState(0);
 	return (
 		<section className="km-blocked" data-testid="km-blocked">
-			<p className="km-muted">
-				자동 규칙 때문에 승인하지 못한 지식을 막힌 이유별로 모았습니다. 묶음을 열어 원문을 읽고, 승인하지 않을 행은 선택을 풀고, 승인 이유를 한 번 적어
-				승인합니다. 안전 차단(효능·신체 증상·인증 표현 등)은 이유를 적어도 승인하지 않습니다.
-			</p>
+			{isReplyKnowledgeExcluded(summary.data?.save) ? (
+				<p className="km-muted" data-testid="km-blocked-ref-help">
+					자동 규칙 때문에 승인하지 못한 지식을 막힌 이유별로 모았습니다. 지금은 참고용이라 묶음을 열어 원문만 볼 수 있습니다.
+				</p>
+			) : (
+				<p className="km-muted">
+					자동 규칙 때문에 승인하지 못한 지식을 막힌 이유별로 모았습니다. 묶음을 열어 원문을 읽고, 승인하지 않을 행은 선택을 풀고, 승인 이유를 한 번 적어
+					승인합니다. 안전 차단(효능·신체 증상·인증 표현 등)은 이유를 적어도 승인하지 않습니다.
+				</p>
+			)}
 			<KmResource resource={summary} loadingText="막힌 지식을 분류하는 중… (처음 한 번은 1~2분 걸릴 수 있습니다)">
 				{(s) => (
 					<>
@@ -45,7 +51,7 @@ export function KnowledgeBlockedView({ get, post, onSaved }: { get: KnowledgeGet
 									<th>막힌 이유</th>
 									<th>지식</th>
 									<th>답글</th>
-									<th>이유 입력 승인</th>
+									<th>{isReplyKnowledgeExcluded(s.save) ? '승인' : '이유 입력 승인'}</th>
 									<th aria-label="열기" />
 								</tr>
 							</thead>

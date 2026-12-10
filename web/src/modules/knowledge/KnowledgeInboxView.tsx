@@ -98,7 +98,7 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 								data-testid="km-inbox-tab-BLOCKED"
 								onClick={() => setLane('BLOCKED')}
 							>
-								막힌 지식 (이유 입력 승인)
+								{isReplyKnowledgeExcluded(s.save) ? '막힌 지식' : '막힌 지식 (이유 입력 승인)'}
 							</button>
 						</div>
 						{lane === 'BLOCKED' ? (
@@ -111,7 +111,7 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 							</KmNotice>
 						) : null}
 						<p className="km-muted" data-testid="km-inbox-lane-help">
-							{INBOX_LANES.find((l) => l.id === lane)?.help}
+							{isReplyKnowledgeExcluded(s.save) ? INBOX_LANES.find((l) => l.id === lane)?.refHelp : INBOX_LANES.find((l) => l.id === lane)?.help}
 							{lane !== 'NOT_KNOWLEDGE' && !isReplyKnowledgeExcluded(s.save) ? ' 목록에서 승인하면 그 지식의 확인 항목(위험 표현·전문 내용)을 관리자가 모두 확인한 것으로 기록됩니다.' : ''}
 						</p>
 						<LaneList key={`${lane}:${offset}`} get={get} post={post} lane={lane} offset={offset} setOffset={setOffset} onSaved={summary.reload} />

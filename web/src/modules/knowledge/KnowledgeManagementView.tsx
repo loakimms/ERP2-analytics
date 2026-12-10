@@ -146,7 +146,8 @@ export function KnowledgeManagementView({ apiBaseUrl, initialTab, initialReviewM
 			<header className="km-header">
 				<div>
 					<h2 className="km-title">지식 관리</h2>
-					<p className="km-subtitle">충돌하는 지식만 확인하고, 나머지는 목록에서 바로 승인합니다.</p>
+					{/* 2026-12-10 reply knowledge excluded; archived subtitle: "충돌하는 지식만 확인하고, 나머지는 목록에서 바로 승인합니다." */}
+					<p className="km-subtitle">답글·Q&amp;A·표준 사용법 앱에서 모은 지식과 그 상태를 봅니다.</p>
 				</div>
 			</header>
 			<KnowledgeInboxView get={get} post={post} />

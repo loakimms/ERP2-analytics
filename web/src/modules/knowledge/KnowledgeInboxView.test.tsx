@@ -66,6 +66,9 @@ describe('KnowledgeInboxView', () => {
 		expect(screen.queryByTestId('km-inbox-approve')).toBeNull();
 		expect(screen.queryByTestId('km-inbox-needs-detail')).toBeNull();
 		expect(screen.queryByLabelText('선택')).toBeNull();
+		expect(screen.getByTestId('km-inbox-lane-help')).toHaveTextContent('서로 다른 문장입니다.');
+		expect(screen.getByTestId('km-inbox-lane-help')).not.toHaveTextContent('승인');
+		expect(screen.getByTestId('km-inbox-tab-BLOCKED')).toHaveTextContent(/^막힌 지식$/);
 		fireEvent.click(screen.getByTestId('km-inbox-open'));
 		expect(await screen.findByTestId('km-inbox-detail')).toBeInTheDocument();
 		expect(screen.queryByText('승인 저장')).toBeNull();

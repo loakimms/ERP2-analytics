@@ -56,6 +56,8 @@ describe('KnowledgeBlockedView', () => {
 		const groups = await screen.findAllByTestId('km-blocked-group');
 		expect(groups[0]).toHaveTextContent('승인 제외');
 		expect(groups[0]).not.toHaveTextContent('가능 3건');
+		expect(screen.getByTestId('km-blocked-ref-help')).toHaveTextContent('참고용');
+		expect(screen.queryByText('이유 입력 승인')).toBeNull();
 		fireEvent.click(screen.getByTestId('km-blocked-open-PRODUCT_UNRESOLVED'));
 		expect(await screen.findByText('헤나는 100% 식물성 원료입니다.')).toBeInTheDocument();
 		expect(screen.getByTestId('km-blocked-reply-excluded')).toBeInTheDocument();

@@ -1412,11 +1412,12 @@ export const INBOX_ADMIN_BLOCK_TEXT: Record<string, string> = {
 	CLAIM_APPROVAL_CONFLICTS_OFFICIAL: '표준 사용법 앱의 값과 실제로 충돌합니다.',
 	EXPERT_PRACTICE_AUTHOR_UNVERIFIED: '답글 작성 주체를 확인할 수 없어 실무 근거로 쓸 수 없습니다.',
 };
-export const INBOX_LANES: { id: InboxLane; label: string; help: string }[] = [
-	{ id: 'CONFLICT', label: '충돌 확인 필요', help: '답글·Q&A·표준 사용법 앱의 내용이 서로 다릅니다. 이 탭만 꼭 검토하면 됩니다.' },
-	{ id: 'CAUTION', label: '주의 표현', help: '충돌은 없지만 효능·안전·광고 표현이 들어 있습니다. 문장을 읽고 승인합니다.' },
-	{ id: 'READY', label: '승인 대기', help: '충돌도 주의 표현도 없습니다. 목록에서 골라 한 번에 승인합니다.' },
-	{ id: 'NOT_KNOWLEDGE', label: '지식 아님 (자동 제외)', help: '인사·감사·공감·동의 문장이라 검토에서 뺐습니다. 지운 것은 아니며 확인만 하면 됩니다.' },
+// refHelp (2026-12-10): shown while review / Q&A reply knowledge is excluded from approval (reference only).
+export const INBOX_LANES: { id: InboxLane; label: string; help: string; refHelp: string }[] = [
+	{ id: 'CONFLICT', label: '충돌 확인 필요', help: '답글·Q&A·표준 사용법 앱의 내용이 서로 다릅니다. 이 탭만 꼭 검토하면 됩니다.', refHelp: '답글·Q&A·표준 사용법 앱의 내용이 서로 다른 문장입니다.' },
+	{ id: 'CAUTION', label: '주의 표현', help: '충돌은 없지만 효능·안전·광고 표현이 들어 있습니다. 문장을 읽고 승인합니다.', refHelp: '충돌은 없지만 효능·안전·광고 표현이 들어 있는 문장입니다.' },
+	{ id: 'READY', label: '승인 대기', help: '충돌도 주의 표현도 없습니다. 목록에서 골라 한 번에 승인합니다.', refHelp: '충돌도 주의 표현도 없는 문장입니다.' },
+	{ id: 'NOT_KNOWLEDGE', label: '지식 아님 (자동 제외)', help: '인사·감사·공감·동의 문장이라 검토에서 뺐습니다. 지운 것은 아니며 확인만 하면 됩니다.', refHelp: '인사·감사·공감·동의 문장이라 지식에서 뺐습니다. 지운 것은 아닙니다.' },
 ];
 export const INBOX_POINT_LABELS: Record<string, string> = {
 	OFFICIAL_VALUE_DIFFERS: '표준 사용법 앱과 값이 다름',
@@ -1474,7 +1475,8 @@ export type BlockedRow = {
 };
 export type BlockedItems = { group: string; label: string; total: number; offset: number; limit: number; items: BlockedRow[]; save: InboxSave };
 export const BLOCKED_GROUP_HELP: Record<string, string> = {
-	PRODUCT_UNRESOLVED: '여러 제품을 함께 말하거나 제품명이 없어 어느 제품 지식인지 자동으로 정할 수 없습니다. 원문을 읽고 맞는 내용이면 이유를 적어 승인합니다.',
+	// 2026-12-10: dropped the trailing "원문을 읽고 맞는 내용이면 이유를 적어 승인합니다." (the approve step is shown by the screen itself)
+	PRODUCT_UNRESOLVED: '여러 제품을 함께 말하거나 제품명이 없어 어느 제품 지식인지 자동으로 정할 수 없습니다.',
 	CONDITION_UNRESOLVED: '답글 앞뒤 문맥의 조건(모발 상태·원하는 색 등)을 자동으로 붙이지 못했습니다. 조건 없이도 맞는 말인지 확인합니다.',
 	BUNDLE_MEMBERS_DIFFER: '같은 문장으로 묶인 답글들의 조건·제품·역할이 조금씩 다릅니다. 함께 승인해도 되는지 확인합니다.',
 	N0_RELATION_UNCONFIRMED: '자동 분해 결과와 관리자 분해 결과의 관계를 확인하지 못했습니다.',
