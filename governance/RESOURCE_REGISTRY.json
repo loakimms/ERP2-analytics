@@ -141,7 +141,7 @@
                                           ],
                     "runtimeRoot":  "D:\\dev\\ERP2-analytics-release-seo-20261130",
                     "registeredAt":  "2026-12-06 (Block I-4B)",
-                    "currentImageGitSha":  "e78ce22",
+                    "currentImageGitSha":  "89587df",
                     "canonicalRoot":  "D:\\dev\\ERP2-analytics",
                     "note":  "canonical/main may be ahead of the running image Git SHA; this is normal and is not a reason to rebuild or redeploy."
                 },
