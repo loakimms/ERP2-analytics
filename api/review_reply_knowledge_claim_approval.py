@@ -276,6 +276,22 @@ def write_enabled() -> bool:
     return str(os.getenv(WRITE_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+# Owner 2026-12-10 ("리뷰 답글과 Q&A 답글의 지식은 제외를 하고 진행하는 것이 현재는 맞는 것 같다"): every approval unit here
+# comes from C/S review replies or Q&A answers, and the rules could not tell which sentences are reusable knowledge, so
+# the owner was reviewing them one by one. They are excluded from approval: nothing is saved through the single write
+# path while this is on. Nothing is deleted; the lists stay readable as reference, and approving can be reopened by the
+# owner. The reply generator never used these units (see the module docstring); product facts come only from the
+# official usage guide and the owner decision records. On unless REPLY_EXCLUSION_ENV is explicitly off (tests of the
+# write path itself).
+REPLY_EXCLUSION_ENV = "REVIEW_KNOWLEDGE_REPLY_SOURCES_EXCLUDED"
+REPLY_EXCLUSION_CODE = "REPLY_KNOWLEDGE_EXCLUDED"
+REPLY_EXCLUSION_RECORD = "OPC-20261210-REPLY-KNOWLEDGE-EXCLUDED"
+
+
+def reply_knowledge_excluded() -> bool:
+    return str(os.getenv(REPLY_EXCLUSION_ENV) or "").strip().lower() not in ("0", "false", "no", "off")
+
+
 def isolated_target(url) -> dict:
     """Writes and the migration are allowed only against an isolated test database: ANALYTICS_ENVIRONMENT must be
     ISOLATED_TEST and the database must be sqlite or a PostgreSQL database named *_isolated_test."""
@@ -1813,6 +1829,8 @@ def register_claim_approval_routes(app, *, get_db_dep) -> None:
     def save_claim_approval(request: Request, response: Response, db: Session, payload: dict) -> dict:
         """The single write path (also used by the knowledge inbox list approval): same gates, same validation, same
         dedicated writer, same append-only table."""
+        if reply_knowledge_excluded():
+            raise HTTPException(status_code=409, detail={"code": REPLY_EXCLUSION_CODE, "record": REPLY_EXCLUSION_RECORD})
         if not write_enabled():
             raise HTTPException(status_code=409, detail="claim_approval_write_not_enabled")
         uid, email, role = _identity(request)

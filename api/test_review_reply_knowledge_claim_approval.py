@@ -146,7 +146,9 @@ class RegistryTest(unittest.TestCase):
 
 
 class ClaimApprovalApiBase(unittest.TestCase):
-    ENV = {ca.WRITE_ENV: "1", "AUTH_TEST_MODE": "1"}
+    # Owner 2026-12-10 excluded review / Q&A reply knowledge from approval; these tests exercise the write path itself,
+    # so they switch the exclusion off explicitly (archived: ENV = {ca.WRITE_ENV: "1", "AUTH_TEST_MODE": "1"}).
+    ENV = {ca.WRITE_ENV: "1", "AUTH_TEST_MODE": "1", ca.REPLY_EXCLUSION_ENV: "0"}
 
     def setUp(self):
         init_db()

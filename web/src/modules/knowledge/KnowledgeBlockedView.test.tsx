@@ -36,7 +36,8 @@ const ITEMS: Record<string, any[]> = {
 	SAFETY_BLOCKED: [row('s1', '탈모에 효과가 있습니다.', { group: 'SAFETY_BLOCKED', judgement_ok: false, judgement_code: 'SAFETY_ONLY', approved_aspects: [] })],
 };
 
-function makeGet(): KnowledgeGet {
+function makeGet(save: InboxSave = SAVE_ON): KnowledgeGet {
+	const SAVE_ON = save;
 	return (async (url: string, config?: Record<string, any>) => {
 		if (url === B) return { data: { groups: GROUPS, total: 4, reason_min: 10, save: SAVE_ON } };
 		if (url === `${B}/items`) {
@@ -49,6 +50,20 @@ function makeGet(): KnowledgeGet {
 }
 
 describe('KnowledgeBlockedView', () => {
+	it('keeps the rows readable but offers no approval once reply knowledge is excluded (Owner 2026-12-10)', async () => {
+		const excluded: InboxSave = { ...SAVE_ON, available: false, reason: 'REPLY_KNOWLEDGE_EXCLUDED', reply_knowledge_excluded: true };
+		render(<KnowledgeBlockedView get={makeGet(excluded)} />);
+		const groups = await screen.findAllByTestId('km-blocked-group');
+		expect(groups[0]).toHaveTextContent('승인 제외');
+		expect(groups[0]).not.toHaveTextContent('가능 3건');
+		fireEvent.click(screen.getByTestId('km-blocked-open-PRODUCT_UNRESOLVED'));
+		expect(await screen.findByText('헤나는 100% 식물성 원료입니다.')).toBeInTheDocument();
+		expect(screen.getByTestId('km-blocked-reply-excluded')).toBeInTheDocument();
+		expect(screen.queryByTestId('km-blocked-approve')).toBeNull();
+		expect(screen.queryByTestId('km-blocked-reason')).toBeNull();
+		expect(screen.queryByTestId('km-blocked-save-off')).toBeNull();
+	});
+
 	it('lists block groups and marks the safety group as not approvable', async () => {
 		render(<KnowledgeBlockedView get={makeGet()} />);
 		const groups = await screen.findAllByTestId('km-blocked-group');

@@ -1337,7 +1337,15 @@ export const REPLY_QUESTIONS: { key: 'reply_appropriate' | 'guidance_accurate' |
 
 /** 지식 검토함 (Owner 2026-12-09): one lane per approval unit; identical sentences are shown as one row. */
 export type InboxLane = 'CONFLICT' | 'CAUTION' | 'READY' | 'NOT_KNOWLEDGE' | 'DECIDED';
-export type InboxSave = { available: boolean; reason: string | null; store_configured: boolean; single_store: string };
+export type InboxSave = {
+	available: boolean;
+	reason: string | null;
+	store_configured: boolean;
+	single_store: string;
+	/** Owner 2026-12-10: review / Q&A reply knowledge is excluded from approval (lists stay readable). */
+	reply_knowledge_excluded?: boolean;
+	exclusion_record?: string | null;
+};
 export type InboxSummary = {
 	lanes: Record<InboxLane, number | null>;
 	lane_sentences: Record<InboxLane, number>;
@@ -1428,6 +1436,14 @@ export const INBOX_POINT_LABELS: Record<string, string> = {
 	STOP_GUIDANCE_NARROWED: '사용 중단 안내 축소',
 };
 export const INBOX_SAVE_REASON_TEXT = '승인 저장은 NAS에서만 됩니다';
+// Owner 2026-12-10: "리뷰 답글과 Q&A 답글의 지식은 제외를 하고 진행하는 것이 현재는 맞는 것 같다".
+export const REPLY_KNOWLEDGE_EXCLUDED = 'REPLY_KNOWLEDGE_EXCLUDED';
+export const REPLY_EXCLUDED_TITLE = '리뷰·Q&A 답글에서 뽑은 지식은 승인 대상에서 제외했습니다 (2026-12-10 결정)';
+export const REPLY_EXCLUDED_BODY =
+	'답글은 고객 한 명에게 맞춘 대화라 일반 사실과 구분하기 어려워 승인하지 않습니다. 답글 생성은 공식 사용법 가이드와 사장님 결정 기록만 사실 근거로 쓰고, 과거 답글은 말투 참고로만 씁니다. 아래 목록은 지우지 않고 참고용으로 남겨 두었습니다.';
+export const isReplyKnowledgeExcluded = (save?: InboxSave | null): boolean =>
+	!!save && (save.reply_knowledge_excluded === true || save.reason === REPLY_KNOWLEDGE_EXCLUDED);
+export const saveOffText = (save?: InboxSave | null): string => (isReplyKnowledgeExcluded(save) ? REPLY_EXCLUDED_TITLE : INBOX_SAVE_REASON_TEXT);
 
 // 막힌 지식 (Owner 2026-12-10): blocked knowledge by group, approved with the admin's written reason.
 export type BlockedGroup = {

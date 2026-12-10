@@ -17,9 +17,13 @@ import {
 	KNOWLEDGE_BASE,
 	KnowledgeGet,
 	KnowledgePost,
+	REPLY_EXCLUDED_BODY,
+	REPLY_EXCLUDED_TITLE,
 	classifyKnowledgeError,
 	fmt,
+	isReplyKnowledgeExcluded,
 	productNames,
+	saveOffText,
 	useKnowledgeResource,
 } from './knowledgeApi';
 
@@ -64,6 +68,11 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 			<KmResource resource={summary}>
 				{(s) => (
 					<>
+						{isReplyKnowledgeExcluded(s.save) ? (
+							<KmNotice tone="warn" title={REPLY_EXCLUDED_TITLE} testId="km-inbox-reply-excluded">
+								{REPLY_EXCLUDED_BODY}
+							</KmNotice>
+						) : null}
 						<div className="km-tabs km-inbox-tabs" role="tablist">
 							{INBOX_LANES.map((l) => (
 								<button
@@ -96,14 +105,14 @@ export function KnowledgeInboxView({ get, post }: { get: KnowledgeGet; post?: Kn
 							<KnowledgeBlockedView get={get} post={post} onSaved={summary.reload} />
 						) : (
 							<>
-						{!s.save.available ? (
+						{!s.save.available && !isReplyKnowledgeExcluded(s.save) ? (
 							<KmNotice tone="muted" title={INBOX_SAVE_REASON_TEXT} testId="km-inbox-save-off">
 								이 화면에서는 내용 확인과 선택까지 할 수 있습니다. 승인 기록은 NAS 운영 저장소 한 곳에만 저장되며, 여기서 누른 승인은 저장되지 않습니다.
 							</KmNotice>
 						) : null}
 						<p className="km-muted" data-testid="km-inbox-lane-help">
 							{INBOX_LANES.find((l) => l.id === lane)?.help}
-							{lane !== 'NOT_KNOWLEDGE' ? ' 목록에서 승인하면 그 지식의 확인 항목(위험 표현·전문 내용)을 관리자가 모두 확인한 것으로 기록됩니다.' : ''}
+							{lane !== 'NOT_KNOWLEDGE' && !isReplyKnowledgeExcluded(s.save) ? ' 목록에서 승인하면 그 지식의 확인 항목(위험 표현·전문 내용)을 관리자가 모두 확인한 것으로 기록됩니다.' : ''}
 						</p>
 						<LaneList key={`${lane}:${offset}`} get={get} post={post} lane={lane} offset={offset} setOffset={setOffset} onSaved={summary.reload} />
 							</>
@@ -120,7 +129,7 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 	const [picked, setPicked] = useState<Record<string, string[]>>({});
 	const [open, setOpen] = useState<string | null>(null);
 	const [message, setMessage] = useState<{ tone: 'info' | 'warn' | 'error'; text: string } | null>(null);
-	const approvable = lane !== 'NOT_KNOWLEDGE' && lane !== 'DECIDED';
+	const approvableLane = lane !== 'NOT_KNOWLEDGE' && lane !== 'DECIDED';
 
 	async function approve(keys: string[], save: boolean, decision?: InboxDecision) {
 		if (!keys.length) return;
@@ -152,6 +161,8 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 	return (
 		<KmResource resource={list}>
 			{(l) => {
+				// 2026-12-10: reply knowledge excluded -> the list is reference only (archived: approvable = approvableLane).
+				const approvable = approvableLane && !isReplyKnowledgeExcluded(l.save);
 				const pickedKeys = Object.values(picked).flat();
 				const rowKey = (r: InboxRow) => r.unit_keys[0] || r.unit_key;
 				const okKeys = (r: InboxRow) => r.approvable_unit_keys ?? (r.list_approvable === false ? [] : r.unit_keys);
@@ -167,7 +178,7 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 									className="km-btn"
 									data-testid="km-inbox-approve-selected"
 									disabled={!pickedKeys.length}
-									title={l.save.available ? undefined : INBOX_SAVE_REASON_TEXT}
+									title={l.save.available ? undefined : saveOffText(l.save)}
 									onClick={() => approve(pickedKeys, l.save.available)}
 								>
 									선택 승인 ({fmt(Object.keys(picked).length)}문장)
@@ -241,7 +252,7 @@ function LaneList({ get, post, lane, offset, setOffset, onSaved }: { get: Knowle
 																type="button"
 																className="km-btn"
 																data-testid="km-inbox-approve"
-																title={l.save.available ? undefined : INBOX_SAVE_REASON_TEXT}
+																title={l.save.available ? undefined : saveOffText(l.save)}
 																onClick={() => approve(okKeys(r), l.save.available)}
 															>
 																승인

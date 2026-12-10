@@ -1109,8 +1109,10 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
         import time as _time
 
         now = _time.monotonic()
-        if not fresh and _SAVE_CACHE["value"] is not None and now - _SAVE_CACHE["at"] < 60:
-            return _SAVE_CACHE["value"]
+        cached = _SAVE_CACHE["value"]
+        if (not fresh and cached is not None and now - _SAVE_CACHE["at"] < 60
+                and cached.get("reply_knowledge_excluded") == ca.reply_knowledge_excluded()):
+            return cached
         value = _save_state_now(db)
         _SAVE_CACHE.update({"at": now, "value": value})
         return value
@@ -1118,9 +1120,13 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
     def _save_state_now(db: Session) -> dict:
         target = ca.write_target(db)
         configured = ca.store_configured(db)
-        available = bool(ca.write_enabled() and target.get("allowed") and configured)
+        excluded = ca.reply_knowledge_excluded()
+        available = bool(not excluded and ca.write_enabled() and target.get("allowed") and configured)
         if available:
             reason = None
+        elif excluded:
+            # Owner 2026-12-10: review / Q&A reply knowledge is excluded from approval (ca.REPLY_EXCLUSION_RECORD).
+            reason = ca.REPLY_EXCLUSION_CODE
         elif not ca.write_enabled():
             reason = "WRITE_SWITCH_OFF"
         elif not target.get("allowed"):
@@ -1128,7 +1134,8 @@ def register_simple_review_routes(app, *, get_db_dep, load_records, require_read
         else:
             reason = "STORE_NOT_CONFIGURED"
         return {"available": available, "reason": reason, "store_configured": configured,
-                "single_store": ca.OPERATIONAL_ENVIRONMENT}
+                "single_store": ca.OPERATIONAL_ENVIRONMENT, "reply_knowledge_excluded": excluded,
+                "exclusion_record": ca.REPLY_EXCLUSION_RECORD if excluded else None}
 
     def _inbox(ctx: ca.Context, records: list[dict] | None) -> list[dict]:
         return inbox.inbox_rows(ctx, records or [], queue_rows, queue_triage, _queue_key)

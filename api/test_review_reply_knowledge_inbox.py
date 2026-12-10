@@ -280,3 +280,46 @@ class HennaDurationOwnerDecisionTest(unittest.TestCase):
             self.assertFalse(rx.search(t), t)
         self.assertTrue({"DAYS=1", "DAYS=2", "DAYS=1-2"} <= ca.OWNER_DECISION_VALUES["D12"]["values"]["INTERVAL"])
         self.assertEqual(ca.OWNER_DECISION_VALUES["D12"]["outside_flags"], set())
+
+
+class ReplyKnowledgeExclusionTest(ClaimApprovalApiBase):
+    """Owner 2026-12-10: knowledge taken from review replies and Q&A answers is excluded from approval. The lists stay
+    readable as reference; nothing is saved through the single write path while the exclusion is on (the default)."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop(inbox.ca.REPLY_EXCLUSION_ENV, None)
+
+    def test_exclusion_is_on_by_default_and_only_an_explicit_off_lifts_it(self):
+        self.assertTrue(inbox.ca.reply_knowledge_excluded())
+        for value in ("", "1", "on", "yes"):
+            with mock.patch.dict(os.environ, {inbox.ca.REPLY_EXCLUSION_ENV: value}):
+                self.assertTrue(inbox.ca.reply_knowledge_excluded(), value)
+        for value in ("0", "off", "false", "no"):
+            with mock.patch.dict(os.environ, {inbox.ca.REPLY_EXCLUSION_ENV: value}):
+                self.assertFalse(inbox.ca.reply_knowledge_excluded(), value)
+
+    def test_screens_report_the_exclusion_and_stay_readable(self):
+        for path in (BASE, f"{BASE}/blocked"):
+            r = self.client.get(path, headers=ADMIN)
+            self.assertEqual(r.status_code, 200, r.text)
+            save = r.json()["save"]
+            self.assertFalse(save["available"], path)
+            self.assertEqual(save["reason"], "REPLY_KNOWLEDGE_EXCLUDED", path)
+            self.assertTrue(save["reply_knowledge_excluded"], path)
+            self.assertEqual(save["exclusion_record"], "OPC-20261210-REPLY-KNOWLEDGE-EXCLUDED", path)
+        r = self.client.get(f"{BASE}/items", params={"lane": inbox.LANE_CONFLICT, "limit": 5}, headers=ADMIN)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def test_no_approval_is_saved_through_any_path(self):
+        r = self.client.post(f"{BASE}/approve", json={"unit_keys": [U_RATIO_5_5]}, headers=ADMIN)
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["detail"]["reason"], "REPLY_KNOWLEDGE_EXCLUDED")
+        r = self.client.post(f"{BASE}/blocked/approve", json={"unit_keys": [U_RATIO_5_5], "reason": "원문을 모두 읽고 승인합니다"},
+                             headers=ADMIN)
+        self.assertEqual(r.status_code, 409, r.text)
+        r = self.client.post("/reviews/reply-knowledge/claim-approvals", json={"request_id": "excl-1"}, headers=ADMIN)
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["detail"]["code"], "REPLY_KNOWLEDGE_EXCLUDED")
+        with SessionLocal() as db:
+            self.assertEqual(db.query(inbox.ca.ReviewReplyKnowledgeClaimApproval).count(), 0)

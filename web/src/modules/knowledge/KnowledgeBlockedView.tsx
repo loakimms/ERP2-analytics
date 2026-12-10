@@ -12,7 +12,9 @@ import {
 	KNOWLEDGE_BASE,
 	KnowledgeGet,
 	KnowledgePost,
+	REPLY_EXCLUDED_TITLE,
 	classifyKnowledgeError,
+	isReplyKnowledgeExcluded,
 	fmt,
 	productNames,
 	useKnowledgeResource,
@@ -57,7 +59,15 @@ export function KnowledgeBlockedView({ get, post, onSaved }: { get: KnowledgeGet
 										</td>
 										<td>{fmt(g.units)}</td>
 										<td>{fmt(g.replies)}</td>
-										<td>{g.admin_reason_allowed ? <KmBadge tone="ok">가능 {fmt(g.approvable_units)}건</KmBadge> : <KmBadge tone="off">승인 불가</KmBadge>}</td>
+										<td>
+											{isReplyKnowledgeExcluded(s.save) ? (
+												<KmBadge tone="off">승인 제외</KmBadge>
+											) : g.admin_reason_allowed ? (
+												<KmBadge tone="ok">가능 {fmt(g.approvable_units)}건</KmBadge>
+											) : (
+												<KmBadge tone="off">승인 불가</KmBadge>
+											)}
+										</td>
 										<td>
 											<button
 												type="button"
@@ -80,7 +90,8 @@ export function KnowledgeBlockedView({ get, post, onSaved }: { get: KnowledgeGet
 													get={get}
 													post={post}
 													group={group}
-													allowed={g.admin_reason_allowed}
+													allowed={g.admin_reason_allowed && !isReplyKnowledgeExcluded(s.save)}
+													excluded={isReplyKnowledgeExcluded(s.save)}
 													reasonMin={s.reason_min}
 													offset={offset}
 													setOffset={setOffset}
@@ -108,6 +119,7 @@ function GroupRows({
 	post,
 	group,
 	allowed,
+	excluded = false,
 	reasonMin,
 	offset,
 	setOffset,
@@ -117,6 +129,7 @@ function GroupRows({
 	post?: KnowledgePost;
 	group: string;
 	allowed: boolean;
+	excluded?: boolean;
 	reasonMin: number;
 	offset: number;
 	setOffset: (n: number) => void;
@@ -201,7 +214,7 @@ function GroupRows({
 							{l.label} <span className="km-muted">({fmt(l.total)}건)</span>
 						</h4>
 						{message ? <KmNotice tone={message.tone} title={message.text} testId="km-blocked-message" /> : null}
-						{!l.save.available ? (
+						{!l.save.available && !excluded ? (
 							<KmNotice tone="muted" title={INBOX_SAVE_REASON_TEXT} testId="km-blocked-save-off">
 								내용 확인과 선택은 할 수 있지만, 승인 기록은 NAS 운영 저장소에만 저장됩니다.
 							</KmNotice>
@@ -241,6 +254,10 @@ function GroupRows({
 									</button>
 								</div>
 							</div>
+						) : excluded ? (
+							<KmNotice tone="muted" title={REPLY_EXCLUDED_TITLE} testId="km-blocked-reply-excluded">
+								참고용 목록입니다. 원문은 볼 수 있지만 승인하지 않습니다.
+							</KmNotice>
 						) : (
 							<KmNotice tone="muted" title="이 묶음은 관리자 이유로 승인하지 않습니다" testId="km-blocked-not-allowed">
 								{BLOCKED_GROUP_HELP[group]}

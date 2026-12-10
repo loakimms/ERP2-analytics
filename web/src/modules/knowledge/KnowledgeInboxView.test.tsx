@@ -49,7 +49,28 @@ function makeGet(save: InboxSave = SAVE_OFF, adminPlan?: unknown): KnowledgeGet 
 	}) as KnowledgeGet;
 }
 
+const SAVE_EXCLUDED: InboxSave = {
+	...SAVE_OFF,
+	reason: 'REPLY_KNOWLEDGE_EXCLUDED',
+	reply_knowledge_excluded: true,
+	exclusion_record: 'OPC-20261210-REPLY-KNOWLEDGE-EXCLUDED',
+};
+
 describe('KnowledgeInboxView', () => {
+	it('shows review / Q&A reply knowledge as reference only once it is excluded (Owner 2026-12-10)', async () => {
+		render(<KnowledgeInboxView get={makeGet(SAVE_EXCLUDED)} />);
+		expect(await screen.findByTestId('km-inbox-reply-excluded')).toHaveTextContent('승인 대상에서 제외했습니다');
+		expect(await screen.findByText('레드 3 : 브라운 7 비율로 염색하시면 됩니다.')).toBeInTheDocument();
+		expect(screen.queryByTestId('km-inbox-save-off')).toBeNull();
+		expect(screen.queryByTestId('km-inbox-approve-selected')).toBeNull();
+		expect(screen.queryByTestId('km-inbox-approve')).toBeNull();
+		expect(screen.queryByTestId('km-inbox-needs-detail')).toBeNull();
+		expect(screen.queryByLabelText('선택')).toBeNull();
+		fireEvent.click(screen.getByTestId('km-inbox-open'));
+		expect(await screen.findByTestId('km-inbox-detail')).toBeInTheDocument();
+		expect(screen.queryByText('승인 저장')).toBeNull();
+	});
+
 	it('has a blocked-knowledge tab (Owner 2026-12-10)', async () => {
 		render(<KnowledgeInboxView get={makeGet()} />);
 		fireEvent.click(await screen.findByTestId('km-inbox-tab-BLOCKED'));

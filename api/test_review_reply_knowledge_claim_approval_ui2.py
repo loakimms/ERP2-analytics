@@ -34,6 +34,7 @@ OPERATIONAL_OK = {
     ca.TARGET_DB_ID_ENV: DB_ID,
     "REQUIRE_FIREBASE_AUTH": "1",
     "ADMIN_TEST_MODE": "0",
+    ca.REPLY_EXCLUSION_ENV: "0",  # 2026-12-10: write-path tests switch the reply knowledge exclusion off
 }
 RECONCILED = {"reference_configured": True, "status": ca.ENV_RECONCILED}
 WRITER_OK = {"configured": True, "reason": None}
