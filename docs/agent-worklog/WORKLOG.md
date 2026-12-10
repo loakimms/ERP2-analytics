@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 12:55 · Claude Code · 리뷰·Q&A 답글 지식 승인 제외(OPC-20261210-REPLY-KNOWLEDGE-EXCLUDED)와 로컬 재빌드
+- 대표 결정: "리뷰 답글과 Q&A 답글의 지식은 제외를 하고 진행하는 것이 현재는 맞는 것 같다" → "제외 작업 진행"
+- 사전 확인: NAS 승인 저장소의 답글 지식 승인 0건, 검증 기록 0건(보존할 승인 없음). 답글 생성 v3는 원래 공식 가이드·대표 결정만 사실 근거로 쓰고, 과거 답글은 말투 참고 사례로만 씀 → 생성 결과 변화 없음
+- 변경: 단일 저장 경로 `save_claim_approval`에서 409 `REPLY_KNOWLEDGE_EXCLUDED`. 화면 상태값 `save.reason`에 제외 사유를 싣고, 지식 검토함·막힌 지식은 참고용(승인 버튼·선택·이유 입력 숨김, "승인 제외" 표시). 데이터 삭제 없음. 다시 열기: `REVIEW_KNOWLEDGE_REPLY_SOURCES_EXCLUDED=0`
+- 그대로 둔 것: 옛 검증 API(`/validations`, `/unit-fact-validations`, `/claim-fact-validations`). 지금 화면에서 쓰지 않고, 답글 생성에도 쓰이지 않음
+- 시험: 백엔드 688건 중 685 OK. 실패 3건은 `test_review_reply_drafts` 백필 시험으로, 네트워크를 끊은 컨테이너에서 브라우저 CDP에 연결하지 못한 것(이번 변경과 무관). 화면 시험 90 OK, tsc OK
+- 커밋 5f3cf6b(푸시). 로컬 이미지 analytics_20261210_125131(후보 125121, 변경 10파일). NAS 미반영
+- 문서: `docs/sujata-ai-knowledge/KNOWLEDGE_DICTIONARY_REDESIGN_20261210.md` 8-1절
+
 ## 2026-12-10 10:15 · Claude Code · NAS 배포 analytics_20261210_085941 + NAS 가이드 54826cad 적용
 - 상태: 완료 (NAS 175422 → 085941 FORWARD, 10:11:20). 대표 승인 "코드·가이드 함께 반영"
 - NAS DB 백업 `backups/analytics_nas_db_pre_085941_deploy_20261210_090348.dump`(440,794,105B, sha256 1f2b0ba9…, 목차 표 데이터 105 = 실제 표 105)
