@@ -77,17 +77,18 @@
                                                         "runtimeTag":  "analytics_20261210_150033"
                                                     },
                                           "nas":  {
-                                                      "sha256":  "54826cad6718bcbe5b470c75bc23cdfb67609cfad3569093ab570c2c482d36b8",
-                                                      "runtimeTag":  "analytics_20261210_085941",
+                                                      "sha256":  "a39c6f2ee6d8cd7539a6480bde3c8bfd679eed460c05df7cfeeacf37d0a95dd9",
+                                                      "runtimeTag":  "analytics_20261210_150033",
                                                       "approvedAt":  "2026-12-10",
-                                                      "approvalEvidence":  "Owner chose '코드·가이드 함께 반영' in the Claude Code conversation on 2026-12-10 (NAS deploy of code and guide together)",
-                                                      "currentState":  "APPLIED_NAS_DEPLOY_20261210_101120",
+                                                      "approvalEvidence":  "Owner said 'NAS 배포 진행' in the Claude Code conversation on 2026-12-10 after the local rebuild of OPC-20261210-CONFLICTS (code and guide a39c6f2e together)",
+                                                      "currentState":  "APPLIED_NAS_DEPLOY_20261210_151844",
                                                       "lastConfirmed":  "2026-12-10",
                                                       "previous":  {
-                                                          "sha256":  "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106",
-                                                          "runtimeTag":  "analytics_20261106_092758",
+                                                          "sha256":  "54826cad6718bcbe5b470c75bc23cdfb67609cfad3569093ab570c2c482d36b8",
+                                                          "runtimeTag":  "analytics_20261210_133006",
                                                           "lastConfirmed":  "2026-12-10",
-                                                          "nasBackupCopy":  "policy/official_usage_guide_v2.20261110_06061354.json"
+                                                          "nasBackupCopy":  "policy/official_usage_guide_v2.20261210_54826cad.json",
+                                                          "archivedPrevious":  {"sha256": "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106", "runtimeTag": "analytics_20261106_092758", "nasBackupCopy": "policy/official_usage_guide_v2.20261110_06061354.json"}
                                                       }
                                                   }
                                       },

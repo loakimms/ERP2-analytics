@@ -4,6 +4,15 @@
 기존 항목은 지우거나 고치지 않는다. 300줄을 넘으면 오래된 달을 `archive/YYYY-MM.md`로 옮긴다.
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
+
+## 2026-12-10 15:25 · Claude Code · NAS 배포 analytics_20261210_150033 + NAS 가이드 a39c6f2e 적용 (OPC-20261210-CONFLICTS)
+- 상태: 완료 (NAS 133006 → 150033 FORWARD, 15:18:44). 대표 승인 "NAS 배포 진행"
+- 사전 확인: 실행 중 수집 없음(최근 토글 수집 13:52 SUCCESS)
+- NAS DB 백업 `backups/analytics_nas_db_pre_150033_deploy_20261210_150340.dump`(442,094,069B, sha256 92fa3ecd…, 표 데이터 105 = 실제 표 105, 답글 지식 승인 0건)
+- NAS 승인 가이드 교체: `policy/official_usage_guide_v2.json` 54826cad → a39c6f2e(444). 옛 파일 `policy/official_usage_guide_v2.20261210_54826cad.json`로 보관. canonical `applied.nas` 갱신(이전 값 `previous`에 보존), 런타임 폴더 governance에 canonical 기록·가이드 사본 동기화
+- `canonical/main` 빨리감기 99eacef → 7bb430c(origin 푸시). `-LocalRelease -VerifyOnly` PASS → 실제 배포 exit 0, 기록 `releases\_nas_deploys\analytics_20261210_150033__20261210_151844.json`
+- 비교: CODE MATCH · POLICY MATCH · IMAGE MATCH → FULL MATCH. NAS api 안에서 가이드 a39c6f2e, 공식 비율 3:7 포함, `opc5:*` 11개 확인
+- 되돌리기: 이전 이미지 133006(배포 도구 복구) + 옛 가이드 사본 54826cad로 교체
 ## 2026-12-10 15:05 · Claude Code · 충돌 지식 대표 결정 OPC-20261210-CONFLICTS 가이드 반영과 로컬 재빌드
 - 대표 답변 Q1~Q6 원문을 가이드 새 출처 `operator_confirmed_owner_decisions_20261210_conflicts`에 그대로 기록(sha256 46b63357…). 질문·반영표: `docs/sujata-ai-knowledge/OWNER_DECISION_QUESTIONS_CONFLICT_20261210.md`
 - 새 확정 항목 11개(`opc5:*`): 3:7 비율, 브라운 단독·검은머리·검정 불가 결과색, 3시간 상한, 펌 2~3주·레드 후 브라운 당일/다음 날·재염색 2~6주, 패치 테스트 48시간, 패치 테스트 제공·알레르기 미개봉 반품, 남은 반죽 냉동·실온 해동
