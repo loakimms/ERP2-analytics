@@ -4,6 +4,15 @@
 기존 항목은 지우거나 고치지 않는다. 300줄을 넘으면 오래된 달을 `archive/YYYY-MM.md`로 옮긴다.
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
+## 2026-12-10 15:05 · Claude Code · 충돌 지식 대표 결정 OPC-20261210-CONFLICTS 가이드 반영과 로컬 재빌드
+- 대표 답변 Q1~Q6 원문을 가이드 새 출처 `operator_confirmed_owner_decisions_20261210_conflicts`에 그대로 기록(sha256 46b63357…). 질문·반영표: `docs/sujata-ai-knowledge/OWNER_DECISION_QUESTIONS_CONFLICT_20261210.md`
+- 새 확정 항목 11개(`opc5:*`): 3:7 비율, 브라운 단독·검은머리·검정 불가 결과색, 3시간 상한, 펌 2~3주·레드 후 브라운 당일/다음 날·재염색 2~6주, 패치 테스트 48시간, 패치 테스트 제공·알레르기 미개봉 반품, 남은 반죽 냉동·실온 해동
+- `opc4:storage:red-aging-time` 보류 해제(실온 1~3시간·냉장 8~12시간 권장). 허가 문서 주의사항(혼합액 밀폐 보존 금지)과 다름을 알린 뒤 대표 결정. 옛 `opc3:storage:*` 숙성·남은 반죽 항목은 보류로 남김
+- 작성 기준 HV04·HV15·HV17 개정(옛 문장 archivedTexts 보존). 답글 생성: 공식 비율에 3:7, 주제 interval·service 추가, 결과색 항목 연결, AI 점검의 '남은 반죽 보관 안내' HOLD를 '가이드에 없는 보관 방법'으로 좁힘
+- 가이드 54826cad → a39c6f2e(사본 `governance/guide_releases/official_usage_guide_v2/a39c6f2ee6d8cd75.json`, canonical applied.local 갱신). NAS 가이드는 54826cad 그대로
+- 시험: 생성·지식 사실 245 OK, 답글 전체 690 중 687 OK(실패 3건은 네트워크 차단 컨테이너의 CDP 백필 시험, 기존과 같음)
+- 커밋 e78ce22(푸시). 로컬 이미지 analytics_20261210_150033(후보 150020, 변경 4파일), 컨테이너 가이드 sha a39c6f2e 확인. NAS 미반영
+
 
 ## 2026-12-10 13:55 · Claude Code · 지식 화면 참고용 문구 정리 + NAS 배포 analytics_20261210_133006
 - 대표 요청 "문구 수정": NAS 화면에 남아 있던 옛 승인 안내 문구가 제외 안내와 맞지 않았음
