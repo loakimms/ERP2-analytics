@@ -5,6 +5,16 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 10:15 · Claude Code · NAS 배포 analytics_20261210_085941 + NAS 가이드 54826cad 적용
+- 상태: 완료 (NAS 175422 → 085941 FORWARD, 10:11:20). 대표 승인 "코드·가이드 함께 반영"
+- NAS DB 백업 `backups/analytics_nas_db_pre_085941_deploy_20261210_090348.dump`(440,794,105B, sha256 1f2b0ba9…, 목차 표 데이터 105 = 실제 표 105)
+- NAS 승인 가이드 교체: `policy/official_usage_guide_v2.json` 06061354 → 54826cad(444). 옛 파일 `policy/official_usage_guide_v2.20261110_06061354.json`로 보관. canonical `applied.nas` 갱신(이전 값 `previous`에 보존)
+- `canonical/main` 빨리감기 49ba2da → a116902(origin 푸시). 런타임 폴더 governance에 canonical 기록·가이드 사본 동기화(이전 기록 scratchpad 보관)
+- `-LocalRelease -VerifyOnly` PASS → 실제 배포 exit 0, 기록 `releases\_nas_deploys\analytics_20261210_085941__20261210_101120.json`. NAS api 가이드 읽기 전용 연결 54826cad 확인
+- 비교: CODE MATCH · POLICY MATCH · IMAGE MATCH → FULL MATCH
+- 함께 반영: 같은 브랜치 다른 에이전트의 Cafe24 매출 변경(ef3ef2e 등)
+- 되돌리기: 이전 이미지 175422·lock·compose(배포 도구 복구) + 옛 가이드 사본으로 교체
+
 ## 2026-12-10 09:01 · Claude Code · 임산부 안내 문구 확정(HV14 수정)과 로컬 재빌드
 - 대표 결정(OPC-20261210-FACTS 5~6행): 식물성 원료 100%라 임산부 사용 문제없음, 답글 문구 1번 선택
 - `opc4:caution:pregnancy` 확정. HV14: 고객이 임신·수유를 먼저 말하거나 물었을 때만 이 문장으로, 패치 테스트 필수, 단정 표현 금지

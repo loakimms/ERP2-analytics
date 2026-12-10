@@ -77,7 +77,8 @@
                                                       "runtimeTag":  "analytics_20261210_085941",
                                                       "approvedAt":  "2026-12-10",
                                                       "approvalEvidence":  "Owner chose '코드·가이드 함께 반영' in the Claude Code conversation on 2026-12-10 (NAS deploy of code and guide together)",
-                                                      "currentState":  "PENDING_NAS_DEPLOY",
+                                                      "currentState":  "APPLIED_NAS_DEPLOY_20261210_101120",
+                                                      "lastConfirmed":  "2026-12-10",
                                                       "previous":  {
                                                           "sha256":  "06061354ddb3e18ee6ff2ac990086115d2221ccc2013dfaa787a47577b127106",
                                                           "runtimeTag":  "analytics_20261106_092758",
