@@ -4,6 +4,15 @@
 기존 항목은 지우거나 고치지 않는다. 300줄을 넘으면 오래된 달을 `archive/YYYY-MM.md`로 옮긴다.
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
+
+## 2026-12-10 16:20 · Claude Code · NAS 배포 analytics_20261210_160256 (지식 화면 재구성)
+- 상태: 완료 (NAS 150033 → 160256 FORWARD, 16:12:38). 대표 승인 "NAS 배포 진행"
+- 사전 확인: 최근 2시간 수집 실행 없음. NAS DB 백업 `backups/analytics_nas_db_pre_160256_deploy_20261210_160555.dump`(442,094,069B, sha256 4b78ed26…, 표 데이터 105 = 실제 표 105, 답글 지식 승인 0건)
+- 가이드는 바뀌지 않음(a39c6f2e). `canonical/main` 빨리감기 7bb430c → 9c1f3ad(origin 푸시)
+- `-LocalRelease -VerifyOnly` PASS → 실제 배포 exit 0, 기록 `releases\_nas_deploys\analytics_20261210_160256__20261210_161238.json`
+- 비교: CODE MATCH · POLICY MATCH · IMAGE MATCH → FULL MATCH
+- NAS 화면 확인(브라우저 창, 로그인 상태): 확정 지식 92(주제 9개), 보류 2, 충돌 주제 카드 7개(6개 결정됨, 교환·반품 결정 불필요, "모든 주제가 정리됐습니다"), 답글·Q&A 자료는 접힘
+- 되돌리기: 이전 이미지 150033(배포 도구 복구)
 ## 2026-12-10 16:05 · Claude Code · 지식 화면 재구성: 확정 지식 목록·충돌 주제 결정 카드·답글 자료 접기
 - 대표 지시 "다음 진행"(OPC-20261210-CONFLICTS 반영 뒤 화면 정리)
 - 새 API `GET /reviews/reply-knowledge/simple-review/inbox/overview`(읽기 전용, `api/review_reply_knowledge_confirmed.py`): 답글 AI가 실제로 읽는 가이드 항목 92개를 주제 9개로 묶어 출처(공식 사용가이드/대표 결정 기록 번호)와 함께, 보류 항목 2개, 충돌 주제 7개별 묶음·근거 답글 수와 결정 기록
