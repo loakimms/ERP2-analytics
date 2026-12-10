@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-10 17:58 · Claude Code · NAS 배포 analytics_20261210_173303 (대표 답글 규칙 HV19~HV21)
+- 사용자 승인: "NAS 배포 진행"
+- NAS DB 백업 `backups/analytics_nas_db_pre_173303_deploy_20261210_173824.dump`(105/105 표)
+- NAS 가이드 a39c6f2e → 40b0332b 교체(옛 파일 `policy/official_usage_guide_v2.20261210_a39c6f2e.json` 보존)
+- canonical/main 9c1f3ad → 13e8175. VerifyOnly PASS 후 배포, 기록 `releases/_nas_deploys/analytics_20261210_173303__20261210_175303.json`
+- 로컬·NAS 비교 FULL MATCH(CODE ef70f2ff, POLICY 40b0332b, IMAGE 층 일치)
+- 시험 초안 10번(naver_review:5124707979) NAS에서 다시 생성: 리콜 언급 없이 "불편을 드려 죄송합니다"로 작성, 코드 검사 차단·경고 없음. 상태 generated(승인·게시 안 함)
+- 매일 자동 초안 생성(schedule_enabled=f), 자동 승인·게시는 그대로 꺼져 있음
+
 ## 2026-12-10 17:35 · Claude Code · 대표 답글 규칙 OPC-20261210-REPLY-RULES 반영과 로컬 재빌드
 - 시험 초안 검토에서 나온 대표 결정 3줄을 원문 그대로 작성 기준 개정 기록에 남김(sha256 27c82c49…)
   - HV19: 리콜·회수·판매 중지는 답글에 언급하지 않고 "불편을 드려서 죄송합니다" 정도로 사과. 코드 검사 `RECALL_MENTION`(차단) 추가
