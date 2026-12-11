@@ -1360,6 +1360,30 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
         self.assertTrue(body["items"][0]["generated_now"])
         self.assertTrue(mp.called)
 
+    def test_generate_review_reply_draft_batch_loads_knowledge_corpus_once(self) -> None:
+        for i in range(3):
+            self._insert_review(
+                review_key=f"naver_review:batch-once-{i}",
+                product_url=f"https://smartstore.naver.com/testmall/products/30{i}",
+                review_text="잘 쓰고 있어요.",
+            )
+
+        class FakeResp:
+            status_code = 200
+            text = "{}"
+
+            def json(self):
+                return {"choices": [{"message": {"role": "assistant", "content": "안녕하세요 고객님, 소중한 후기 감사합니다."}}], "model": "gpt-test"}
+
+        real = main._load_review_reply_knowledge_corpus
+        with patch("main._get_api_setting", return_value="sk-test"), patch("main.requests.post", return_value=FakeResp()), patch(
+            "main._load_review_reply_knowledge_corpus", side_effect=real
+        ) as loader:
+            resp = self.client.post("/reviews/reply-drafts/generate-batch", json={"max_items": 10, "model": "gpt-4o-mini"})
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+        self.assertEqual(resp.json()["generated"], 3)
+        self.assertEqual(loader.call_count, 1)
+
     def test_generate_review_reply_draft_batch_can_reuse_existing_draft(self) -> None:
         review_key = self._insert_review(
             review_key="naver_review:batch-reuse",

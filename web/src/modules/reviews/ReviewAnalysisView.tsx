@@ -561,6 +561,12 @@ function formatBulkStageProgressMessage(label: string, data: ReviewReplyBulkStag
 	return `${label} ${stateLabel}: 처리 ${data.processed}건, 성공 ${data.succeeded}건, 실패 ${data.failed}건, 스킵 ${data.skipped}건`;
 }
 
+
+/** Skipped rows in a generate-batch response, minus the drafts this run already made (they are skipped as existing). */
+export function batchSkippedBeforeRun(data: { skipped_existing?: number; skipped_replied?: number }, madeEarlierInRun: number): number {
+	return Math.max(0, Number(data.skipped_existing || 0) - madeEarlierInRun) + Number(data.skipped_replied || 0);
+}
+
 export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAnalysisPath }: Props): JSX.Element {
 	const auth = useMaybeAuth();
 	const [pageTab, setPageTab] = useState<'workbench' | 'knowledge'>('workbench');
@@ -1126,9 +1132,11 @@ export function ReviewAnalysisView({ apiBaseUrl, onNavigate = navigateToReviewAn
 					style_controls: styleLevel === 6 ? customControls : undefined,
 				});
 				const data = res.data as ReviewReplyDraftBatchGenerateResponse;
+				// Every request rescans the range from the start, so its skip counts already cover the earlier requests and
+				// include the drafts made earlier in this run. Archived: totalSkipped += skipped_existing + skipped_replied.
+				totalSkipped = batchSkippedBeforeRun(data, totalGenerated);
 				totalGenerated += Number(data.generated || 0);
 				totalReused += Number(data.reused || 0);
-				totalSkipped += Number(data.skipped_existing || 0) + Number(data.skipped_replied || 0);
 				setActionMessage(
 					`초안 생성 진행 중: 신규 ${totalGenerated}건, 재사용 ${totalReused}건, 기존/답글존재 스킵 ${totalSkipped}건`,
 				);

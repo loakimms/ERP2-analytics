@@ -29894,6 +29894,9 @@ def generate_review_reply_draft_batch(
     )
     style_corpus_rows = _build_review_reply_style_corpus(db, product_url=(product_url or None), limit=1500)
     style_profiles = build_style_profiles(style_corpus_rows)
+    # Each new draft changes the corpus cache key, so without a preload every draft rebuilt the whole corpus (~19 s on NAS).
+    knowledge_items: list[dict] | None = None
+    knowledge_loaded = False
 
     out_items: list[ReviewReplyDraftResponse] = []
     processed = 0
@@ -29983,6 +29986,9 @@ def generate_review_reply_draft_batch(
                 skipped_existing += 1
                 continue
 
+            if not knowledge_loaded:
+                knowledge_items = _load_review_reply_knowledge_items_once(db)
+                knowledge_loaded = True
             item = _generate_review_reply_draft_for_row(
                 db,
                 review_row=review_row,
@@ -29992,6 +29998,7 @@ def generate_review_reply_draft_batch(
                 style_controls=req.style_controls,
                 style_corpus_rows=style_corpus_rows,
                 style_profiles=style_profiles,
+                knowledge_items=knowledge_items,
             )
             out_items.append(item)
             processed += 1
