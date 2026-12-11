@@ -370,6 +370,44 @@ export type MenuSyncReceipt = { synced_at: string; date_from?: string | null; da
 
 export const MENU_SYNC_COMPLETE_TITLE = '수집 완료 (NAS 동기화)';
 
+export type PendingCollectionDates = {
+	missing_segments?: Array<[string, string]> | string[][] | null;
+	missing_dates_by_table?: Record<string, string[] | null> | null;
+};
+
+/**
+ * 2026-12-11: a data-only runtime (local) cannot see the NAS collector's own evidence such as
+ * "SearchAd returned 0 rows, normal". Today's menu sync compared this task's dates with the NAS and
+ * left no difference, so a date it covered that still looks missing here is missing on the NAS
+ * collector's terms too, not a sync gap. Returns true only when every missing date lies inside the
+ * receipt's range. Use this only on a data-only runtime; a collecting server keeps its own judgment.
+ */
+export function pendingCoveredByMenuSync(pending?: PendingCollectionDates | null, receipt?: MenuSyncReceipt | null): boolean {
+	if (!pending || !receipt) return false;
+	const from = String(receipt.date_from || '').trim();
+	const to = String(receipt.date_to || '').trim();
+	if (!from || !to) return false;
+	const dates = new Set<string>();
+	for (const segment of pending.missing_segments || []) {
+		const start = String(segment?.[0] || '').trim();
+		const end = String(segment?.[1] || segment?.[0] || '').trim();
+		if (start) dates.add(start);
+		if (end) dates.add(end);
+	}
+	for (const values of Object.values(pending.missing_dates_by_table || {})) {
+		for (const value of values || []) {
+			const day = String(value || '').trim();
+			if (day) dates.add(day);
+		}
+	}
+	if (dates.size === 0) return false;
+	// Segment ends bound every date inside them, so checking the ends is enough.
+	for (const day of dates) {
+		if (day < from || day > to) return false;
+	}
+	return true;
+}
+
 /** Job timestamps from the API are naive UTC (`datetime.utcnow().isoformat()`); treat a missing zone as UTC. */
 export function parseApiUtcMs(value?: string | null): number {
 	const raw = String(value || '').trim();

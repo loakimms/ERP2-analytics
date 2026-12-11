@@ -4,6 +4,7 @@ import { useMaybeAuth } from '../auth/AuthProvider';
 import { REQUIRED_HOST_AGENT_MANAGE_NO, REQUIRED_HOST_AGENT_VERSION } from '../hostAgentRelease';
 import { assertHostAgentUpdateAllowed, HOST_AGENT_ORIGIN as CONFIGURED_HOST_AGENT_ORIGIN } from '../hostAgentConfig';
 import { assertNasAccessAllowed } from '../analyticsApiConfig';
+import { widenStartForPurchaseKeywordLag } from './menuSyncRange';
 
 const HOST_AGENT_ORIGIN = CONFIGURED_HOST_AGENT_ORIGIN;
 const HOST_AGENT_START_PROTOCOL_URL = 'erp2-analytics-host-agent://start';
@@ -1178,7 +1179,10 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 
 	const runHostDbReconcile = async (resumeFrom?: string): Promise<void> => {
 		if (!validateSelection()) return;
-		const runFrom = requiresDateScope ? resumeFrom || dateFrom : '';
+		// 2026-12-11: 구매키워드(D-2)가 포함되면 시작일을 D-2까지 넓힌다. 이어받기(resumeFrom)는 그대로 둔다.
+		const chosenFrom = requiresDateScope ? resumeFrom || dateFrom : '';
+		const runFrom = requiresDateScope && !resumeFrom ? widenStartForPurchaseKeywordLag(selectedIds, chosenFrom, todayDateInputValue()) : chosenFrom;
+		const widenedForPurchase = Boolean(runFrom && chosenFrom && runFrom !== chosenFrom);
 		const runTo = requiresDateScope ? dateTo : '';
 		const totalDays = requiresDateScope ? daysInclusive(runFrom, runTo) : 0;
 		setHostReconcileLoading(true);
@@ -1187,6 +1191,9 @@ export function MenuSyncView({ apiBaseUrl }: { apiBaseUrl: string }): JSX.Elemen
 		setHostResult(null);
 		setReconcileProgress(null);
 		setHostRunSteps([
+			...(widenedForPurchase
+				? [`0) 구매키워드는 이틀 전 날짜까지만 나오므로 시작일을 ${chosenFrom}에서 ${runFrom}로 넓혀 동기화합니다.`]
+				: []),
 			totalDays > MENU_SYNC_WINDOW_DAYS
 				? `1) ${totalDays}일 기간을 최대 ${MENU_SYNC_WINDOW_DAYS}일 구간 ${Math.ceil(totalDays / MENU_SYNC_WINDOW_DAYS)}개로 나눠 순서대로 처리합니다.`
 				: '1) 선택 기간을 한 구간으로 처리합니다.',

@@ -38,6 +38,8 @@ TABLE_TO_COLLECTION_TASKS: dict[str, tuple[str, ...]] = {
     "naver_review_raw": ("reviews_collect", "review_reply_backfill"),
     "naver_review_reply_raw": ("review_reply_backfill",),
     "commerce_qna_raw": ("qna_collect",),
+    # 2026-12-11: keyword volume refreshes travel through product_tracking sync (newer rows only).
+    "tracked_product_manual_keyword": ("keyword_volumes_daily",),
 }
 
 # Run mode of the synthetic collection_job_run rows older releases wrote after a menu sync import.

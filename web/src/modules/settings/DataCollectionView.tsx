@@ -33,6 +33,7 @@ import {
 	DATA_PRESENT_COMPLETE_TITLE,
 	MENU_SYNC_COMPLETE_TITLE,
 	menuSyncCompletion,
+	pendingCoveredByMenuSync,
 	type MenuSyncReceipt,
 } from './dataCollectionStatus';
 import {
@@ -2900,7 +2901,9 @@ export function DataCollectionView(props: { apiBaseUrl: string }): JSX.Element {
 		const savedDateSummary = formatSavedByDate(latest);
 		const purchaseQueryBasisRows = formatPurchaseQueryBasisRows(task, latest);
 		const purchaseQueryBasisPending = formatPurchaseQueryBasisPending(task);
-		const basePendingCollectionSummary = formatPendingCollection(task);
+		// 2026-12-11: 로컬(직접 수집하지 않는 환경)에서는 오늘 메뉴 동기화가 NAS와 비교한 날짜를 거짓 '누락'으로 보지 않는다.
+		const pendingSyncedWithNas = accessMode === 'local' && pendingCoveredByMenuSync(task.pending_collection, task.menu_sync_receipt);
+		const basePendingCollectionSummary = pendingSyncedWithNas ? null : formatPendingCollection(task);
 		const pendingCollectionSummary =
 			basePendingCollectionSummary && purchaseQueryBasisPending
 				? `${basePendingCollectionSummary} (${purchaseQueryBasisPending})`

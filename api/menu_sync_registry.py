@@ -358,7 +358,10 @@ def import_menu_sync_bundle(
             missing = [name for name in tracking_required_files() if name not in entries]
             if missing:
                 raise ValueError(f"missing_required_file:{missing[0]}")
-            imported_tables.extend(import_product_tracking_bundle(db, entries))
+            # 2026-12-11: only a non-operational receiver (local) takes newer keyword volumes; the NAS keeps its own.
+            imported_tables.extend(
+                import_product_tracking_bundle(db, entries, update_newer_keyword_volumes=not protect_operational)
+            )
         elif menu_id in _COLLECTION_MENU_IDS:
             unsupported = collection_sync_unsupported_tables(menu_id, manifest)
             unsupported_files = {f"menus/{menu_id}/{name}.json" for name in unsupported}

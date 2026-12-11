@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -318,7 +318,56 @@ def _insert_missing_reference_rows(
     return inserted
 
 
-def import_product_tracking_bundle(db: Session, entries: dict[str, bytes]) -> list[MenuSyncTableSummary]:
+# 2026-12-11: keyword monthly volume is refreshed daily on the collecting side (keyword_volumes_daily).
+# Insert-only sync never carried the refresh, so a data-only runtime always looked "not collected today".
+# For this table only, an existing row takes the incoming volume columns when the incoming row is newer.
+_NEWER_WINS_TABLE = "tracked_product_manual_keyword"
+_NEWER_WINS_COLUMNS = ("monthly_search_volume", "monthly_search_volume_label", "is_active", "updated_at")
+
+
+def _as_utc(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _update_newer_reference_rows(
+    db: Session,
+    model: Any,
+    rows: list[dict[str, Any]],
+    key_fields: tuple[str, ...],
+    columns: tuple[str, ...],
+) -> int:
+    if not rows:
+        return 0
+    column_map = {column.name: column for column in model.__table__.columns}
+    incoming: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for item in rows:
+        key = tuple(coerce_value(column_map[field], item.get(field)) for field in key_fields)
+        incoming[key] = item
+    updated = 0
+    for existing in db.query(model).all():
+        key = tuple(getattr(existing, field) for field in key_fields)
+        item = incoming.get(key)
+        if item is None or "updated_at" not in item:
+            continue
+        incoming_at = _as_utc(coerce_value(column_map["updated_at"], item.get("updated_at")))
+        current_at = _as_utc(getattr(existing, "updated_at", None))
+        if incoming_at is None or (current_at is not None and incoming_at <= current_at):
+            continue
+        for name in columns:
+            if name in item:
+                setattr(existing, name, coerce_value(column_map[name], item.get(name)))
+        updated += 1
+    return updated
+
+
+def import_product_tracking_bundle(
+    db: Session,
+    entries: dict[str, bytes],
+    *,
+    update_newer_keyword_volumes: bool = False,
+) -> list[MenuSyncTableSummary]:
     required = set(tracking_required_files())
     missing = [name for name in required if name not in entries]
     if missing:
@@ -330,11 +379,15 @@ def import_product_tracking_bundle(db: Session, entries: dict[str, bytes]) -> li
     for table_name, model, key_fields, ignored in _REFERENCE_TABLES:
         file_name = f"{_FILE_PREFIX}/{table_name}.json"
         rows = decoded[file_name]
+        # Update first: rows inserted below are new and need no update.
+        updated_count = 0
+        if update_newer_keyword_volumes and table_name == _NEWER_WINS_TABLE:
+            updated_count = _update_newer_reference_rows(db, model, rows, key_fields, _NEWER_WINS_COLUMNS)
         row_count = _insert_missing_reference_rows(db, model, rows, key_fields, ignore_columns=ignored)
         summaries.append(
             MenuSyncTableSummary(
-                table_name=table_name, file_name=file_name, row_count=row_count,
-                inserted_row_count=row_count, updated_row_count=0, deleted_row_count=0,
+                table_name=table_name, file_name=file_name, row_count=row_count + updated_count,
+                inserted_row_count=row_count, updated_row_count=updated_count, deleted_row_count=0,
             )
         )
 

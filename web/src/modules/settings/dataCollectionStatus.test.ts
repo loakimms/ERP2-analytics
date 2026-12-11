@@ -9,6 +9,7 @@ import {
 	DATA_PRESENT_COMPLETE_TITLE,
 	MENU_SYNC_COMPLETE_TITLE,
 	menuSyncCompletion,
+	pendingCoveredByMenuSync,
 	parseApiUtcMs,
 	summarizeCollectionDashboard,
 	UNIFIED_STATE_TONE,
@@ -476,5 +477,34 @@ describe('summarizeCollectionDashboard', () => {
 		const sum = (k: 'api' | 'cdp') => d.byRuntime[k].done + d.byRuntime[k].running + d.byRuntime[k].attention + d.byRuntime[k].failed + d.byRuntime[k].other;
 		expect(sum('api')).toBe(d.byRuntime.api.total);
 		expect(sum('cdp')).toBe(d.byRuntime.cdp.total);
+	});
+});
+
+describe('pendingCoveredByMenuSync (2026-12-11 로컬 거짓 누락)', () => {
+	const receipt = { synced_at: '2026-12-11T00:49:08Z', date_from: '2026-12-10', date_to: '2026-12-11', rows_written: 29 };
+
+	it('누락 날짜가 모두 오늘 동기화 범위 안이면 true', () => {
+		expect(
+			pendingCoveredByMenuSync(
+				{ missing_segments: [['2026-12-10', '2026-12-10']], missing_dates_by_table: { naver_ad_searchword_daily: ['2026-12-10'] } },
+				receipt,
+			),
+		).toBe(true);
+	});
+
+	it('범위 밖 날짜가 하나라도 있으면 false (구매키워드 12-09)', () => {
+		expect(
+			pendingCoveredByMenuSync(
+				{ missing_segments: [['2026-12-09', '2026-12-09']], missing_dates_by_table: { naver_smartstore_search_query_daily: ['2026-12-09'] } },
+				receipt,
+			),
+		).toBe(false);
+		expect(pendingCoveredByMenuSync({ missing_segments: [['2026-12-09', '2026-12-10']] }, receipt)).toBe(false);
+	});
+
+	it('동기화 기록이나 누락 날짜가 없으면 false', () => {
+		expect(pendingCoveredByMenuSync({ missing_segments: [['2026-12-10', '2026-12-10']] }, null)).toBe(false);
+		expect(pendingCoveredByMenuSync(null, receipt)).toBe(false);
+		expect(pendingCoveredByMenuSync({ missing_segments: [] }, receipt)).toBe(false);
 	});
 });
