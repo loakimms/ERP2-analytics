@@ -5,6 +5,14 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-11 14:30 · Claude Code · 11-23 쿠팡 Wing 재다운로드 점검 — 옵션 1개 수치 달라 보류 (NAS 운영 DB 변경 없음)
+- Owner 결정: 쿠팡 11-23은 "Wing에서 다시 받기". Owner가 14:13에 받은 파일(sha 104abdc0…, 43행)을 NAS API 컨테이너에서 점검
+- 점검 도구: `scripts/channel_split_reexport_one_day.py` 추가(기본은 점검만, `--apply` 때 `sales_channel_split.backfill_coupang_reexport_rows`로 저장. 기존 집계 표는 쓰지 않음)
+- 결과 CHECK_HOLD: 0이 아닌 옵션 17개는 같은 집합이고 16개는 다섯 지표가 같음. 옵션 1개(끝자리 0871, 로켓그로스)만 주문·수량 25→26, 금액 650,000→676,000(+26,000). 파일 합계 2,172,510 vs 기존 2,146,510. 나머지 26행은 모두 0인 옵션
+- 해석: 11-23 수집 뒤 Wing 쪽 값이 1건 늘어남. 재다운로드 관문(옵션 지표 전부 일치)을 통과하지 못해 저장 안 함. 백업도 받지 않음. 스마트스토어 11-23도 실행 안 함(ERP가 날짜 전체를 보류하므로 함께 처리)
+- 판매방식은 파일·기존 정확 일치 행 모두 옵션마다 하나로 같음(로켓그로스·판매자배송)
+- 남은 선택(Owner): ① 기존 합계 2,146,510 유지 + 판매방식만 이 파일에서 가져와 분류(11-17·20·21과 같은 NAS 값 보존 방식, 코드 허용 날짜 추가·재배포 필요) ② Wing 최신값 2,172,510으로 11-23 기존 합계를 다시 올림(업로드 경로, 코드 변경 없음, ERP 금액이 바뀜)
+
 ## 2026-12-11 14:40 · Claude Code · 11-23 판매처 분리 재계산 조사 — 쿠팡 원본 파일 없음으로 운영 DB 변경 전 중단 (NAS 읽기 전용)
 - 요청(ERP 세션): NAS `sales_channel_sku_daily` 2026-11-23 commerce_orders·coupang_wing 행을 만들어 `/erp/v1/channel-sales-check` 11-23을 MATCH로
 - 원인 확인: 11-23 쿠팡 업로드(2026-11-23 22:01 UTC, 파일 `SELLER_INSIGHTS_VENDOR_ITEM_METRICS_(0) (9).xlsx`, sha 0e1ccc2a…)는 판매처 분리 스키마 적용 전이라 기존 집계만 저장. 소급 경로는 11-01~22 고정(`channel_split_wing_package.EXPECTED` 387일, `channel_split_coupang_reconcile.ALLOWED` 11-16~22), 매일 경로는 11-24부터 → 11-23 누락
