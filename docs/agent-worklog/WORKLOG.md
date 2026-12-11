@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-11 14:40 · Claude Code · 11-23 판매처 분리 재계산 조사 — 쿠팡 원본 파일 없음으로 운영 DB 변경 전 중단 (NAS 읽기 전용)
+- 요청(ERP 세션): NAS `sales_channel_sku_daily` 2026-11-23 commerce_orders·coupang_wing 행을 만들어 `/erp/v1/channel-sales-check` 11-23을 MATCH로
+- 원인 확인: 11-23 쿠팡 업로드(2026-11-23 22:01 UTC, 파일 `SELLER_INSIGHTS_VENDOR_ITEM_METRICS_(0) (9).xlsx`, sha 0e1ccc2a…)는 판매처 분리 스키마 적용 전이라 기존 집계만 저장. 소급 경로는 11-01~22 고정(`channel_split_wing_package.EXPECTED` 387일, `channel_split_coupang_reconcile.ALLOWED` 11-16~22), 매일 경로는 11-24부터 → 11-23 누락
+- NAS 현황(읽기): 기존 집계 11-23 commerce 5행 20건 532,000 / coupang 17행 2,146,510. 분리 행 0, 주문 상세 0(원본 20건). 11-22·11-24는 분리 행이 기존 집계와 합계 일치
+- 스마트스토어: `channel_split_backfill.py smartstore --date-from 2026-11-23 --date-to 2026-11-23` 모의 실행 DRY_RUN_READY(상세 조회 20건, 1회 호출). 실행 시 `CHANNEL_SPLIT_BACKFILL_APPROVAL_ID` 필요
+- 쿠팡: (9).xlsx가 PC(C:\Users·D:\ 전체)·NAS(/volume1, 스냅샷, 387일·7일 패키지) 어디에도 없음(호스트 에이전트는 다운로드 폴더에서 바로 올리고 보관하지 않음). 정확 일치 경로 불가
+  - 참고: 11-23 쿠팡 17개 옵션은 모두 기존 EXACT_SOURCE_MATCH 행에서 판매방식이 하나로 확정됨(로켓그로스 13, 판매자배송 4). 11-22와 같은 NAS_SNAPSHOT_OPTION_CLASSIFIED 방식이면 계산 가능하나 코드상 11-22만 허용이라 Owner 결정과 코드 변경·재배포 필요
+- 운영 DB 변경 없음, 백업 안 받음(변경 전 중단). 선택지: ① Wing에서 11-23 파일 재다운로드 → 재다운로드 경로(REEXPORT_METRICS_MATCH, 옵션 지표 일치 검사) ② Owner 결정으로 11-23 스냅샷 분류 허용(코드 변경·재배포). 둘 다 스마트스토어와 함께 실행
+
 ## 2026-12-11 14:00 · Claude Code · 일괄 AI 검증·재검증 병렬 처리(로컬)
 - 증상(NAS): "AI 보류/불가 재검증"이 시작 후 약 2분 46초 동안 0건으로 보이고 이후에도 느림
 - 측정(NAS, 저장 없음): 대상 고르기 4초, AI 검증 8건 묶음당 11~45초(대부분 검증 모델 응답 대기), DB·규칙 검사 1초 미만. 묶음을 하나씩 차례로 보내는 것이 병목. 첫 묶음 2분 46초는 기록이 없어 원인 미확정(응답 지연 또는 120초 제한 후 재요청 추정)
