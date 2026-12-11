@@ -608,6 +608,49 @@ class BulkSubmitGateDbTest(_DbTestBase):
             self.assertIsNotNone(rev)
             self.assertTrue(str(rev.source).startswith("ai_review_v1:PASS:"))
 
+    def test_bulk_stage_ai_review_runs_batches_in_parallel(self) -> None:
+        import threading
+        import time as _time
+
+        ids = []
+        for i in range(20):
+            key = self._review(f"stage-par-{i}")
+            self._draft(f"d-stage-par-{i}", key, status="generated")
+            ids.append(f"d-stage-par-{i}")
+        active = {"now": 0, "max": 0}
+        lock = threading.Lock()
+
+        def fake_review_many(db, items):
+            with lock:
+                active["now"] += 1
+                active["max"] = max(active["max"], active["now"])
+            _time.sleep(0.3)
+            with lock:
+                active["now"] -= 1
+            return {str(it["draft_id"]): {"verdict": v3.AI_REVIEW_PASS, "codes": [], "reason": "ok", "model": "t"} for it in items}
+
+        saved: list[dict] = []
+        with patch("main._review_reply_ai_review_many", side_effect=fake_review_many), patch(
+            "main._save_review_reply_bulk_stage_job_state", side_effect=lambda **kw: saved.append(kw)
+        ), patch("main._is_review_reply_bulk_stage_cancel_requested", return_value=False), patch(
+            "main.REVIEW_REPLY_AI_REVIEW_BATCH_SIZE", 8
+        ), patch("main.REVIEW_REPLY_AI_REVIEW_WORKERS", 3):
+            main._run_review_reply_bulk_stage_job(
+                job_id="stage-par", run_date=main._today_kst(), stage="ai_review", filtered_total=20, target_ids=ids,
+                product_url=None, model=None, style_level=3, style_controls=None, max_pages=1,
+            )
+        self.assertGreater(active["max"], 1)
+        self.assertIn("첫 묶음", saved[0]["detail"])
+        final = saved[-1]
+        self.assertEqual((final["processed"], final["succeeded"]), (20, 20))
+        with SessionLocal() as db:
+            n = (
+                db.query(ReviewReplyDraftRevision)
+                .filter(ReviewReplyDraftRevision.draft_id.in_(ids), ReviewReplyDraftRevision.stage == v3.AI_REVIEW_STAGE)
+                .count()
+            )
+        self.assertEqual(n, 20)
+
     def _run_bulk_generate(self, keys: list[str], corpus_patch):
         seen: list = []
 

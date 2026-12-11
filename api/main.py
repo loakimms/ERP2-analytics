@@ -31468,6 +31468,79 @@ def _review_reply_bulk_stage_cdp_preflight(cdp_url_override: str | None) -> dict
         }
 
 
+REVIEW_REPLY_AI_REVIEW_WORKERS = max(1, min(int(os.getenv("REVIEW_REPLY_AI_REVIEW_WORKERS") or "4"), 8))
+
+
+def _review_reply_bulk_ai_review_batch(stage: str, batch_ids: list[str], job_id: str, run_date: date) -> dict:
+    """One AI review batch for the bulk stage job, on its own session so batches can run in parallel."""
+    counts = {"processed": 0, "succeeded": 0, "held": 0, "failed": 0, "skipped": 0, "cancelled": False}
+    if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
+        counts["cancelled"] = True
+        return counts
+    with SessionLocal() as db:
+        review_items: list[dict] = []
+        for draft_id in batch_ids:
+            try:
+                row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
+                review_row = (
+                    db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == str(getattr(row, "review_key", "") or "")).one_or_none()
+                    if row is not None
+                    else None
+                )
+                if (
+                    row is None
+                    or review_row is None
+                    or str(getattr(row, "status", "") or "").strip() != "generated"
+                    or (stage == "ai_review" and _review_reply_has_current_ai_review(db, row))
+                    or (stage == "ai_recheck" and not _review_reply_needs_ai_recheck(db, row, review_row))
+                ):
+                    counts["skipped"] += 1
+                    counts["processed"] += 1
+                    continue
+                review_items.append(
+                    {"draft_id": str(row.draft_id or ""), "row": row, "review_row": review_row, "draft_text": str(row.draft_text or "")}
+                )
+            except Exception:
+                counts["failed"] += 1
+                counts["processed"] += 1
+                db.rollback()
+        if not review_items:
+            return counts
+        try:
+            results = _review_reply_ai_review_many(db, review_items)
+        except Exception:
+            db.rollback()
+            counts["failed"] += len(review_items)
+            counts["processed"] += len(review_items)
+            return counts
+        for item in review_items:
+            row = item["row"]
+            review_result = results.get(str(item["draft_id"])) or {
+                "verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE,
+                "codes": [],
+                "reason": "batch_result_missing",
+                "model": review_reply_v3.AI_REVIEW_MODEL,
+            }
+            try:
+                _record_review_reply_ai_review(
+                    db,
+                    row,
+                    stage=review_reply_v3.AI_REVIEW_STAGE,
+                    source=review_reply_v3.ai_review_source(review_result, str(review_result.get("model") or "")),
+                )
+                if str(review_result.get("verdict") or "") == review_reply_v3.AI_REVIEW_PASS:
+                    counts["succeeded"] += 1
+                else:
+                    counts["held"] += 1
+                counts["processed"] += 1
+                db.commit()
+            except Exception:
+                counts["failed"] += 1
+                counts["processed"] += 1
+                db.rollback()
+    return counts
+
+
 def _run_review_reply_bulk_stage_job(
     *,
     job_id: str,
@@ -31659,9 +31732,45 @@ def _run_review_reply_bulk_stage_job(
                         detail=f"미작성 초안 생성 작업을 병렬 {workers}개로 진행 중입니다.",
                     )
         elif stage in ("ai_review", "ai_recheck"):
-            with SessionLocal() as db:
-                for start in range(0, len(target_ids0), REVIEW_REPLY_AI_REVIEW_BATCH_SIZE):
-                    if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
+            # Archived 2026-12-11: one batch at a time on one session. Each batch waits 10~45 s for the AI review model, so
+            # batches now run on REVIEW_REPLY_AI_REVIEW_WORKERS threads, each with its own session.
+            batches = [
+                target_ids0[start : start + REVIEW_REPLY_AI_REVIEW_BATCH_SIZE]
+                for start in range(0, len(target_ids0), REVIEW_REPLY_AI_REVIEW_BATCH_SIZE)
+            ]
+            workers = max(1, min(REVIEW_REPLY_AI_REVIEW_WORKERS, len(batches)))
+            _save_review_reply_bulk_stage_job_state(
+                job_id=job_id,
+                run_date=run_date,
+                stage=stage,
+                filtered_total=filtered_total,
+                pending_targets=len(target_ids0),
+                processed=0,
+                succeeded=0,
+                failed=0,
+                skipped=0,
+                detail=(
+                    f"AI 검증 첫 묶음을 보내는 중입니다. 묶음 {len(batches)}개(묶음당 최대 {REVIEW_REPLY_AI_REVIEW_BATCH_SIZE}건)를 "
+                    f"{workers}개씩 동시에 검증하며, 묶음 하나에 보통 10~45초 걸립니다."
+                ),
+            )
+            cancelled = False
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_review_reply_bulk_ai_review_batch, stage, batch, job_id, run_date) for batch in batches]
+                for fut in as_completed(futures):
+                    counts = fut.result()
+                    processed += counts["processed"]
+                    succeeded += counts["succeeded"]
+                    held += counts["held"]
+                    failed += counts["failed"]
+                    skipped += counts["skipped"]
+                    if counts.get("cancelled"):
+                        cancelled = True
+                    if not cancelled and _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
+                        cancelled = True
+                        for other in futures:
+                            other.cancel()
+                    if not cancelled:
                         _save_review_reply_bulk_stage_job_state(
                             job_id=job_id,
                             run_date=run_date,
@@ -31670,94 +31779,29 @@ def _run_review_reply_bulk_stage_job(
                             pending_targets=max(len(target_ids0) - processed, 0),
                             processed=processed,
                             succeeded=succeeded,
+                            held=held,
                             failed=failed,
                             skipped=skipped,
-                            detail="슈퍼관리자 일괄 단계 작업을 사용자 요청으로 중단했습니다.",
-                            status="CANCELLED",
-                            cancel_requested=True,
-                            finished=True,
+                            detail=f"AI 검증 작업을 진행 중입니다. (동시 {workers}묶음)",
                         )
-                        return
-                    batch_ids = target_ids0[start : start + REVIEW_REPLY_AI_REVIEW_BATCH_SIZE]
-                    review_items: list[dict] = []
-                    for draft_id in batch_ids:
-                        try:
-                            row = db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id == draft_id).one_or_none()
-                            review_row = (
-                                db.query(NaverReviewRaw).filter(NaverReviewRaw.review_key == str(getattr(row, "review_key", "") or "")).one_or_none()
-                                if row is not None
-                                else None
-                            )
-                            if (
-                                row is None
-                                or review_row is None
-                                or str(getattr(row, "status", "") or "").strip() != "generated"
-                                or (stage == "ai_review" and _review_reply_has_current_ai_review(db, row))
-                                or (stage == "ai_recheck" and not _review_reply_needs_ai_recheck(db, row, review_row))
-                            ):
-                                skipped += 1
-                                processed += 1
-                                continue
-                            review_items.append(
-                                {
-                                    "draft_id": str(row.draft_id or ""),
-                                    "row": row,
-                                    "review_row": review_row,
-                                    "draft_text": str(row.draft_text or ""),
-                                }
-                            )
-                        except Exception:
-                            failed += 1
-                            processed += 1
-                            db.rollback()
-                    if review_items:
-                        try:
-                            results = _review_reply_ai_review_many(db, review_items)
-                        except Exception:
-                            failed += len(review_items)
-                            processed += len(review_items)
-                            db.rollback()
-                            review_items = []
-                            results = {}
-                        for item in review_items:
-                            row = item["row"]
-                            review_result = results.get(str(item["draft_id"])) or {
-                                "verdict": review_reply_v3.AI_REVIEW_UNAVAILABLE,
-                                "codes": [],
-                                "reason": "batch_result_missing",
-                                "model": review_reply_v3.AI_REVIEW_MODEL,
-                            }
-                            try:
-                                _record_review_reply_ai_review(
-                                    db,
-                                    row,
-                                    stage=review_reply_v3.AI_REVIEW_STAGE,
-                                    source=review_reply_v3.ai_review_source(review_result, str(review_result.get("model") or "")),
-                                )
-                                if str(review_result.get("verdict") or "") == review_reply_v3.AI_REVIEW_PASS:
-                                    succeeded += 1
-                                else:
-                                    held += 1
-                                processed += 1
-                                db.commit()
-                            except Exception:
-                                failed += 1
-                                processed += 1
-                                db.rollback()
-                    pending_targets = max(len(target_ids0) - processed, 0)
-                    _save_review_reply_bulk_stage_job_state(
-                        job_id=job_id,
-                        run_date=run_date,
-                        stage=stage,
-                        filtered_total=filtered_total,
-                        pending_targets=pending_targets,
-                        processed=processed,
-                        succeeded=succeeded,
-                        held=held,
-                        failed=failed,
-                        skipped=skipped,
-                        detail="AI 검증 작업을 진행 중입니다.",
-                    )
+            if cancelled:
+                _save_review_reply_bulk_stage_job_state(
+                    job_id=job_id,
+                    run_date=run_date,
+                    stage=stage,
+                    filtered_total=filtered_total,
+                    pending_targets=max(len(target_ids0) - processed, 0),
+                    processed=processed,
+                    succeeded=succeeded,
+                    held=held,
+                    failed=failed,
+                    skipped=skipped,
+                    detail="슈퍼관리자 일괄 단계 작업을 사용자 요청으로 중단했습니다.",
+                    status="CANCELLED",
+                    cancel_requested=True,
+                    finished=True,
+                )
+                return
         elif stage == "submit":
             with SessionLocal() as db:
                 for draft_id in target_ids0:
