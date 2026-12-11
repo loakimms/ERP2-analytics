@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-11 17:10 · Claude Code · NAS 배포 analytics_20261211_135511 (일괄 AI 검증 병렬 처리)
+- 사용자 승인: "NAS 배포 진행". 진행 중인 일괄 작업 없음 확인(재검증 04:43 UTC 종료)
+- NAS DB 백업 `backups/analytics_nas_db_pre_135511_deploy_20261211_141420.dump`(105/105 표). 가이드 40b0332b 그대로
+- canonical/main 7b275db → 7df42ef. VerifyOnly PASS 후 배포, 기록 `releases/_nas_deploys/analytics_20261211_135511__20261211_170932.json`
+- 로컬·NAS 비교 FULL MATCH(CODE 32a6ebe5, POLICY 40b0332b, IMAGE 층 일치)
+
 ## 2026-12-11 15:20 · Claude Code · NAS 11-23 쿠팡 Wing 최신값·스마트스토어 판매처 분리 반영 완료 — ERP 확인 MATCH
 - 사용자 허용("이번만 허용하고 재시도") 뒤 NAS API 컨테이너에서 실행. 백업: `backups/analytics_nas_db_pre_1123_channel_split_20261211_145218.dump`(15:00 항목)
 - 쿠팡: `scripts/coupang_wing_upload_one_day.py --apply` → APPLIED. 기존 합계 17행 2,146,510 → 43행(26행은 0 옵션) 주문 71·수량 73·2,172,510, 분리 43행, 업로드 기록 1건(sha 104abdc0…, 두 표 같은 sha)
