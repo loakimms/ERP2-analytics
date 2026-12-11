@@ -5,6 +5,13 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-11 14:00 · Claude Code · 일괄 AI 검증·재검증 병렬 처리(로컬)
+- 증상(NAS): "AI 보류/불가 재검증"이 시작 후 약 2분 46초 동안 0건으로 보이고 이후에도 느림
+- 측정(NAS, 저장 없음): 대상 고르기 4초, AI 검증 8건 묶음당 11~45초(대부분 검증 모델 응답 대기), DB·규칙 검사 1초 미만. 묶음을 하나씩 차례로 보내는 것이 병목. 첫 묶음 2분 46초는 기록이 없어 원인 미확정(응답 지연 또는 120초 제한 후 재요청 추정)
+- 수정: ai_review·ai_recheck 단계 묶음을 `REVIEW_REPLY_AI_REVIEW_WORKERS`(기본 4)개 스레드에서 동시에 처리(스레드마다 별도 DB 세션), 첫 묶음 전 진행 문구 표시. 중지 요청 시 시작 전 묶음은 취소
+- 시험: 병렬 시험 추가, 답글 관련 699 중 696 OK(기존 CDP 3건)
+- 커밋 e1bbbeb(푸시). 로컬 analytics_20261211_135511. NAS 미반영
+
 ## 2026-12-11 13:10 · Claude Code · NAS 승인 완료·미게시 답글 초안 AI 재검증 (사용자 승인 "AI 재검증 진행")
 - 대상: 2026-09-01~12-11 리뷰 중 답글 없고 최신 초안이 approved·미게시인 670건(10~11월 생성, 지식 사전 정리 전 승인)
 - 방법: NAS api 컨테이너에서 일회성 스크립트(`/tmp/reverify_approved.py`, 기존 함수 `check_reply_quality`·`_review_reply_ai_review_many`·`_record_review_reply_ai_review`·`_apply_review_reply_draft_status_change` 사용) 실행. 현재 가이드 40b0332b 기준
