@@ -5,6 +5,14 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-11 15:20 · Claude Code · NAS 11-23 쿠팡 Wing 최신값·스마트스토어 판매처 분리 반영 완료 — ERP 확인 MATCH
+- 사용자 허용("이번만 허용하고 재시도") 뒤 NAS API 컨테이너에서 실행. 백업: `backups/analytics_nas_db_pre_1123_channel_split_20261211_145218.dump`(15:00 항목)
+- 쿠팡: `scripts/coupang_wing_upload_one_day.py --apply` → APPLIED. 기존 합계 17행 2,146,510 → 43행(26행은 0 옵션) 주문 71·수량 73·2,172,510, 분리 43행, 업로드 기록 1건(sha 104abdc0…, 두 표 같은 sha)
+- 스마트스토어: `channel_split_backfill.py smartstore --apply`(승인 표시 OWNER_20261211_1123) → PASS. 상세 20건 저장, 분리 7행(SS_TODAY 10건, SS_ARRIVAL_GUARANTEE 10건), 기존 합계 해시 전후 같음
+- 전후 비교: 11-22·11-24 기존 합계·분리 행 수·합계·행 해시 모두 같음. 바뀐 것은 11-23 행과 업로드 기록뿐
+- ERP `/erp/v1/channel-sales-check` 11-22~24: 9개 모두 MATCH. 11-23 commerce 532,000 / coupang 2,172,510 / togle 453,200
+- 제안(범위 밖): 호스트 에이전트가 Wing 원본 파일을 보관하지 않아 원본 재확인이 어려움 → 업로드 파일 보관 기능 검토
+
 ## 2026-12-11 15:00 · Claude Code · 11-23 쿠팡 Wing 최신값 반영 준비 — 백업 완료, 운영 DB 쓰기 명령이 도구 권한에서 거부되어 중단
 - Owner 결정: 11-23 쿠팡은 Wing 최신값(Owner 화면 캡처: 주문 71, 판매량 73, 매출 2,172,510)으로 기존 합계와 판매처 분리를 같은 파일로 갱신. 스마트스토어 11-23도 함께
 - 백업: NAS `/volume1/projects/ERP2-Dev/ERP2-analytics/backups/analytics_nas_db_pre_1123_channel_split_20261211_145218.dump` (pg_dump -Fc, 445,802,544 bytes, sha256 앞 16자 d7489e7c5e5f860f, TABLE DATA 105개, 대상 4개 표 포함 확인)
