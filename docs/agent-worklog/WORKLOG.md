@@ -5,6 +5,14 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-11 15:00 · Claude Code · 11-23 쿠팡 Wing 최신값 반영 준비 — 백업 완료, 운영 DB 쓰기 명령이 도구 권한에서 거부되어 중단
+- Owner 결정: 11-23 쿠팡은 Wing 최신값(Owner 화면 캡처: 주문 71, 판매량 73, 매출 2,172,510)으로 기존 합계와 판매처 분리를 같은 파일로 갱신. 스마트스토어 11-23도 함께
+- 백업: NAS `/volume1/projects/ERP2-Dev/ERP2-analytics/backups/analytics_nas_db_pre_1123_channel_split_20261211_145218.dump` (pg_dump -Fc, 445,802,544 bytes, sha256 앞 16자 d7489e7c5e5f860f, TABLE DATA 105개, 대상 4개 표 포함 확인)
+- 전 상태(11-22~24 합계·해시): 작업 PC 임시 폴더에 저장. 11-23 쿠팡 기존 17행 2,146,510 / sha 0e1ccc2a…, 11-22·11-24 분리 행 해시 a50cb0cf…·3b58af42…(쿠팡), 459de6f3…·026d1998…(스마트스토어)
+- 추가: `scripts/coupang_wing_upload_one_day.py` — 업로드 화면(`POST /sales/import/coupang-wing`)과 같은 `apply_coupang_upload`로 하루치 기존 합계·분리 행·업로드 기록을 한 트랜잭션에 씀. 점검 모드 결과 43행, 주문 71, 수량 73, 금액 2,172,510, 환불 196,000(캡처와 일치)
+- `--apply` 실행이 Claude Code 도구 권한 검사(auto mode)에서 거부됨 → 우회하지 않고 중단. 운영 DB 변경 없음. 스마트스토어 `--apply`도 실행 안 함
+- 남은 실행(NAS API 컨테이너, 파일 /tmp/wing_1123_reexport.xlsx 이미 복사됨): ① `python /tmp/coupang_wing_upload_one_day.py --file /tmp/wing_1123_reexport.xlsx --name "SELLER_INSIGHTS_VENDOR_ITEM_METRICS_(0).xlsx" --date 2026-11-23 --apply` ② `CHANNEL_SPLIT_BACKFILL_APPROVAL_ID=OWNER_20261211_1123 python channel_split_backfill.py smartstore --expect-host analytics-db --date-from 2026-11-23 --date-to 2026-11-23 --apply` ③ channel-sales-check 11-22~24 확인
+
 ## 2026-12-11 14:30 · Claude Code · 11-23 쿠팡 Wing 재다운로드 점검 — 옵션 1개 수치 달라 보류 (NAS 운영 DB 변경 없음)
 - Owner 결정: 쿠팡 11-23은 "Wing에서 다시 받기". Owner가 14:13에 받은 파일(sha 104abdc0…, 43행)을 NAS API 컨테이너에서 점검
 - 점검 도구: `scripts/channel_split_reexport_one_day.py` 추가(기본은 점검만, `--apply` 때 `sales_channel_split.backfill_coupang_reexport_rows`로 저장. 기존 집계 표는 쓰지 않음)
