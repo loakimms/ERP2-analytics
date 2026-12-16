@@ -5,6 +5,13 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 09:10 · Claude Code · 자동 수집 실패 원인 조사(리뷰 수집·방문 경로, 읽기 전용)
+- 실패 항목: NAS `reviews_collect`(12-17 05:30부터 `review_page_not_ready`), `store_visit_path`(12-17 07:30부터 `visit_page_not_ready`). 로컬은 `store_visit_path`만 같은 오류로 실패(로컬 `reviews_collect`는 12-08 이후 실행 기록 없음). 나머지 22개 일정은 성공
+- 원인: 12-16~12-17 사이 네이버 판매자센터 화면 구조 변경. `#/review/search` → `/contents/review/search`, 방문 리포트는 액자(iframe) 없이 본문에 직접 표시(본문에 date-picker-input 4개)
+  - 방문 경로: `getDoc()`가 `iframe#mg-iframe` 등에서만 내용을 찾고, 액자가 없으면 실패 처리(`doc === document` 조건)
+  - 리뷰: 새 화면에 내용 없는 같은 주소의 빈 액자가 생김. `resolveReviewDocument()` 점수에서 액자 가산점(+800)으로 빈 액자(1800)가 본문(1600)을 이겨, 빈 텍스트로 준비 안 됨 판정. 새 탭에서 확인 단계만 실행해 재현(body_sample 빈 값)
+- 수정은 하지 않음(PC 수집 에이전트 `tools/host-agent.ps1` 수정·에이전트 릴리스 필요, 사용자 판단 대기)
+
 ## 2026-12-11 17:10 · Claude Code · NAS 배포 analytics_20261211_135511 (일괄 AI 검증 병렬 처리)
 - 사용자 승인: "NAS 배포 진행". 진행 중인 일괄 작업 없음 확인(재검증 04:43 UTC 종료)
 - NAS DB 백업 `backups/analytics_nas_db_pre_135511_deploy_20261211_141420.dump`(105/105 표). 가이드 40b0332b 그대로
