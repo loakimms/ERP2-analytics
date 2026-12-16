@@ -71,8 +71,8 @@ function Resolve-PowerShellExe {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).ProviderPath
-$AgentVersion = "2026.12.08-menu-sync-l3"
-$AgentManageNo = "20261208-1500"
+$AgentVersion = "2026.12.17-seller-center-layout"
+$AgentManageNo = "20261217-0930"
 $HostAgentInstallMode = if (Test-Path -LiteralPath (Join-Path $repoRoot "CANONICAL_ROOT.txt")) { "repo" } else { "standalone" }
 
 # The installer copies this block verbatim into its start/update/install scripts (web/scripts/sync-host-agent-installer.mjs).
@@ -3579,10 +3579,13 @@ function Invoke-StoreVisitExcelDownload([int]$port, [string]$dateFrom, [string]$
   let doc = getDoc();
   for (let i = 0; i < 30; i += 1) {
     doc = getDoc();
-    if (doc !== document && /방문\s*리포트/.test(doc.body?.innerText || "") && doc.querySelectorAll("input.date-picker-input").length >= 2) break;
+    // 2026-12-17: the seller center now renders the visit report in the page itself (no mg-iframe), so the top document counts.
+    // Archived: if (doc !== document && /방문\s*리포트/.test(...) && ...) break;
+    if (/방문\s*리포트/.test(doc.body?.innerText || "") && doc.querySelectorAll("input.date-picker-input").length >= 2) break;
     await sleep(1000);
   }
-  if (doc === document || doc.querySelectorAll("input.date-picker-input").length < 2) {
+  // Archived: if (doc === document || doc.querySelectorAll("input.date-picker-input").length < 2) {
+  if (!/방문\s*리포트/.test(doc.body?.innerText || "") || doc.querySelectorAll("input.date-picker-input").length < 2) {
     return fail({ human_action_required: true, human_action_reason: "visit_page_not_ready", error: "visit_page_not_ready", body_sample: (doc.body?.innerText || "").slice(0, 700) });
   }
   note("visit_frame_ready");
@@ -8050,7 +8053,9 @@ function Invoke-ReviewExcelDownload([int]$port, [string]$url, [string]$dateFrom,
     for (const frame of frames) {
       try {
         const fdoc = frame.contentDocument || frame.contentWindow?.document;
-        if (fdoc) docs.push({ d: fdoc, isFrame: true });
+        // 2026-12-17: the review page (/contents/review/search) has an empty same-URL iframe; an empty frame must not win the frame bonus.
+        // Archived: if (fdoc) docs.push({ d: fdoc, isFrame: true });
+        if (fdoc && String(fdoc.body?.innerText || '').trim()) docs.push({ d: fdoc, isFrame: true });
       } catch (e) {}
     }
     const scored = docs.map((entry) => {
