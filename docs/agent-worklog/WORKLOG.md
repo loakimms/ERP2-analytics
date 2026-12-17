@@ -5,6 +5,17 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 14:02 · Claude Code · 답글 자동 게시: 판매자센터 새(React) 리뷰 화면 대응 (로컬 완료, NAS 대기)
+- 원인: 리뷰 관리 화면이 `/contents/review/search` React 화면으로 바뀌어 `form[name="vm.searchForm"]`(Angular)가 없음 → 리뷰 번호 검색·행 열기가 매번 실패(NAS 13:49 작업 22건 실패 후 사용자 중지). 판매자센터 검색 API(`/api/v3/contents/reviews/search`)는 그대로 동작
+- 새 화면 구조(이 PC Chrome에서 확인): 상세검색 콤보(기본 리뷰글번호)+textarea, 폼 밖 "검색" 버튼, ag-grid 행의 `col-id`(id, hasComment, reviewContent 링크), 상세 창 `.mst-modal-content`("리뷰 상세보기", 판매자답글 textarea, "0 / 1000", "답글 등록"/"닫기"; 답글 있으면 "답글 수정/삭제"). 리뷰 번호 검색은 날짜 범위와 무관
+- 수정(`api/main.py`): 새 화면 검색(`SELLER_CENTER_NEW_LAYOUT_SEARCH_JS`, 없으면 기존 Angular 경로), 행을 `col-id="id"`로 찾고 `hasComment=Y`면 기존 답글 처리, 상세 창은 보이는 "리뷰상세보기" 창 우선, 등록 확인은 사전 확인창·토스트 인식 + 팝업 미감지 시 판매자센터 API 재조회로 판정(`_await_review_reply_submit_result`, 총 30초 유지)
+- 실제 화면 시험(이 PC Chrome, 등록 버튼 미클릭): 미게시 리뷰 5129910731 → 답글여부 확인·검색·상세 열기 2.5초·입력/글자 수 반영·지우고 닫기 OK
+- 주의(내 시험 실수): 시험 스크립트가 이미 답글이 있는 리뷰 4778640876·5091848748의 답글 칸에 시험 문구를 넣었다 지움(수정·등록 버튼 미클릭). 판매자센터 API의 답글 작성 시각과 본문(626자·129자)이 그대로임을 확인. 실제 게시 흐름은 답글 여부를 먼저 확인해 입력하지 않음
+- 참고: 4778640876은 DB에서 승인·미게시지만 판매자센터엔 답글이 이미 있음(게시 시 기존 답글 동기화로 처리됨)
+- 시험: `test_review_reply_generation_v3` 187건 OK(2회), 확인 대기시간 테스트는 분할 구조에 맞게 수정(기존 단언 주석 보존). `test_review_reply_drafts` 기존 3건 실패만(정상 실행 시). 테스트 DB 동시 사용으로 가끔 무더기 일시 오류
+- 커밋 5359f66(푸시). 로컬 analytics_20261217_140007(변경 3개, VERIFY PASS)
+- 남은 일: 실제 등록 후 확인 팝업 모양은 미확인 → NAS 배포 후 사용자가 1건만 게시해 확인. 리뷰 답글 본문 보강(backfill)·판매자센터 재확인(seller_recheck)도 예전 화면 코드(`vm.searchForm`, `SELLER_CENTER_DETAIL_OPEN_JS`)를 써서 새 화면에서 동작 여부 미확인
+
 ## 2026-12-17 13:46 · Claude Code · NAS 배포 analytics_20261217_133832 (자동 게시: 리뷰 화면 없으면 시작 안 함·첫 실패에서 중단)
 - 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
 - NAS DB 백업 `backups/analytics_nas_db_pre_133832_deploy_20261217_133959.dump`(105/105 표). 가이드 40b0332b 그대로
