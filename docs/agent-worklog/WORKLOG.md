@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 13:26 · Claude Code · NAS 배포 analytics_20261217_131625 (CDP 연결 전 멈춘 탭 정리)
+- 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
+- NAS DB 백업 `backups/analytics_nas_db_pre_131625_deploy_20261217_131809.dump`(105/105 표). 가이드 40b0332b 그대로
+- canonical/main f8bce89 → 309cba2. VerifyOnly PASS(090101 → 131625 FORWARD) 후 배포, 기록 `releases/_nas_deploys/analytics_20261217_131625__20261217_132454.json`. FULL MATCH(CODE e50aefb8). NAS API 컨테이너에 `_cdp_close_unresponsive_pages` 반영 확인
+- 이제 NAS 자동 게시·CDP 작업은 연결 직전에 응답 없는 탭을 닫고 연결함. 자동 게시 재실행은 사용자가 화면에서 진행(외부 게시)
+
 ## 2026-12-17 13:20 · Claude Code · NAS 승인 답글 자동 게시 CDP 연결 실패 원인·보완 (로컬 완료, NAS 대기)
 - 증상: NAS 리뷰 관리 "승인 답글 자동 게시" → `cdp_playwright_connect_failed:TimeoutError; url=http://192.168.0.28:9223`
 - 원인: 192.168.0.28 PC 수집용 Chrome의 스마트스토어 리뷰 탭 1개가 응답 없음(경고창 없음, 활성화 명령에도 무응답). Playwright `connect_over_cdp`는 모든 탭이 응답할 때까지 기다리므로 시간 초과. HTTP·웹소켓 연결 자체는 정상. 에이전트 리뷰 스크립트에는 동기 무한 반복 없음(원인 탭이 멈춘 이유는 미확인)
