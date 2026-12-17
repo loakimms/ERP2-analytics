@@ -11,6 +11,7 @@
 - canonical/main 7df42ef → f8bce89. VerifyOnly PASS 후 배포, 기록 `releases/_nas_deploys/analytics_20261217_090101__20261217_091153.json`. FULL MATCH(CODE 77fed7aa)
 - 이제 NAS 서버가 새 Agent(2026.12.17-seller-center-layout/20261217-0930)의 방문 경로·매출·자동 게시 작업을 허용
 - NAS 빠진 날짜 재수집(방문 경로 12-16, 리뷰 12-16~17): NAS API는 로그인 토큰이 필요하고, 서버 안에서 직접 실행하는 방식은 도구 권한에서 막혀 미실행. 수집 설정 화면에서 수동 실행하거나 다음 일정(리뷰 05:30, 방문 경로 07:30, 미완료 재시도)에서 채워짐
+- 추가(사용자 명령 허용 후): NAS 서버 안에서 수동 수집 등록(이 PC Agent 버전 정보 전달, 실제 작업 수령은 서버가 다시 확인). 방문 경로 12-16 SUCCESS 26행, 리뷰 12-16~17 SUCCESS 26행
 
 ## 2026-12-17 09:20 · Claude Code · Host Agent 2026.12.17-seller-center-layout (리뷰·방문 경로 수집 복구, 로컬)
 - 수정(`tools/host-agent.ps1`): 방문 경로는 iframe이 없으면 본문에서 "방문 리포트"와 날짜 입력칸을 찾음. 리뷰는 내용 없는 iframe을 후보에서 제외. 기존 조건은 주석으로 보존
