@@ -536,6 +536,59 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self.assertEqual(detail["failed"], 2)
         self.assertIn("cdp_playwright_connect_failed", detail["detail"])
 
+    def test_seller_center_search_uses_new_react_layout_first(self) -> None:
+        # 2026-12-17: the review page moved to React (/contents/review/search) without vm.searchForm.
+        class FakePage:
+            def __init__(self, results):
+                self.results = list(results)
+                self.scripts: list[str] = []
+
+            def evaluate(self, script, arg=None):
+                self.scripts.append(script)
+                return self.results.pop(0)
+
+            def wait_for_timeout(self, _ms):
+                pass
+
+        page = FakePage([{"layout": "new", "ok": True}])
+        self.assertTrue(main._seller_center_search_review_id(page, "5129910731"))
+        self.assertEqual(page.scripts, [main.SELLER_CENTER_NEW_LAYOUT_SEARCH_JS])
+
+        page = FakePage([{"layout": "new", "ok": False, "reason": "keyword_type_not_review_id"}])
+        self.assertFalse(main._seller_center_search_review_id(page, "5129910731"))
+        self.assertEqual(len(page.scripts), 1)
+
+        # old Angular layout: falls back to the archived vm.searchForm path (reset + search)
+        page = FakePage([{"layout": "old"}, False, True])
+        self.assertTrue(main._seller_center_search_review_id(page, "5129910731"))
+        self.assertEqual(len(page.scripts), 3)
+        self.assertIn('vm.searchForm', page.scripts[2])
+
+    def test_submit_result_falls_back_to_seller_center_api_when_no_popup(self) -> None:
+        not_detected = {"state": "error", "reason": "reply_submit_confirmation_not_detected", "detail": "x"}
+        row = object()
+
+        with patch("main._wait_for_review_reply_submit_confirmation", return_value={"state": "success", "detail": "ok"}), patch(
+            "main._seller_center_review_comment_state"
+        ) as api_mock:
+            self.assertEqual(main._await_review_reply_submit_result(None, row)["state"], "success")
+            api_mock.assert_not_called()
+
+        with patch("main._wait_for_review_reply_submit_confirmation", return_value=not_detected), patch(
+            "main._seller_center_review_comment_state", return_value={"state": v3.SELLER_CENTER_REPLIED}
+        ):
+            result = main._await_review_reply_submit_result(None, row)
+        self.assertEqual(result["state"], "success")
+        self.assertEqual(result["verified_by"], "seller_center_api")
+
+        with patch("main._wait_for_review_reply_submit_confirmation", return_value=not_detected) as wait_mock, patch(
+            "main._seller_center_review_comment_state", return_value={"state": v3.SELLER_CENTER_NOT_REPLIED}
+        ) as api_mock:
+            result = main._await_review_reply_submit_result(None, row)
+        self.assertEqual(result["reason"], "reply_submit_confirmation_not_detected")
+        self.assertEqual(wait_mock.call_count, 2)
+        self.assertEqual(api_mock.call_count, 2)
+
     def test_bulk_stage_submit_stops_on_first_missing_review_page(self) -> None:
         # 2026-12-17: without an open seller-center review tab, NAS failed 1237 targets one by one.
         for idx in range(3):

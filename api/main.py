@@ -8257,10 +8257,63 @@ def _reset_seller_center_review_search_filters(page) -> bool:
     return clicked
 
 
+SELLER_CENTER_NEW_LAYOUT_SEARCH_JS = r"""
+async (reviewId) => {
+  // 2026-12-17 seller-center review page (React, /contents/review/search): no vm.searchForm.
+  // 상세검색 group = keyword-type combobox (default 리뷰글번호) + textarea; the 검색 button sits outside the form.
+  const text = (el) => String(el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
+  const compact = (value) => String(value || '').replace(/\s+/g, '');
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const form = document.querySelector('form.mst-form');
+  if (!form || document.querySelector('form[name="vm.searchForm"]')) return { layout: 'old' };
+  const group = Array.from(form.querySelectorAll('.mst-form-group')).find(
+    (one) => compact(text(one.querySelector('.mst-form-label'))) === '상세검색'
+  );
+  if (!group) return { layout: 'new', ok: false, reason: 'detail_search_group_not_found' };
+  const combo = group.querySelector('[role=combobox]');
+  if (combo && !compact(text(combo)).includes('리뷰글번호')) {
+    return { layout: 'new', ok: false, reason: 'keyword_type_not_review_id', keyword_type: text(combo).slice(0, 40) };
+  }
+  const textarea = group.querySelector('textarea');
+  if (!textarea) return { layout: 'new', ok: false, reason: 'keyword_textarea_not_found' };
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+  textarea.focus();
+  if (setter) setter.call(textarea, String(reviewId));
+  else textarea.value = String(reviewId);
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  textarea.dispatchEvent(new Event('change', { bubbles: true }));
+  await sleep(250);
+  if (compact(textarea.value) !== String(reviewId)) {
+    return { layout: 'new', ok: false, reason: 'keyword_not_applied' };
+  }
+  const searchBtn = Array.from(document.querySelectorAll('button')).find((el) => compact(text(el)) === '검색');
+  if (!searchBtn) return { layout: 'new', ok: false, reason: 'search_button_not_found' };
+  searchBtn.click();
+  return { layout: 'new', ok: true };
+}
+"""
+
+
+def _seller_center_search_review_id_new_layout(page, review_id0: str) -> dict:
+    try:
+        raw = page.evaluate(SELLER_CENTER_NEW_LAYOUT_SEARCH_JS, review_id0)  # type: ignore[attr-defined]
+    except Exception as exc:
+        return {"layout": "unknown", "ok": False, "reason": f"evaluate_failed:{type(exc).__name__}"}
+    return raw if isinstance(raw, dict) else {"layout": "unknown", "ok": False, "reason": "bad_result"}
+
+
 def _seller_center_search_review_id(page, review_id_original: str) -> bool:
     review_id0 = str(review_id_original or "").strip()
     if not review_id0:
         return False
+    # 2026-12-17: the seller center moved the review page to a React layout; search there first.
+    new_layout = _seller_center_search_review_id_new_layout(page, review_id0)
+    if str(new_layout.get("layout") or "") == "new":
+        try:
+            page.wait_for_timeout(1800)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        return bool(new_layout.get("ok"))
     _reset_seller_center_review_search_filters(page)
     applied = bool(
         page.evaluate(  # type: ignore[attr-defined]
@@ -8407,6 +8460,18 @@ def _open_seller_center_review_detail_modal(page, review_id_original: str) -> bo
                     const tokens = String(text || '').match(/\\d+/g) || [];
                     return tokens.includes(target);
                   };
+                  // 2026-12-17 React layout: cells carry col-id (id = 리뷰글번호, hasComment = 답글여부 Y/N, reviewContent link).
+                  const newRow = Array.from(document.querySelectorAll('.ag-center-cols-container [role="row"]')).find(
+                    (one) => compact(one.querySelector('[col-id="id"]')?.innerText || '') === String(reviewId)
+                  );
+                  if (newRow && !document.querySelector('form[name="vm.searchForm"]')) {
+                    const hasComment = compact(newRow.querySelector('[col-id="hasComment"]')?.innerText || '').toUpperCase();
+                    if (hasComment === 'Y') return { opened: false, already_replied: true };
+                    const link = newRow.querySelector('[col-id="reviewContent"] a, [col-id="reviewContent"] [role=button]');
+                    if (!link) return { opened: false, already_replied: false };
+                    link.click();
+                    return { opened: true, already_replied: false };
+                  }
                   const row = rows.find((one) => {
                     const text = compact(one.innerText || one.textContent || '');
                     if (exactIdInText(text, reviewId)) return true;
@@ -8485,6 +8550,18 @@ def _wait_for_review_reply_submit_confirmation(page, *, timeout_ms: int = 5000, 
                       clickConfirm(root);
                       return { state: 'success', detail: raw || '댓글이 등록되었습니다.' };
                     }
+                    // 2026-12-17 React layout: a pre-submit confirm ("등록하시겠습니까?") and short toasts/alerts.
+                    if (!text.includes('리뷰상세보기') && text.length < 200 && text.includes('등록하시겠습니까')) {
+                      clickConfirm(root);
+                      return { state: 'pending', confirmed: true };
+                    }
+                    const role = String(root.getAttribute('role') || '').toLowerCase();
+                    const shortNotice =
+                      role === 'alert' || role === 'status' || role === 'alertdialog' || /toast/i.test(String(root.className || ''));
+                    if (shortNotice && !text.includes('리뷰상세보기') && text.length < 200 && text.includes('등록되었습니다')) {
+                      clickConfirm(root);
+                      return { state: 'success', detail: raw };
+                    }
                     if (
                       text.includes('하단의항목을확인해주세요') ||
                       text.includes('리뷰클립번호항목을입력해주세요') ||
@@ -8501,14 +8578,20 @@ def _wait_for_review_reply_submit_confirmation(page, *, timeout_ms: int = 5000, 
                   };
                   const roots = Array.from(
                     document.querySelectorAll(
-                      '[role=dialog], [class*="modal"], [class*="dialog"], .swal-modal, .swal2-popup, .sweet-alert'
+                      '[role=dialog], [class*="modal"], [class*="dialog"], .swal-modal, .swal2-popup, .sweet-alert, ' +
+                        '[role=alertdialog], [role=alert], [role=status], [class*="toast"], [class*="Toast"]'
                     )
                   );
+                  let confirmed = false;
                   for (const root of roots) {
                     const out = inspect(root);
+                    if (out && out.state === 'pending') {
+                      confirmed = true;
+                      continue;
+                    }
                     if (out) return out;
                   }
-                  return { state: 'pending' };
+                  return { state: 'pending', confirmed };
                 }"""
             )
         except Exception:
@@ -8526,6 +8609,24 @@ def _wait_for_review_reply_submit_confirmation(page, *, timeout_ms: int = 5000, 
         "reason": "reply_submit_confirmation_not_detected",
         "detail": "판매자센터 등록 결과 확인 팝업을 감지하지 못했습니다.",
     }
+
+
+def _await_review_reply_submit_result(page, review_row) -> dict:
+    """
+    2026-12-17: the React layout's result popup is unverified. When no popup is seen, the seller-center search
+    API decides: a review that now has a reply is a success (never a retry target).
+    """
+    confirm = _wait_for_review_reply_submit_confirmation(page, timeout_ms=REVIEW_REPLY_SUBMIT_FIRST_CONFIRM_TIMEOUT_MS)
+    remaining_ms = max(1000, REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS - REVIEW_REPLY_SUBMIT_FIRST_CONFIRM_TIMEOUT_MS)
+    for attempt in range(2):
+        if str((confirm or {}).get("reason") or "") != "reply_submit_confirmation_not_detected":
+            return confirm
+        api_check = _seller_center_review_comment_state(page, review_row)
+        if api_check.get("state") == review_reply_v3.SELLER_CENTER_REPLIED:
+            return {"state": "success", "detail": "판매자센터 재조회에서 답글 등록을 확인했습니다.", "verified_by": "seller_center_api"}
+        if attempt == 0:
+            confirm = _wait_for_review_reply_submit_confirmation(page, timeout_ms=remaining_ms)
+    return confirm
 
 
 def _sanitize_review_reply_submit_detail(reason: str | None, detail: str | None) -> str:
@@ -8565,6 +8666,7 @@ def _sanitize_review_reply_submit_detail(reason: str | None, detail: str | None)
 
 
 REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS = 30000
+REVIEW_REPLY_SUBMIT_FIRST_CONFIRM_TIMEOUT_MS = 6000
 REVIEW_REPLY_SUBMIT_WORKER_TIMEOUT_SEC = 300.0
 
 
@@ -8928,7 +9030,15 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
                   rect.height > 0
                 );
               };
+              // 2026-12-17: the React layout keeps other (hidden) elements with "modal" in their class; pick the
+              // visible review-detail dialog first. Archived first-match selection is kept as the fallback below.
+              const detailDialog =
+                Array.from(document.querySelectorAll('.mst-modal-content, [role=dialog], [class*="modal"], [class*="dialog"]'))
+                  .filter((el) => isVisible(el) && compact(el.innerText || el.textContent || '').includes('리뷰상세보기'))
+                  .sort((a, b) => a.querySelectorAll('*').length - b.querySelectorAll('*').length)
+                  .find((el) => el.querySelector('textarea')) || null;
               const dialog =
+                detailDialog ||
                 document.querySelector('[role=dialog]') ||
                 document.querySelector('[class*="modal"]') ||
                 document.querySelector('[class*="dialog"]');
@@ -9047,10 +9157,7 @@ def _submit_review_reply_via_browser(review_row: NaverReviewRaw, draft_text: str
             except Exception:
                 # The click may have reached the page; callers must not retry without a seller-center recheck.
                 raise HTTPException(status_code=409, detail="reply_submit_click_uncertain")
-        confirm = _wait_for_review_reply_submit_confirmation(
-            page,
-            timeout_ms=REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS,
-        )
+        confirm = _await_review_reply_submit_result(page, review_row)
         if before_submit_pages:
             try:
                 _close_new_blank_pages_created_since(page, before_submit_pages, settle_ms=0)

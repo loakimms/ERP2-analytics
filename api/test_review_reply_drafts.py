@@ -3348,10 +3348,13 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             out = main._submit_review_reply_via_browser(review_row, "초안 본문")
 
         self.assertEqual(out["detail"], "댓글이 등록되었습니다.")
+        # 2026-12-17: the 30s wait is split into a first popup wait, a seller-center API recheck, then the rest.
+        # Archived: self.assertEqual(confirm_mock.call_args.kwargs.get("timeout_ms"), main.REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS)
         self.assertEqual(
             confirm_mock.call_args.kwargs.get("timeout_ms"),
-            main.REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS,
+            main.REVIEW_REPLY_SUBMIT_FIRST_CONFIRM_TIMEOUT_MS,
         )
+        self.assertEqual(main.REVIEW_REPLY_SUBMIT_CONFIRM_TIMEOUT_MS, 30000)
 
     def test_sanitize_review_reply_submit_detail_reduces_large_validation_text(self) -> None:
         raw = (
