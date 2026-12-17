@@ -638,6 +638,41 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self.assertIn("남은 2건은 시도하지 않았습니다", detail["detail"])
         self.assertEqual(set(statuses.values()), {"approved"})
 
+    def test_bulk_stage_submit_reports_why_a_draft_was_not_posted(self) -> None:
+        # 2026-12-17: NAS showed "완료" with skipped 1 and no reason for a draft blocked by the mandatory safety check.
+        self._draft("d-stage-skipwhy", self._review("stage-skipwhy"))
+        blocked_ctx = {"can_submit": False, "blockers": ["mandatory_safety_blocked", "browser_host_cdp_not_enabled"]}
+        run_date = main._today_kst()
+        with patch("main._build_review_reply_submit_context", return_value=blocked_ctx), patch(
+            "main._submit_review_reply_and_sync"
+        ) as submit_mock, patch("main._is_review_reply_bulk_stage_cancel_requested", return_value=False):
+            main._run_review_reply_bulk_stage_job(
+                job_id="stage-skipwhy-test",
+                run_date=run_date,
+                stage="submit",
+                filtered_total=1,
+                target_ids=["d-stage-skipwhy"],
+                product_url=None,
+                model=None,
+                style_level=3,
+                style_controls=None,
+                max_pages=1,
+            )
+
+        with SessionLocal() as db:
+            row = (
+                db.query(AnalyticsJobRun)
+                .filter(AnalyticsJobRun.job_name == "review-reply-bulk-stage:stage-skipwhy-test")
+                .one()
+            )
+            detail = json.loads(row.detail or "{}")
+        submit_mock.assert_not_called()
+        self.assertEqual(detail["skipped"], 1)
+        self.assertIn("게시하지 않은 건: 필수 안전 검사 미통과", detail["detail"])
+        self.assertIn("1건", detail["detail"])
+        self.assertEqual(main._review_reply_submit_skip_reason(["browser_host_cdp_not_enabled", "review_already_replied"]),
+                         main._describe_review_reply_submit_blocker("review_already_replied"))
+
     def test_bulk_stage_submit_start_refuses_without_review_page(self) -> None:
         self._draft("d-stage-start-nopage", self._review("stage-start-nopage"))
         client = TestClient(main.app)

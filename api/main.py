@@ -7447,6 +7447,17 @@ def _describe_review_reply_submit_blocker(blocker: str | None) -> str:
     )
 
 
+def _review_reply_submit_skip_reason(blockers: object) -> str:
+    """One short Korean reason for a draft the bulk submit did not post (2026-12-17)."""
+    codes = [str(one or "").strip() for one in (blockers or []) if str(one or "").strip()]
+    if review_reply_publish_gate.BLOCKER_MANDATORY_SAFETY in codes:
+        return "필수 안전 검사 미통과(답글 본문을 고친 뒤 다시 승인하세요)"
+    codes = [one for one in codes if not _review_reply_submit_environment_failure(one)] or codes
+    if not codes:
+        return "자동 게시 대상 아님"
+    return _describe_review_reply_submit_blocker(codes[0])
+
+
 def _classify_review_reply_terminal_failure(exc: HTTPException) -> str | None:
     detail = str(exc.detail or "").strip()
     if exc.status_code == 404 and detail == "seller_review_not_found":
@@ -31816,6 +31827,8 @@ def _run_review_reply_bulk_stage_job(
     existing_reply_enrichment = 0
     terminal_completed = 0
     failure_reasons: Counter[str] = Counter()
+    # 2026-12-17: submit skips were silent ("완료" with skipped 1); keep why each draft was not posted.
+    skip_reasons: Counter[str] = Counter()
     target_ids0 = [str(one or "").strip() for one in target_ids if str(one or "").strip()]
     try:
         if stage in ("approve", "reject"):
@@ -32078,6 +32091,7 @@ def _run_review_reply_bulk_stage_job(
                         ctx = _build_review_reply_submit_context(db, draft_id=draft_id)
                         if not bool(ctx["can_submit"]):
                             skipped += 1
+                            skip_reasons[_review_reply_submit_skip_reason(ctx.get("blockers"))] += 1
                         else:
                             draft_row = ctx["draft_row"]
                             review_row = ctx["review_row"]
@@ -32104,6 +32118,7 @@ def _run_review_reply_bulk_stage_job(
                             failure_reasons[f"HTTPException:{env_marker}"] += 1
                         else:
                             skipped += 1
+                            skip_reasons[_review_reply_submit_skip_reason([str(exc.detail or "").split(":", 1)[0]])] += 1
                     except Exception as exc:
                         failed += 1
                         reason_key = f"{type(exc).__name__}:{str(exc or '').strip()[:120]}"
@@ -32157,6 +32172,10 @@ def _run_review_reply_bulk_stage_job(
                             f"{key} x{count}" for key, count in failure_reasons.most_common(3)
                         )
                         failure_summary = f" 실패 사유: {top_reasons}"
+                    if skip_reasons:
+                        failure_summary += " 게시하지 않은 건: " + ", ".join(
+                            f"{key} {count}건" for key, count in skip_reasons.most_common(3)
+                        )
                     if pending_targets <= 0:
                         final_status = "SUCCESS" if failed == 0 else ("PARTIAL" if succeeded > 0 else "FAILED")
                         final_detail = (
