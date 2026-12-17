@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 14:14 · Claude Code · NAS 배포 analytics_20261217_140007 (답글 자동 게시 새 리뷰 화면 대응)
+- 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
+- NAS DB 백업 `backups/analytics_nas_db_pre_140007_deploy_20261217_140309.dump`(105/105 표). 가이드 40b0332b 그대로
+- canonical/main e4d54aa → 1fa5e70. VerifyOnly PASS(133832 → 140007 FORWARD) 후 배포, 기록 `releases/_nas_deploys/analytics_20261217_140007__20261217_141322.json`. FULL MATCH(CODE 453a89af). NAS API에 새 화면 검색 코드 반영 확인
+- 남은 일: 사용자가 NAS에서 1건 게시해 등록 확인 단계 확인
+
 ## 2026-12-17 14:02 · Claude Code · 답글 자동 게시: 판매자센터 새(React) 리뷰 화면 대응 (로컬 완료, NAS 대기)
 - 원인: 리뷰 관리 화면이 `/contents/review/search` React 화면으로 바뀌어 `form[name="vm.searchForm"]`(Angular)가 없음 → 리뷰 번호 검색·행 열기가 매번 실패(NAS 13:49 작업 22건 실패 후 사용자 중지). 판매자센터 검색 API(`/api/v3/contents/reviews/search`)는 그대로 동작
 - 새 화면 구조(이 PC Chrome에서 확인): 상세검색 콤보(기본 리뷰글번호)+textarea, 폼 밖 "검색" 버튼, ag-grid 행의 `col-id`(id, hasComment, reviewContent 링크), 상세 창 `.mst-modal-content`("리뷰 상세보기", 판매자답글 textarea, "0 / 1000", "답글 등록"/"닫기"; 답글 있으면 "답글 수정/삭제"). 리뷰 번호 검색은 날짜 범위와 무관
