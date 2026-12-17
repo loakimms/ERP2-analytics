@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 17:37 · Claude Code · NAS 배포 analytics_20261217_172847 (일괄 게시 건너뜀 사유 표시)
+- 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
+- NAS DB 백업 `backups/analytics_nas_db_pre_172847_deploy_20261217_173041.dump`(105/105 표). 가이드 40b0332b 그대로
+- canonical/main 1fa5e70 → a000f6d. VerifyOnly PASS(140007 → 172847 FORWARD) 후 배포, 기록 `releases/_nas_deploys/analytics_20261217_172847__20261217_173610.json`. FULL MATCH(CODE 76192e5e). NAS API에 건너뜀 사유 코드 반영 확인
+- 남은 일: 리뷰 5129639152 답글에 "이상 시 사용 중단·문의" 문장 추가·재승인은 사용자 몫
+
 ## 2026-12-17 17:30 · Claude Code · 승인 1건 미게시 원인 확인 + 건너뜀 사유 표시 (로컬 완료, NAS 대기)
 - NAS 일괄 게시 결과: 오늘 1,238건 실제 게시(분당 약 9건, 모두 저장 답글 = 초안 본문). 게시 완료 누계 1,840
 - 사용자 보고 "승인완료 1건은 자동 게시해도 안 됨": 리뷰 5129639152(12-16, 4점, "염색약에 알러지 있어서 천연 헤나염색하는데 만족"). 필수 안전 검사 `SAFETY_GUIDANCE_MISSING`(사유 `reaction_prone_customer_without_established_use`)로 게시 대상에서 빠짐 → 작업은 "완료, 건너뜀 1"만 표시되고 이유가 안 보였음
