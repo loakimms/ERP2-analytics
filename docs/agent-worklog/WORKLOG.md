@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 17:50 · Claude Code · NAS 배포 analytics_20261217_174206 (타사 염색약 알레르기 검수 수정)
+- 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
+- NAS DB 백업 `backups/analytics_nas_db_pre_174206_deploy_20261217_174403.dump`(105/105 표). 가이드 40b0332b 그대로
+- canonical/main a000f6d → d7edecd. VerifyOnly PASS(172847 → 174206 FORWARD) 후 배포, 기록 `releases/_nas_deploys/analytics_20261217_174206__20261217_174926.json`. FULL MATCH(CODE 48aaa067)
+- NAS에서 리뷰 5129639152 게시 가능 판정 확인(읽기 전용). 실제 게시는 사용자 몫
+
 ## 2026-12-17 17:43 · Claude Code · 안전 검사: 타사 염색약 알레르기 → 헤나 사용 리뷰는 반응 체질 보류에서 제외 (로컬 완료, NAS 대기)
 - 사용자 지적: 리뷰 5129639152 "염새약에 알러지 있어서 천연 헤나염색하는데 만족"은 타사 일반 염색약 알레르기이지 우리 제품 반응이 아님
 - 원인: `review_reply_publish_gate` 가 "알러지 있어서"를 반응 체질(DISPOSITION)로, 장기 사용 표현이 없어 UNDECIDED로 보고 사용 중단·문의 안내를 필수로 요구
