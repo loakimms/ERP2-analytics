@@ -5,6 +5,12 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 13:46 · Claude Code · NAS 배포 analytics_20261217_133832 (자동 게시: 리뷰 화면 없으면 시작 안 함·첫 실패에서 중단)
+- 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
+- NAS DB 백업 `backups/analytics_nas_db_pre_133832_deploy_20261217_133959.dump`(105/105 표). 가이드 40b0332b 그대로
+- canonical/main 309cba2 → e4d54aa. VerifyOnly PASS(131625 → 133832 FORWARD) 후 배포, 기록 `releases/_nas_deploys/analytics_20261217_133832__20261217_134527.json`. FULL MATCH(CODE f8442f18)
+- 남은 일: .28 PC 수집용 Chrome 판매자센터 로그인(사용자) 후 자동 게시 재실행
+
 ## 2026-12-17 13:40 · Claude Code · 일괄 자동 게시: 리뷰 화면 없으면 시작 안 함·첫 실패에서 중단 (로컬 완료, NAS 대기)
 - 사용자 지시: "네, 고쳐줘"(리뷰 화면 없을 때 첫 건에서 멈추고 안내)
 - `api/main.py`: 게시 시작 시 기존 `_review_reply_seller_center_ready()`로 리뷰 관리 화면을 한 번 확인, 없으면 작업을 만들지 않고 FAILED 안내("수집용 Chrome에서 판매자센터에 로그인하고 리뷰 관리 화면을 연 뒤 다시 실행"). 실행 중 `seller_review_page_not_open`·호스트 Chrome 없음 계열 실패가 나면 남은 건은 시도하지 않고 중단(처리 건수·남은 건수 안내). 초안 상태는 그대로
