@@ -3835,6 +3835,9 @@ class ReviewReplyDraftApiTest(unittest.TestCase):
             "main._review_reply_bulk_stage_cdp_preflight",
             return_value={"ok": True},
         ), patch(
+            "main._review_reply_seller_center_ready",
+            return_value={"ready": True, "reason": "ok"},
+        ), patch(
             "main._run_review_reply_bulk_stage_job",
             return_value=None,
         ):

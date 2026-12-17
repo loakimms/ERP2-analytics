@@ -31581,6 +31581,38 @@ def _review_reply_bulk_stage_cdp_preflight(cdp_url_override: str | None) -> dict
         }
 
 
+# 2026-12-17: failures that hit every remaining target the same way (no review tab, no host Chrome).
+REVIEW_REPLY_SUBMIT_ENVIRONMENT_FAILURE_MARKERS = (
+    "seller_review_page_not_open",
+    "browser_host_cdp_not_enabled",
+    "browser_host_cdp_disabled",
+    "host_cdp_required",
+    "playwright_disabled",
+)
+
+
+def _review_reply_submit_environment_failure(reason: str | None) -> str | None:
+    text = str(reason or "")
+    for marker in REVIEW_REPLY_SUBMIT_ENVIRONMENT_FAILURE_MARKERS:
+        if marker in text:
+            return marker
+    return None
+
+
+def _review_reply_seller_center_not_ready_detail(stage_label: str, reason: str, *, stopped: bool = False) -> str:
+    head = f"{stage_label} 작업을 중단했습니다." if stopped else f"{stage_label} 작업을 시작하지 않았습니다."
+    if "seller_review_page_not_open" in reason:
+        guide = (
+            "게시용 Chrome에 스마트스토어 판매자센터 리뷰 관리 화면이 열려 있지 않습니다. "
+            "수집용 Chrome에서 판매자센터에 로그인하고 리뷰 관리 화면을 연 뒤 다시 실행하세요."
+        )
+    elif "login" in reason.lower():
+        guide = "판매자센터 로그인이 필요합니다. 수집용 Chrome에서 로그인하고 리뷰 관리 화면을 연 뒤 다시 실행하세요."
+    else:
+        guide = "게시용 Chrome의 판매자센터 리뷰 관리 화면을 사용할 수 없습니다."
+    return f"{head} {guide} (사유: {reason})"
+
+
 REVIEW_REPLY_AI_REVIEW_WORKERS = max(1, min(int(os.getenv("REVIEW_REPLY_AI_REVIEW_WORKERS") or "4"), 8))
 
 
@@ -31957,15 +31989,43 @@ def _run_review_reply_bulk_stage_job(
                             elif result_type in REVIEW_REPLY_TERMINAL_BLOCKER_DETAILS:
                                 terminal_completed += 1
                             succeeded += 1
-                    except HTTPException:
-                        skipped += 1
+                    except HTTPException as exc:
                         db.rollback()
+                        env_marker = _review_reply_submit_environment_failure(str(exc.detail or ""))
+                        if env_marker:
+                            failed += 1
+                            failure_reasons[f"HTTPException:{env_marker}"] += 1
+                        else:
+                            skipped += 1
                     except Exception as exc:
                         failed += 1
                         reason_key = f"{type(exc).__name__}:{str(exc or '').strip()[:120]}"
                         failure_reasons[reason_key] += 1
                         db.rollback()
+                        env_marker = _review_reply_submit_environment_failure(str(exc or ""))
+                    else:
+                        env_marker = None
                     processed += 1
+                    if env_marker:
+                        # 2026-12-17: the same environment problem would fail every remaining target; stop here.
+                        _save_review_reply_bulk_stage_job_state(
+                            job_id=job_id,
+                            run_date=run_date,
+                            stage=stage,
+                            filtered_total=filtered_total,
+                            pending_targets=max(len(target_ids0) - processed, 0),
+                            processed=processed,
+                            succeeded=succeeded,
+                            failed=failed,
+                            skipped=skipped,
+                            detail=_review_reply_seller_center_not_ready_detail(
+                                REVIEW_REPLY_BULK_STAGE_LABELS.get(stage, stage), env_marker, stopped=True
+                            )
+                            + f" 처리 {processed}건(성공 {succeeded}건) 뒤 남은 {max(len(target_ids0) - processed, 0)}건은 시도하지 않았습니다.",
+                            status="PARTIAL" if succeeded > 0 else "FAILED",
+                            finished=True,
+                        )
+                        return
                     if _is_review_reply_bulk_stage_cancel_requested(job_id, run_date):
                         _save_review_reply_bulk_stage_job_state(
                             job_id=job_id,
@@ -32290,6 +32350,26 @@ def start_review_reply_bulk_stage(
                 failed=0,
                 skipped=0,
                 detail=detail,
+            )
+    if stage == "submit":
+        # 2026-12-17: posting only uses a seller-center review tab that is already open (and logged in).
+        # Without it every target failed one by one (1237 x seller_review_page_not_open); check once before starting.
+        readiness = _review_reply_seller_center_ready(cdp_url_override)
+        if not bool(readiness.get("ready")):
+            reason = str(readiness.get("reason") or "seller_center_not_ready").strip()
+            return ReviewReplyBulkStageJobResponse(
+                ok=True,
+                scheduled=False,
+                stage=stage,  # type: ignore[arg-type]
+                stage_label=stage_label,
+                status="FAILED",
+                filtered_total=filtered_total,
+                pending_targets=len(target_ids),
+                processed=0,
+                succeeded=0,
+                failed=0,
+                skipped=0,
+                detail=_review_reply_seller_center_not_ready_detail(stage_label, reason),
             )
     run_date = _today_kst()
     job_id = hashlib.sha256(f"reply-bulk-stage|{stage}|{time.time()}|{random.random()}".encode("utf-8")).hexdigest()[:16]

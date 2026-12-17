@@ -536,6 +536,78 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self.assertEqual(detail["failed"], 2)
         self.assertIn("cdp_playwright_connect_failed", detail["detail"])
 
+    def test_bulk_stage_submit_stops_on_first_missing_review_page(self) -> None:
+        # 2026-12-17: without an open seller-center review tab, NAS failed 1237 targets one by one.
+        for idx in range(3):
+            self._draft(f"d-stage-nopage-{idx}", self._review(f"stage-nopage-{idx}"))
+        calls: list[str] = []
+
+        def fake_submit(db, *, draft_row, review_row):
+            calls.append(draft_row.draft_id)
+            raise RuntimeError("Playwright worker task failed: 503: seller_review_page_not_open")
+
+        p1, p2, p3 = self._ready_patches()
+        run_date = main._today_kst()
+        with p1, p2, p3, patch("main._submit_review_reply_and_sync", side_effect=fake_submit), patch(
+            "main._is_review_reply_bulk_stage_cancel_requested", return_value=False
+        ):
+            main._run_review_reply_bulk_stage_job(
+                job_id="stage-nopage-test",
+                run_date=run_date,
+                stage="submit",
+                filtered_total=3,
+                target_ids=[f"d-stage-nopage-{idx}" for idx in range(3)],
+                product_url=None,
+                model=None,
+                style_level=3,
+                style_controls=None,
+                max_pages=1,
+            )
+
+        with SessionLocal() as db:
+            row = (
+                db.query(AnalyticsJobRun)
+                .filter(AnalyticsJobRun.job_name == "review-reply-bulk-stage:stage-nopage-test")
+                .one()
+            )
+            detail = json.loads(row.detail or "{}")
+            statuses = {
+                one.draft_id: one.status
+                for one in db.query(ReviewReplyDraft).filter(ReviewReplyDraft.draft_id.like("d-stage-nopage-%")).all()
+            }
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(row.status, "FAILED")
+        self.assertIsNotNone(row.finished_at)
+        self.assertEqual(detail["processed"], 1)
+        self.assertEqual(detail["failed"], 1)
+        self.assertEqual(detail["pending_targets"], 2)
+        self.assertIn("리뷰 관리 화면", detail["detail"])
+        self.assertIn("남은 2건은 시도하지 않았습니다", detail["detail"])
+        self.assertEqual(set(statuses.values()), {"approved"})
+
+    def test_bulk_stage_submit_start_refuses_without_review_page(self) -> None:
+        self._draft("d-stage-start-nopage", self._review("stage-start-nopage"))
+        client = TestClient(main.app)
+        with patch("main.require_role_level", return_value=["superadmin"]), patch(
+            "main._check_review_reply_commerce_api_ready", return_value={"ready": True, "reason": None}
+        ), patch(
+            "main._check_review_reply_bulk_browser_ready", return_value={"ready": True, "reason": None}
+        ), patch(
+            "main._review_reply_bulk_stage_cdp_preflight", return_value={"ok": True}
+        ), patch(
+            "main._review_reply_seller_center_ready",
+            return_value={"ready": False, "reason": "seller_review_page_not_open"},
+        ), patch("main._run_review_reply_bulk_stage_job", return_value=None) as run_mock:
+            resp = client.post("/reviews/reply-bulk-stage/start", json={"stage": "submit", "status_filter": "all"})
+
+        self.assertEqual(resp.status_code, 200, msg=resp.text)
+        body = resp.json()
+        self.assertFalse(body["scheduled"])
+        self.assertEqual(body["status"], "FAILED")
+        self.assertIn("시작하지 않았습니다", body["detail"])
+        self.assertIn("리뷰 관리 화면", body["detail"])
+        run_mock.assert_not_called()
+
     def test_bulk_stage_cdp_preflight_reports_playwright_timeout(self) -> None:
         class FakeResponse:
             status = 200
