@@ -5,6 +5,15 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 09:20 · Claude Code · Host Agent 2026.12.17-seller-center-layout (리뷰·방문 경로 수집 복구, 로컬)
+- 수정(`tools/host-agent.ps1`): 방문 경로는 iframe이 없으면 본문에서 "방문 리포트"와 날짜 입력칸을 찾음. 리뷰는 내용 없는 iframe을 후보에서 제외. 기존 조건은 주석으로 보존
+- 새 탭에서 수정된 수집 스크립트 전체 실행: 리뷰(날짜 선택→검색→엑셀 다운로드), 방문 경로(직접선택→건수/경로→조회→엑셀만들기→다운로드) 모두 성공. 시험 파일은 scratchpad로 옮김
+- 릴리스: 버전 2026.12.17-seller-center-layout / 20261217-0930. 서버 허용표(`COLLECTOR_AGENT_RELEASE_CAPABILITIES`), `hostAgentRelease.ts`, 설치본 재포함. 메뉴 동기화 시험의 "더 최신 Agent" 값 20261218-0100으로 갱신
+- 시험: tsc OK, 메뉴 동기화 화면 13/13. 기존 실패(배포 이미지에서도 동일): `hostAgentRelease.test` 목록 1건, `test_menu_sync_visit_path_compat` 2건, `test_togle_no_data_recheck` 1건
+- 커밋 bfb5e4b(푸시). 로컬 analytics_20261217_090101. 이 PC 에이전트 표준 업데이트 완료(20261208-1500 → 20261217-0930)
+- 로컬 재수집: 방문 경로 12-16 SUCCESS 26행, 리뷰 12-16~17 SUCCESS 25행
+- 남은 일: NAS 서버는 새 에이전트 버전을 모름 → NAS에서 방문 경로·쿠팡/토글 매출·리뷰 자동 게시가 "지원하지 않는 Agent"로 건너뜀. NAS 배포 필요(승인 대기)
+
 ## 2026-12-17 09:10 · Claude Code · 자동 수집 실패 원인 조사(리뷰 수집·방문 경로, 읽기 전용)
 - 실패 항목: NAS `reviews_collect`(12-17 05:30부터 `review_page_not_ready`), `store_visit_path`(12-17 07:30부터 `visit_page_not_ready`). 로컬은 `store_visit_path`만 같은 오류로 실패(로컬 `reviews_collect`는 12-08 이후 실행 기록 없음). 나머지 22개 일정은 성공
 - 원인: 12-16~12-17 사이 네이버 판매자센터 화면 구조 변경. `#/review/search` → `/contents/review/search`, 방문 리포트는 액자(iframe) 없이 본문에 직접 표시(본문에 date-picker-input 4개)
