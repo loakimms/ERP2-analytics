@@ -187,6 +187,29 @@ class MandatorySafetyCodesTest(unittest.TestCase):
             codes = gate.mandatory_safety_codes(reply, review, 5)
             self.assertEqual(codes, [expected] if expected else [], msg=name)
 
+    def test_allergy_to_ordinary_dye_that_led_to_henna_is_another_products_reaction(self) -> None:
+        # 2026-12-17 owner correction (NAS review 5129639152): the allergy is to ordinary dye, not to this henna.
+        reply = (
+            "안녕하세요 고객님, 소중한 후기 남겨주셔서 감사합니다. 일반 염색약 알레르기 때문에 천연 헤나를 사용하고 계신데 "
+            "만족하셨다니 다행입니다. 사용 전에는 팔 안쪽 패치 테스트와 작은 모발 테스트를 먼저 해보시는 것을 권장드리고 있습니다. "
+            "앞으로도 편안한 사용 되시길 바랍니다."
+        )
+        for review in (
+            "염새약에 알러지 있어서 천연 헤나염색하는데 만족합니다",
+            "염색약에 알러지가 있어서 헤나로 바꿨는데 좋아요",
+        ):
+            self.assertEqual(gate.review_reaction_status(review)["status"], "NO_CURRENT_REACTION", msg=review)
+            self.assertEqual(gate.mandatory_safety_codes(reply, review, 4), [], msg=review)
+        # Still blocked: no switch to henna, the dye named as this product, or a reaction to this product.
+        for review, status in (
+            ("염색약에 알러지 있는데 써봤어요", "UNDECIDED"),
+            ("수자타 염색약에 알러지 있어서 천연 헤나 찾다가 샀어요", "UNDECIDED"),
+            ("알러지 체질이라 걱정되는데 처음 써봐요", "UNDECIDED"),
+            ("이 염색약 쓰고 알러지 올라왔어요", "CURRENT_REACTION"),
+        ):
+            self.assertEqual(gate.review_reaction_status(review)["status"], status, msg=review)
+            self.assertEqual(gate.mandatory_safety_codes(reply, review, 4), ["SAFETY_GUIDANCE_MISSING"], msg=review)
+
     def test_customer_inquiry_and_declined_claim_are_not_overblocked(self) -> None:
         for name, review, reply in NEUTRAL_CONTEXT_CASES:
             self.assertNotIn("UNVERIFIED_EFFICACY", base.v3.check_reply_quality(reply, review, 5)["blocking"], msg=name)

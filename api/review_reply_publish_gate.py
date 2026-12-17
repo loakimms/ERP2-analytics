@@ -73,6 +73,16 @@ _SWITCHED_TO_THIS_RE = re.compile(
     r"(?:그러다가?|그래서|이후|그\s*뒤|그\s*후)[^.!?]{0,30}(?:수자타|이\s*제품|여기\s*제품)"
     r"|수자타[^.!?]{0,20}(?:알게|바꾸|바꿔|바꿨|구매|구입|찾|정착)"
 )
+# 2026-12-17 owner correction: "염색약에 알러지 있어서 천연 헤나염색하는데 만족" is an allergy to ordinary (other
+# brand) dye; the customer chose henna because of it. A sensitivity aimed at a dye that is not named as henna or
+# Sujata, followed by the customer turning to henna or natural dye, is another product's reaction, not a disposition.
+_DYE_ALLERGY_TARGET_RE = re.compile(
+    r"(?P<pre>\S{0,8})\s*(?:염[색새]약|염색제|화학\s*염색|새치\s*염색약)\s*(?:에|에는|엔|에도|에\s*대한|으로|에\s*대해)?\s*$"
+)
+_HENNA_OR_THIS_RE = re.compile(r"헤나|수자타|천연|이\s*제품")
+_TURNED_TO_HENNA_RE = re.compile(
+    r"(?:있어서|있어|있고|때문에|땜에|라서|여서|이라|해서)[^.!?]{0,20}(?:헤나|천연\s*염색|수자타|이\s*제품)"
+)
 # "흰머리를 가려줘야" is covering grey hair, not itching ("가려워").
 _COVER_SENSE_RE = re.compile(r"^[주줘지져진]")
 _CUSTOMER_VOICE_RE = re.compile(r"셨다니|셨다는|신다니|시다니|말씀|느끼셨|느끼신|받으셨|전해주|하셨군요|모르시|드셨다니")
@@ -107,6 +117,13 @@ def _reaction_of_named_other_product(clause: str, match: re.Match, later_text: s
     return bool(_PAST_REACTION_RE.search(clause[match.end():])) and bool(_SWITCHED_TO_THIS_RE.search(later_text))
 
 
+def _allergy_to_other_dye(clause: str, match: re.Match, later_text: str) -> bool:
+    target = _DYE_ALLERGY_TARGET_RE.search(clause[: match.start()])
+    if not target or _HENNA_OR_THIS_RE.search(target.group("pre") or ""):
+        return False
+    return bool(_TURNED_TO_HENNA_RE.search(clause[match.end():] + " " + later_text))
+
+
 def _mention_kind(clause: str, match: re.Match, *, delim: str, next_clause: str, later_text: str = "") -> str | None:
     if match.group(0).startswith("가려") and _COVER_SENSE_RE.search(clause[match.end():]):
         return None
@@ -120,7 +137,11 @@ def _mention_kind(clause: str, match: re.Match, *, delim: str, next_clause: str,
         or _RELIEF_BEFORE_RE.search(clause[max(0, match.start() - 6): match.start()])
     ):
         return REACTION_NEGATED
-    if _OTHER_PRODUCT_RE.search(clause) or _reaction_of_named_other_product(clause, match, later_text):
+    if (
+        _OTHER_PRODUCT_RE.search(clause)
+        or _reaction_of_named_other_product(clause, match, later_text)
+        or _allergy_to_other_dye(clause, match, later_text)
+    ):
         return REACTION_OTHER_PRODUCT
     if _PAST_CONTRAST_RE.search(clause[-2:] + delim) and (_RELIEF_RE.search(next_clause) or _OTHER_PRODUCT_RE.search(next_clause)):
         return REACTION_OTHER_PRODUCT
