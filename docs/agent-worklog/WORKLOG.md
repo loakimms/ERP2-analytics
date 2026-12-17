@@ -5,6 +5,13 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-17 09:15 · Claude Code · NAS 배포 analytics_20261217_090101 (Host Agent 판매자센터 화면 변경 대응)
+- 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
+- NAS DB 백업 `backups/analytics_nas_db_pre_090101_deploy_20261217_090542.dump`(105/105 표). 가이드 40b0332b 그대로
+- canonical/main 7df42ef → f8bce89. VerifyOnly PASS 후 배포, 기록 `releases/_nas_deploys/analytics_20261217_090101__20261217_091153.json`. FULL MATCH(CODE 77fed7aa)
+- 이제 NAS 서버가 새 Agent(2026.12.17-seller-center-layout/20261217-0930)의 방문 경로·매출·자동 게시 작업을 허용
+- NAS 빠진 날짜 재수집(방문 경로 12-16, 리뷰 12-16~17): NAS API는 로그인 토큰이 필요하고, 서버 안에서 직접 실행하는 방식은 도구 권한에서 막혀 미실행. 수집 설정 화면에서 수동 실행하거나 다음 일정(리뷰 05:30, 방문 경로 07:30, 미완료 재시도)에서 채워짐
+
 ## 2026-12-17 09:20 · Claude Code · Host Agent 2026.12.17-seller-center-layout (리뷰·방문 경로 수집 복구, 로컬)
 - 수정(`tools/host-agent.ps1`): 방문 경로는 iframe이 없으면 본문에서 "방문 리포트"와 날짜 입력칸을 찾음. 리뷰는 내용 없는 iframe을 후보에서 제외. 기존 조건은 주석으로 보존
 - 새 탭에서 수정된 수집 스크립트 전체 실행: 리뷰(날짜 선택→검색→엑셀 다운로드), 방문 경로(직접선택→건수/경로→조회→엑셀만들기→다운로드) 모두 성공. 시험 파일은 scratchpad로 옮김
