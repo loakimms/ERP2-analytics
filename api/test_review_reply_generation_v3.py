@@ -565,6 +565,134 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self.assertEqual(result["url"], "http://192.168.0.28:9223")
         self.assertTrue(str(result["reason"]).startswith("cdp_playwright_connect_failed:"))
 
+    def test_cdp_close_unresponsive_pages_closes_only_hung_pages(self) -> None:
+        # 2026-12-17: a hung seller-center tab made connect_over_cdp time out on NAS auto-post.
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self, *_args):
+                return json.dumps(
+                    {"webSocketDebuggerUrl": "ws://127.0.0.1:9223/devtools/browser/abc"}
+                ).encode("utf-8")
+
+        targets = [
+            {"targetId": "ok", "type": "page", "url": "https://ok.example/"},
+            {"targetId": "hung", "type": "page", "url": "https://sell.smartstore.naver.com/contents/review/search"},
+            {"targetId": "dialog", "type": "page", "url": "https://dialog.example/"},
+            {"targetId": "sw", "type": "service_worker", "url": "chrome-extension://x/bg.js"},
+        ]
+        closed_ids: list[str] = []
+        seen_urls: list[str] = []
+
+        class FakeWs:
+            def __init__(self):
+                self.queue: list[str] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def send(self, raw):
+                msg = json.loads(raw)
+                mid, method, params, sid = msg["id"], msg["method"], msg.get("params") or {}, msg.get("sessionId")
+                if method == "Target.getTargets":
+                    self.queue.append(json.dumps({"id": mid, "result": {"targetInfos": targets}}))
+                elif method == "Target.attachToTarget":
+                    self.queue.append(json.dumps({"id": mid, "result": {"sessionId": "s-" + params["targetId"]}}))
+                elif method == "Runtime.evaluate":
+                    if sid == "s-ok":
+                        self.queue.append(json.dumps({"id": mid, "result": {"result": {"value": 1}}}))
+                elif method == "Page.enable":
+                    if sid == "s-dialog":
+                        self.queue.append(
+                            json.dumps({"method": "Page.javascriptDialogOpening", "sessionId": sid, "params": {}})
+                        )
+                        self.queue.append(json.dumps({"id": mid, "result": {}}))
+                elif method == "Target.closeTarget":
+                    closed_ids.append(params["targetId"])
+                    self.queue.append(json.dumps({"id": mid, "result": {"success": True}}))
+                else:
+                    self.queue.append(json.dumps({"id": mid, "result": {}}))
+
+            def recv(self, timeout=None):
+                if self.queue:
+                    return self.queue.pop(0)
+                raise TimeoutError()
+
+        def fake_connect(url, **_kwargs):
+            seen_urls.append(url)
+            return FakeWs()
+
+        with patch("main.urllib.request.urlopen", return_value=FakeResponse()), patch(
+            "websockets.sync.client.connect", side_effect=fake_connect
+        ):
+            result = main._cdp_close_unresponsive_pages(
+                "http://192.168.0.28:9223/json/version", probe_timeout_sec=0.05
+            )
+
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["checked"], 3)
+        self.assertEqual(closed_ids, ["hung"])
+        self.assertEqual([x["target_id"] for x in result["closed"]], ["hung"])
+        self.assertEqual([x["target_id"] for x in result["kept_dialog"]], ["dialog"])
+        self.assertTrue(seen_urls[0].startswith("ws://192.168.0.28:9223/"))
+
+    def test_bulk_stage_cdp_preflight_cleans_hung_pages_before_connect(self) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self, *_args):
+                return b"{}"
+
+        order: list[str] = []
+
+        class FakeBrowser:
+            contexts: list = []
+
+            def close(self):
+                pass
+
+        class FakeChromium:
+            def connect_over_cdp(self, url, timeout=None):
+                order.append("connect")
+                return FakeBrowser()
+
+        class FakePw:
+            chromium = FakeChromium()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def fake_cleanup(url, **_kwargs):
+            order.append("cleanup")
+            return {"checked": 2, "closed": [{"target_id": "hung", "url": "x"}], "kept_dialog": [], "error": None}
+
+        with patch("main.urllib.request.urlopen", return_value=FakeResponse()), patch(
+            "main.sync_playwright", return_value=FakePw()
+        ), patch("main._cdp_close_unresponsive_pages", side_effect=fake_cleanup):
+            result = main._review_reply_bulk_stage_cdp_preflight("http://192.168.0.28:9223")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(order, ["cleanup", "connect"])
+        self.assertEqual(result["closed_unresponsive_pages"], 1)
+
     def test_bulk_stage_ai_review_records_verdict_without_status_change(self) -> None:
         key = self._review("stage-ai")
         self._draft("d-stage-ai", key, status="generated")

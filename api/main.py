@@ -941,6 +941,111 @@ def _pw_cdp_connect_url() -> str:
     return base_url
 
 
+def _cdp_close_unresponsive_pages(
+    http_base: str | None,
+    *,
+    probe_timeout_sec: float = 2.5,
+    max_pages: int = 40,
+) -> dict[str, object]:
+    """
+    2026-12-17: one hung page (renderer not answering) makes Playwright connect_over_cdp wait for it until the
+    connect timeout, so every CDP job on that Chrome fails (seen as cdp_playwright_connect_failed:TimeoutError).
+    Before connecting, probe each page over raw CDP and close the ones that answer neither Runtime.evaluate nor
+    Page.enable. A page with an open JS dialog answers Page.enable (and reports the dialog), so it is kept.
+    """
+    closed: list[dict[str, str]] = []
+    kept_dialog: list[dict[str, str]] = []
+    result: dict[str, object] = {"checked": 0, "closed": closed, "kept_dialog": kept_dialog, "error": None}
+    base = str(_as_http_url(http_base) or http_base or "").strip().rstrip("/")
+    try:
+        parsed_base = urlparse(base)
+        if parsed_base.scheme and parsed_base.netloc:
+            base = f"{parsed_base.scheme}://{parsed_base.netloc}"
+    except Exception:
+        pass
+    if not base:
+        return result
+    try:
+        from websockets.sync.client import connect as _ws_connect
+    except Exception as exc:  # pragma: no cover - dependency guard
+        result["error"] = f"websockets_unavailable:{type(exc).__name__}"
+        return result
+    try:
+        req = urllib.request.Request(f"{base}/json/version", headers={"User-Agent": "ERP2-Analytics-CDP-Health/1.0"})
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "ignore") or "{}")
+        ws_raw = str((payload or {}).get("webSocketDebuggerUrl") or "").strip()
+        if not ws_raw:
+            result["error"] = "cdp_websocket_url_missing"
+            return result
+        ws_url = _rewrite_cdp_websocket_url(base, ws_raw)
+        with _ws_connect(ws_url, open_timeout=3, close_timeout=1, max_size=None) as ws:
+            state = {"next_id": 0}
+            dialog_sessions: set[str] = set()
+
+            def _call(method: str, params: dict | None = None, session_id: str | None = None, timeout: float = 3.0):
+                state["next_id"] += 1
+                mid = state["next_id"]
+                msg: dict[str, object] = {"id": mid, "method": method, "params": params or {}}
+                if session_id:
+                    msg["sessionId"] = session_id
+                ws.send(json.dumps(msg))
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    try:
+                        raw = ws.recv(timeout=remaining)
+                    except TimeoutError:
+                        return None
+                    try:
+                        data = json.loads(raw)
+                    except Exception:
+                        continue
+                    if data.get("method") == "Page.javascriptDialogOpening" and data.get("sessionId"):
+                        dialog_sessions.add(str(data.get("sessionId")))
+                    if data.get("id") == mid:
+                        return data
+
+            targets = (((_call("Target.getTargets") or {}).get("result") or {}).get("targetInfos")) or []
+            pages = [t for t in targets if str((t or {}).get("type") or "") == "page"][: max(1, int(max_pages))]
+            for target in pages:
+                target_id = str(target.get("targetId") or "").strip()
+                if not target_id:
+                    continue
+                attached = _call("Target.attachToTarget", {"targetId": target_id, "flatten": True})
+                session_id = str((((attached or {}).get("result") or {}).get("sessionId")) or "").strip()
+                if not session_id:
+                    continue
+                result["checked"] = int(result["checked"]) + 1
+                evaluated = _call(
+                    "Runtime.evaluate",
+                    {"expression": "1", "returnByValue": True},
+                    session_id=session_id,
+                    timeout=probe_timeout_sec,
+                )
+                if evaluated is not None:
+                    _call("Target.detachFromTarget", {"sessionId": session_id}, timeout=1.5)
+                    continue
+                page_enabled = _call("Page.enable", {}, session_id=session_id, timeout=probe_timeout_sec)
+                url0 = str(target.get("url") or "")[:200]
+                if page_enabled is not None or session_id in dialog_sessions:
+                    kept_dialog.append({"target_id": target_id, "url": url0})
+                    _call("Target.detachFromTarget", {"sessionId": session_id}, timeout=1.5)
+                    continue
+                _call("Target.closeTarget", {"targetId": target_id}, timeout=3.0)
+                closed.append({"target_id": target_id, "url": url0})
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    if result["closed"]:
+        try:
+            print(f"[cdp-health] closed unresponsive pages on {base}: {result['closed']}", flush=True)
+        except Exception:
+            pass
+    return result
+
+
 def _host_cdp_http_base() -> str:
     """
     사용자가 '호스트(윈도우) 브라우저'에서 바로 열 수 있는 CDP HTTP Base URL을 만든다.
@@ -3206,6 +3311,8 @@ def _ensure_pw_context():
                 except Exception as e:
                     # probe 자체 실패도 동일 취급
                     raise TimeoutError(str(e or "cdp_unreachable")) from e
+                # 2026-12-17: a hung tab makes connect_over_cdp time out; close unresponsive pages first.
+                _cdp_close_unresponsive_pages(_pw_cdp_url())
                 PW_BROWSER = PW.chromium.connect_over_cdp(cdp_url)
                 # 이미 떠있는 기본 컨텍스트(사용자 프로필/쿠키 유지)를 우선 사용
                 contexts = list(getattr(PW_BROWSER, "contexts", []) or [])
@@ -31441,6 +31548,10 @@ def _review_reply_bulk_stage_cdp_preflight(cdp_url_override: str | None) -> dict
     except Exception as exc:
         return {"ok": False, "reason": f"cdp_http_unreachable:{type(exc).__name__}", "url": selected_url}
 
+    # 2026-12-17: a hung tab made this check fail with cdp_playwright_connect_failed:TimeoutError on NAS.
+    page_health = _cdp_close_unresponsive_pages(selected_url)
+    closed_pages = list(page_health.get("closed") or [])
+
     started = time.perf_counter()
     try:
         with sync_playwright() as pw:
@@ -31458,6 +31569,7 @@ def _review_reply_bulk_stage_cdp_preflight(cdp_url_override: str | None) -> dict
             "url": selected_url,
             "page_count": int(page_count or 0),
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            "closed_unresponsive_pages": len(closed_pages),
         }
     except Exception as exc:
         return {
@@ -31465,6 +31577,7 @@ def _review_reply_bulk_stage_cdp_preflight(cdp_url_override: str | None) -> dict
             "reason": f"cdp_playwright_connect_failed:{type(exc).__name__}",
             "url": selected_url,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            "closed_unresponsive_pages": len(closed_pages),
         }
 
 
