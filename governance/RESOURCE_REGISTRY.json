@@ -121,8 +121,8 @@
     "runtime":  {
                     "runtimeRootRecord":  "%LOCALAPPDATA%\\ERP2-Analytics-Ops\\runtime-root.json",
                     "composeProject":  "analytics_master",
-                    "currentImageTag":  "analytics_20261218_150721",
-                    "previousImageTag":  "analytics_20261218_143932",
+                    "currentImageTag":  "analytics_20261218_153604",
+                    "previousImageTag":  "analytics_20261218_150721",
                     "nasReferencedTags":  [
                                               "analytics_20261210_160256",
                                               "analytics_20261210_173303",
