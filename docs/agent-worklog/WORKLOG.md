@@ -5,6 +5,13 @@
 
 <!-- 새 항목은 이 줄 아래에 추가 -->
 
+## 2026-12-18 14:42 · Claude Code · 게시 시작 거절 사유 "RuntimeError" → 실제 사유 표시 (로컬 완료, NAS 대기)
+- 사용자 화면: 14:35 게시 시작 → "판매자센터 리뷰 관리 화면을 사용할 수 없습니다. (사유: RuntimeError)"
+- 원인: 당시 .28 Chrome에 리뷰 관리 탭 없이 커머스 로그인 탭만 있었음(seller_review_page_not_open). `_review_reply_seller_center_ready`가 Playwright 작업 스레드가 감싼 RuntimeError의 메시지를 버리고 클래스 이름만 반환
+- 이후 .28 로그인 완료 확인: 로그인 탭이 리뷰 관리 화면으로 바뀜, NAS 기준 준비 점검 ready=True(읽기 전용)
+- 수정: 알려진 사유 코드(seller_review_page_not_open 등) 또는 메시지를 사유로 남김. 리뷰 탭 없이 커머스/네이버 로그인 탭만 있으면 `seller_center_login_required` → "판매자센터 로그인이 필요합니다" 안내
+- 시험 generation_v3 189건 OK(1회 전체 통과, 공유 테스트 DB로 병렬 AI 검증 테스트가 가끔 21≠20), drafts 기존 3건 실패 그대로. 커밋 e108ea4(푸시). 로컬 analytics_20261218_143932 VERIFY PASS
+
 ## 2026-12-18 14:35 · Claude Code · NAS 배포 analytics_20261218_142639 (시작 거절 기록·'그냥 염색약' 비교 검수)
 - 사용자 승인: "NAS 배포 진행". NAS 진행 중 작업 없음 확인
 - NAS DB 백업 `backups/analytics_nas_db_pre_142639_deploy_20261218_142804.dump`(105/105 표). 가이드 40b0332b 그대로
