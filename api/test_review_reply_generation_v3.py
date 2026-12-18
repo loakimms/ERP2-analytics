@@ -673,6 +673,33 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self.assertEqual(main._review_reply_submit_skip_reason(["browser_host_cdp_not_enabled", "review_already_replied"]),
                          main._describe_review_reply_submit_blocker("review_already_replied"))
 
+    def test_seller_center_ready_reports_login_page_and_keeps_worker_error_text(self) -> None:
+        # 2026-12-18: NAS showed "(사유: RuntimeError)" while the collector Chrome only had the commerce login page.
+        class FakePage:
+            def __init__(self, url):
+                self.url = url
+
+        class FakeCtx:
+            pages = [FakePage("https://ads.naver.com/manage"), FakePage("https://accounts.commerce.naver.com/login?url=x")]
+
+        with patch("main._playwright_enabled", return_value=True), patch("main._use_host_chrome", return_value=True), patch(
+            "main._pw_in_worker_thread", return_value=True
+        ), patch("main._ensure_pw_context", return_value=FakeCtx()), patch("main._pw_runtime_mode", return_value="host_cdp"):
+            out = main._review_reply_seller_center_ready()
+        self.assertEqual(out, {"ready": False, "reason": "seller_center_login_required"})
+        self.assertIn("로그인이 필요합니다", main._review_reply_seller_center_not_ready_detail("승인 답글 자동 게시", out["reason"]))
+
+        with patch("main._playwright_enabled", return_value=True), patch("main._use_host_chrome", return_value=True), patch(
+            "main._run_in_pw_worker",
+            side_effect=RuntimeError("Playwright worker task failed: 503: seller_review_page_not_open"),
+        ):
+            out = main._review_reply_seller_center_ready()
+        self.assertEqual(out["reason"], "seller_review_page_not_open")
+
+        with patch("main._run_in_pw_worker", side_effect=RuntimeError("Playwright worker task failed: boom")):
+            out = main._review_reply_seller_center_ready()
+        self.assertEqual(out["reason"], "RuntimeError: Playwright worker task failed: boom")
+
     def test_bulk_stage_submit_start_refuses_without_review_page(self) -> None:
         self._draft("d-stage-start-nopage", self._review("stage-start-nopage"))
         client = TestClient(main.app)

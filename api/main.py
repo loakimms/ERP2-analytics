@@ -10229,6 +10229,21 @@ def _find_existing_seller_review_page(ctx) -> Optional[object]:
     return candidates[-1] if candidates else None
 
 
+def _seller_center_login_page_open(ctx) -> bool:
+    try:
+        pages = list(getattr(ctx, "pages", []) or [])
+    except Exception:
+        return False
+    for p in pages:
+        try:
+            u = str(getattr(p, "url", "") or "")
+        except Exception:
+            continue
+        if ("accounts.commerce.naver.com" in u and "/login" in u) or "nid.naver.com/nidlogin" in u:
+            return True
+    return False
+
+
 def _require_existing_seller_review_page(ctx):
     page = _find_existing_seller_review_page(ctx)
     if page is None:
@@ -20884,6 +20899,9 @@ def _review_reply_seller_center_ready(cdp_url_override: str | None = None) -> di
             ctx = _ensure_pw_context()
         if _pw_runtime_mode() != "host_cdp":
             return {"ready": False, "reason": "browser_host_cdp_not_enabled"}
+        if _find_existing_seller_review_page(ctx) is None and _seller_center_login_page_open(ctx):
+            # 2026-12-18: the collector Chrome showed only the commerce login page; say so instead of a bare error.
+            return {"ready": False, "reason": "seller_center_login_required"}
         page = _require_existing_seller_review_page(ctx)
         _ensure_smartstore_review_management_page(page)
         return {"ready": True, "reason": "ok"}
@@ -20895,7 +20913,11 @@ def _review_reply_seller_center_ready(cdp_url_override: str | None = None) -> di
     except HTTPException as exc:
         return {"ready": False, "reason": str(exc.detail or exc.status_code)[:120]}
     except Exception as exc:
-        return {"ready": False, "reason": type(exc).__name__}
+        # Archived 2026-12-18: return {"ready": False, "reason": type(exc).__name__}
+        # The Playwright worker wraps errors in RuntimeError; keep the known marker or the message, not just the class name.
+        text = str(exc or "").strip()
+        marker = _review_reply_submit_environment_failure(text)
+        return {"ready": False, "reason": marker or (f"{type(exc).__name__}: {text}"[:160] if text else type(exc).__name__)}
 
 
 def _read_seller_center_reply_body(review_id_original: str) -> dict:
