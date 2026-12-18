@@ -50,9 +50,34 @@ _RELIEF_RE = re.compile(
     r"|참을\s*필요|걱정\s*(?:없|안|을\s*덜)|편안|순하|순해|무난|문제\s*(?:없|안)"
 )
 _RELIEF_BEFORE_RE = re.compile(r"(?:안|못|전혀|하나도|없이)\s*$")
+# 2026-12-18 owner request (AI hold re-check): improvement, worry and "not the kind" wording is not a current reaction.
+# "가려움증에 많은 도움을 받았습니다", "트러블이 잘 나는편은 아닌게", "따가울까 가려울까 하는 염려가 사라져서".
+# "완화" is left out on purpose: "따가움은 샴푸하면 금방 완화 됩니다" still reports a sting.
+# "아닌/아니" only as "잘 나는 편은 아닌": "흑갈색아닌", "난리도 아니네요" follow a real reaction. "사라지고 있어요" is still
+# going on, so only the finished "사라졌" counts.
+_RELIEF_EXTRA_RE = re.compile(r"도움|사라졌|나아졌|좋아졌|편(?:은|이)?\s*아니|편(?:은|이)?\s*아닌")
+_WORRY_RE = re.compile(r"^\S{0,2}까[^.!?]{0,20}(?:염려|걱정|두려|무서)")
+# "유분이 넘 많은 제품은 가끔 피부에 트러블이" is a general remark about heavy products, not this one.
+_GENERIC_OTHER_PRODUCT_TOPIC_RE = re.compile(
+    r"(?:많은|강한|센|진한|무거운|독한|자극적인)\s*(?:제품|화장품|오일|크림|염색약)\s*(?:은|는|들은|들)"
+)
+# A reaction-prone customer who says they already used it and liked it is not undecided.
+_USED_THIS_RE = re.compile(
+    r"사용하는데|쓰는데|사용\s*중|쓰는\s*중|써\s*보니|쓰니까|쓰니\s|사용해\s*보니|사용하니|해\s*보니|하고\s*나니"
+    r"|만족|강추|좋아요|좋네요|좋았|좋습니다|괜찮았|괜찮네|괜찮아요|잘\s*맞"
+)
+# A reaction that did happen ("알러지가 일주일뒤에 나타나 피부과 다니며 고생") keeps a reaction-prone review undecided.
+_REACTION_HAPPENED_RE = re.compile(
+    r"나타나|나타났|올라왔|올라와서|일어났|고생|피부과|병원|진물|부었|붓고|약간\s*영향|영향은\s*있"
+    # "염색약과 같이 두피 알르레기가 있기는 한데 어쩔수가 없나봅시다" — still there with this product too.
+    r"|있기는\s*한데|있긴\s*한데|어쩔\s*수가?\s*없|같이\s*(?:두피\s*)?알[러레르]"
+)
+_ALLERGY_WORD_RE = re.compile(r"^알[러레르]")
+_NOT_USED_YET_RE = re.compile(r"사용\s*전|미사용|아직\s*(?:안|못)\s*(?:써|사용|해)|써\s*보고|사용해\s*보고")
 _ENUMERATION_RE = re.compile(r"거나|이나|든지")
 _OTHER_PRODUCT_RE = re.compile(
-    r"다른|일반|기존|시중|미용실|화학|기성|타사|염색\s*제품|염색샴푸|예전|과거|이전|전에는|전엔|그동안"
+    # 2026-12-18: typo "디른데품은 머리가려웠어요" and "딴 제품" added.
+    r"다른|디른|딴\s*(?:제품|거|건|염색)|일반|기존|시중|미용실|화학|기성|타사|염색\s*제품|염색샴푸|예전|과거|이전|전에는|전엔|그동안"
     r"|\d+\s*년\s*(?:전|동안)|(?:헤나|수자타|이\s*제품)\s*로\s*(?:돌아|바꿔|바꾼|바꾸|갈아|정착)|돌아\s*(?:섰|왔)|바꿨"
 )
 _DISPOSITION_RE = re.compile(
@@ -94,8 +119,14 @@ _TURNED_TO_HENNA_RE = re.compile(
     r"(?:있어서|있어|있고|때문에|땜에|라서|여서|이라|해서|[한인는있]데|지만|으로|로)[^.!?]{0,20}(?:헤나|천연\s*염색|천연\s*헤나|수자타|이\s*제품)"
 )
 # "흰머리를 가려줘야" is covering grey hair, not itching ("가려워").
-_COVER_SENSE_RE = re.compile(r"^[주줘지져진]")
-_CUSTOMER_VOICE_RE = re.compile(r"셨다니|셨다는|신다니|시다니|말씀|느끼셨|느끼신|받으셨|전해주|하셨군요|모르시|드셨다니")
+# Archived 2026-12-18: _COVER_SENSE_RE = re.compile(r"^[주줘지져진]")
+# 2026-12-18: "새치가 잘 가려집니다", "더 진하게 가려졌습니다" are covering too.
+_COVER_SENSE_RE = re.compile(r"^[주줘지져진졌집짐]")
+# Archived 2026-12-18: r"셨다니|셨다는|신다니|시다니|말씀|느끼셨|느끼신|받으셨|전해주|하셨군요|모르시|드셨다니"
+# 2026-12-18: "긍정적으로 느껴주셔서", "~ 것 같다는 점까지 나눠주셔서", "~ 사용하셨다고" are restatements too.
+_CUSTOMER_VOICE_RE = re.compile(
+    r"셨다니|셨다는|셨다고|신다니|시다니|말씀|느끼셨|느끼신|느껴\s*주|받으셨|전해\s*주|나눠\s*주|남겨\s*주|하셨군요|모르시|드셨다니"
+)
 _SELLER_SAFETY_ASSERT_RE = re.compile(
     r"(?:천연|자연|식물)\s*(?:유래\s*)?(?:성분|원료|제품)[^.!?]{0,25}(?:자극|안전|순하|순한|부작용|보호|편안)"
     r"|(?:자극|부작용)\s*(?:이|은)?\s*(?:없는|적은)\s*(?:제품|성분)|안전(?:한|합니다)\s*(?:제품|성분)|두피를\s*보호"
@@ -148,6 +179,8 @@ def _mention_kind(clause: str, match: re.Match, *, delim: str, next_clause: str,
         review_reply_v3._skin_mention_negated(clause, match)
         or _RELIEF_RE.search(window)
         or _RELIEF_BEFORE_RE.search(clause[max(0, match.start() - 6): match.start()])
+        or _RELIEF_EXTRA_RE.search(window)
+        or _WORRY_RE.search(after)
     ):
         return REACTION_NEGATED
     if (
@@ -155,6 +188,7 @@ def _mention_kind(clause: str, match: re.Match, *, delim: str, next_clause: str,
         or _reaction_of_named_other_product(clause, match, later_text)
         or _allergy_to_other_dye(clause, match, later_text)
         or _PLAIN_DYE_TOPIC_RE.search(clause[: match.start()])
+        or _GENERIC_OTHER_PRODUCT_TOPIC_RE.search(clause[: match.start()])
     ):
         return REACTION_OTHER_PRODUCT
     if _PAST_CONTRAST_RE.search(clause[-2:] + delim) and (_RELIEF_RE.search(next_clause) or _OTHER_PRODUCT_RE.search(next_clause)):
@@ -169,6 +203,7 @@ def review_reaction_status(review_text: object) -> dict:
     review = review_reply_v3._collapse(review_text)
     clauses = _clauses(review)
     kinds: list[str] = []
+    disposition_words: list[str] = []
     for idx, (clause, delim) in enumerate(clauses):
         next_clause = clauses[idx + 1][0] if idx + 1 < len(clauses) else ""
         later_text = " ".join(c for c, _ in clauses[idx + 1:])
@@ -177,9 +212,23 @@ def review_reaction_status(review_text: object) -> dict:
                 kind = _mention_kind(clause, m, delim=delim, next_clause=next_clause, later_text=later_text)
                 if kind:
                     kinds.append(kind)
+                    if kind == REACTION_DISPOSITION:
+                        disposition_words.append(m.group(0))
     if REACTION_CURRENT in kinds:
         status = "CURRENT_REACTION"
-    elif REACTION_DISPOSITION in kinds and not _ESTABLISHED_USE_RE.search(review):
+    # Archived 2026-12-18: elif REACTION_DISPOSITION in kinds and not _ESTABLISHED_USE_RE.search(review):
+    elif (
+        REACTION_DISPOSITION in kinds
+        and not _ESTABLISHED_USE_RE.search(review)
+        and (
+            # Only an allergy-prone customer who says they used it and liked it, with no reaction that happened, is
+            # cleared. A symptom word read as disposition ("민감해서 … 가끔 가렵기도") stays undecided.
+            _NOT_USED_YET_RE.search(review)
+            or _REACTION_HAPPENED_RE.search(review)
+            or not _USED_THIS_RE.search(review)
+            or not all(_ALLERGY_WORD_RE.search(word) for word in disposition_words)
+        )
+    ):
         status = "UNDECIDED"
     else:
         status = "NO_CURRENT_REACTION"

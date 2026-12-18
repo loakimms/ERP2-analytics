@@ -1087,7 +1087,11 @@ _COMPOSITION_CLAIM_RE = re.compile(
 )
 _UNSUPPORTED_REPLY_FACT_RE = re.compile(r"최신\s*제조|제조\s*상품|최근\s*제조")
 _UNMENTIONED_USE_PURPOSE_RE = re.compile(r"튼살")
-_RESTATED_TAIL_RE = re.compile(r"^[^.!?]{0,16}(?:셨다니|었다니|았다니|였다니|셨군요|셨네요|셨다는|다고\s*(?:하셨|말씀)|문의\s*주)")
+# Archived 2026-12-18: r"^[^.!?]{0,16}(?:셨다니|었다니|았다니|였다니|셨군요|셨네요|셨다는|다고\s*(?:하셨|말씀)|문의\s*주)"
+# 2026-12-18 owner request: "부작용 없이 사용하셨다고 남겨주셔서" restates the customer too.
+_RESTATED_TAIL_RE = re.compile(
+    r"^[^.!?]{0,16}(?:셨다니|었다니|았다니|였다니|셨군요|셨네요|셨다는|셨다고|다고\s*(?:하셨|말씀)|문의\s*주)"
+)
 _DECLINED_CLAIM_TAIL_RE = re.compile(
     r"^(?:(?:[^.!?]{0,18})(?:없|않|아니|어렵|금지|보류|불가|수는\s*없|수\s*없|드릴\s*수\s*없|안내드릴\s*수\s*없))"
 )
@@ -1100,7 +1104,9 @@ _GUIDE_RATIO_PAIRS = frozenset({(1, 1), (1, 4), (4, 1), (3, 7), (7, 3)})
 
 def _restates_customer(sentence: str, match: re.Match, review: str, stem: str) -> bool:
     tail = sentence[match.end():]
-    return stem in review and bool(_RESTATED_TAIL_RE.search(tail) or _CUSTOMER_VOICE_RE.search(tail[:20]))
+    # Archived 2026-12-18: return stem in review and ...  ("두피 건강" in the reply vs "두피건강" in the review)
+    in_review = re.sub(r"\s+", "", stem) in re.sub(r"\s+", "", review)
+    return in_review and bool(_RESTATED_TAIL_RE.search(tail) or _CUSTOMER_VOICE_RE.search(tail[:20]))
 
 
 def _seller_claims(reply: str, review: str, pattern: re.Pattern, stem_re: re.Pattern) -> bool:
@@ -1339,7 +1345,7 @@ def _unverified_efficacy_claim(reply: str, review: str) -> bool:
             restated = (
                 stem is not None
                 and stem.group(0) in review
-                and _CUSTOMER_VOICE_RE.search(tail)
+                and (_CUSTOMER_VOICE_RE.search(tail) or _RESTATED_TAIL_RE.search(tail))  # 2026-12-18: + restated tail
                 and not _EFFICACY_ASSERT_TAIL_RE.search(tail)
             )
             if not restated:

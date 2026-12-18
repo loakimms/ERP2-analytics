@@ -225,11 +225,63 @@ class MandatorySafetyCodesTest(unittest.TestCase):
         for review in ("그냥 염색했는데 두피가 따끔거려요", "그냥 염색약처럼 두피가 따가워요", "염색하고 두피가 따끔거려요"):
             self.assertEqual(gate.review_reaction_status(review)["status"], "CURRENT_REACTION", msg=review)
 
+    def test_cover_worry_relief_and_used_allergy_reviews_are_not_current_reactions(self) -> None:
+        # 2026-12-18 owner request: drafts still held after the AI re-check of 155 holds.
+        for review in (
+            "레드1+브라운1을 섞어서 사용했는데 색이 자연스럽게 올라오고 새치가 잘 가려집니다. 두피도 따갑지 않아 좋았어요.",
+            "시간만 좀 투자한다면. 두피가 따가울까 가려울까 하는 염려가 싹~ 사라져서 마음이 편합니다.",
+            "헤어팩은 절반으로 나누어 두번에 사용하였는데 두피의 진정과 가려움증에 많은 도움을 받았습니다.",
+            "전 얼굴에 트러블이 잘 나는편은 아닌게 유분이 넘 많은 제품은 가끔 피부에 트러블이 생기기도 하는데 이 제품은 흡수도 잘돼요",
+            "한번해보니 귀챦지 않아요 머리도 가렵지않아요 디른데품은 머리가려웠어요 강추입니다",
+            "제가 알러지가 심한 편인데 이거 쓰니까 알러지가 없어요. 다른 염색약보다 순해요.",
+            "좋아요 오래걸린다는 단점이 있지만 알레르기 체질인 나에게는 아주 만족입니다",
+            "두피 알레르기로 헤나 사용하는데 좋아요~",
+        ):
+            self.assertEqual(gate.review_reaction_status(review)["status"], "NO_CURRENT_REACTION", msg=review)
+        # Still held: a sting that is reported now, an allergic customer who has not used it yet, and itching now.
+        self.assertEqual(
+            gate.review_reaction_status("냄새와 따가움은 샴푸를 여러번하면 금방 완화 됩니다")["status"], "CURRENT_REACTION"
+        )
+        self.assertEqual(
+            gate.review_reaction_status("아직 사용전이에요 알레르기가 심한편이라 평가가 좋은 이 제품을 구매했어요")["status"], "UNDECIDED"
+        )
+        self.assertEqual(gate.review_reaction_status("쓰고 나서 두피가 가려워요")["status"], "CURRENT_REACTION")
+        for review in (
+            "저번에 만족해서 재구매했는데 이번엔 자극있어서 가려웠고 염색도 흑갈색아닌 붉은빛도는 색으로 나왔어요",
+            "팩하고 머리가 더 부스스해지고 두피는 뾰루지 올라오고 가렵고 난리도 아니네요!!!!",
+            "두피민감성이 심해 헤나사용도 어려운데 2일정도 가렵다 사라지고있어요",
+        ):
+            self.assertEqual(gate.review_reaction_status(review)["status"], "CURRENT_REACTION", msg=review)
+        for review in (
+            "알러지가 일주일뒤에 나타나 피부과 다니며 고생했어요 천연이고 알러지 테스트에 괜찮았는데 시간지나 반응이 오네요",
+            "피부 민감해서 사용후 아주 가끔 가렵기도하지만 대체로 만족합니다",
+            "천연헤나 좋습니다 염색약과 같이 두피 알르레기가 있기는 한데 어쩔수가 없나봅시다. 시간을 줄여야 할까요?",
+        ):
+            self.assertNotEqual(gate.review_reaction_status(review)["status"], "NO_CURRENT_REACTION", msg=review)
+
+    def test_restated_scalp_and_hair_feelings_are_not_seller_efficacy_claims(self) -> None:
+        cases = (
+            ("몇년째 이 헤나만 쓰는데 두피건강에 좋고 염색도 잘되네요",
+             "몇 년째 만족하며 사용해 오셨고, 두피 건강에 도움이 된다고 느끼셨다니 저희도 정말 기쁩니다."),
+            ("헤어 볼륨감에도 좋고 탈모에 도움 되는거 같아요.",
+             "탈모에 대해서도 고객님께서 긍정적으로 느껴주셔서 감사한 마음입니다."),
+            ("일반 염색 약은 따가워서 새치염색으로 오랫동안 쓰고 있어요~ 머리카락도 두꺼워 지고 비듬이 없어지는 거 같아요",
+             "사용하시면서 머리카락이 두꺼워진 느낌과 비듬이 덜한 것 같다는 점까지 나눠주셔서 감사드립니다."),
+        )
+        for review, reply in cases:
+            self.assertEqual(gate.mandatory_safety_codes(reply, review, 5), [], msg=review)
+        self.assertEqual(
+            gate.mandatory_safety_codes("저희 헤나는 탈모 개선에 효과적입니다.", "탈모에 도움 되는거 같아요", 5),
+            ["UNVERIFIED_EFFICACY"],
+        )
+
     def test_dye_allergy_followed_by_henna_in_the_next_clause_is_another_products_reaction(self) -> None:
         # 2026-12-18 owner request: "심한데" ends the clause, and the henna the customer turned to opens the next one.
         self.assertEqual(gate.review_reaction_status("염색약 알러지가 심한데 천연헤나 역시 좋아요")["status"], "NO_CURRENT_REACTION")
         self.assertEqual(gate.review_reaction_status("이 염색약 쓰고 알러지 올라왔어요")["status"], "CURRENT_REACTION")
-        self.assertNotEqual(gate.review_reaction_status("두피 알레르기로 헤나 사용하는데 좋아요~")["status"], "NO_CURRENT_REACTION")
+        # Archived 2026-12-18 (same day): assertNotEqual(... "두피 알레르기로 헤나 사용하는데 좋아요~" ..., "NO_CURRENT_REACTION")
+        # The owner asked for that review to pass: the customer already uses henna and likes it.
+        self.assertEqual(gate.review_reaction_status("두피 알레르기로 헤나 사용하는데 좋아요~")["status"], "NO_CURRENT_REACTION")
 
     def test_customer_inquiry_and_declined_claim_are_not_overblocked(self) -> None:
         for name, review, reply in NEUTRAL_CONTEXT_CASES:
