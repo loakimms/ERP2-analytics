@@ -700,6 +700,51 @@ class BulkSubmitGateDbTest(_DbTestBase):
             out = main._review_reply_seller_center_ready()
         self.assertEqual(out["reason"], "RuntimeError: Playwright worker task failed: boom")
 
+    def test_seller_center_ready_opens_review_page_when_none_is_open(self) -> None:
+        # 2026-12-18 owner request: auto post opens the review management page itself, as review collection does.
+        class FakePage:
+            def __init__(self, url):
+                self.url = url
+
+        class FakeCtx:
+            def __init__(self):
+                self.pages = [FakePage("https://ads.naver.com/manage")]
+
+        def _go_review(page):
+            page.url = "https://sell.smartstore.naver.com/#/review/search"
+
+        def _go_login(page):
+            page.url = "https://accounts.commerce.naver.com/login?url=x"
+
+        for ensure, expected in ((_go_review, {"ready": True, "reason": "ok", "opened_review_page": True}),
+                                 (_go_login, {"ready": False, "reason": "seller_center_login_required"})):
+            ctx = FakeCtx()
+
+            def _new_page(c, ctx=ctx):
+                page = FakePage("about:blank")
+                c.pages.append(page)
+                return page
+
+            with patch("main._playwright_enabled", return_value=True), patch("main._use_host_chrome", return_value=True), patch(
+                "main._pw_in_worker_thread", return_value=True
+            ), patch("main._ensure_pw_context", return_value=ctx), patch("main._pw_runtime_mode", return_value="host_cdp"), patch(
+                "main._pw_new_page", side_effect=_new_page
+            ) as new_page, patch("main._ensure_smartstore_review_management_page", side_effect=ensure):
+                out = main._review_reply_seller_center_ready()
+            self.assertEqual(out, expected)
+            self.assertEqual(new_page.call_count, 1)
+
+        ctx = FakeCtx()
+        ctx.pages.append(FakePage("https://sell.smartstore.naver.com/#/review/search"))
+        with patch("main._playwright_enabled", return_value=True), patch("main._use_host_chrome", return_value=True), patch(
+            "main._pw_in_worker_thread", return_value=True
+        ), patch("main._ensure_pw_context", return_value=ctx), patch("main._pw_runtime_mode", return_value="host_cdp"), patch(
+            "main._pw_new_page"
+        ) as new_page, patch("main._ensure_smartstore_review_management_page"):
+            out = main._review_reply_seller_center_ready()
+        self.assertEqual(out["ready"], True)
+        new_page.assert_not_called()
+
     def test_bulk_stage_submit_start_refuses_without_review_page(self) -> None:
         self._draft("d-stage-start-nopage", self._review("stage-start-nopage"))
         client = TestClient(main.app)
@@ -2484,16 +2529,19 @@ class SellerCenterReadinessTest(unittest.TestCase):
         with patch("main._pw_in_worker_thread", return_value=True), patch("main._playwright_enabled", return_value=True), \
              patch("main._use_host_chrome", return_value=True), patch("main._ensure_pw_context", return_value=object()), \
              patch("main._pw_runtime_mode", return_value="host_cdp"), \
-             patch("main._require_existing_seller_review_page", side_effect=HTTPException(status_code=503, detail="seller_review_page_not_open")):
+             patch("main._pw_new_page", side_effect=HTTPException(status_code=503, detail="seller_review_page_not_open")):
+            # Archived 2026-12-18: patched _require_existing_seller_review_page; readiness now opens the page itself.
             self.assertEqual(
                 main._review_reply_seller_center_ready(), {"ready": False, "reason": "seller_review_page_not_open"}
             )
         with patch("main._pw_in_worker_thread", return_value=True), patch("main._playwright_enabled", return_value=True), \
              patch("main._use_host_chrome", return_value=True), patch("main._ensure_pw_context", return_value=object()), \
              patch("main._pw_runtime_mode", return_value="host_cdp"), \
-             patch("main._require_existing_seller_review_page", return_value=object()), \
+             patch("main._find_existing_seller_review_page", return_value=object()), \
              patch("main._ensure_smartstore_review_management_page", return_value=None):
-            self.assertEqual(main._review_reply_seller_center_ready(), {"ready": True, "reason": "ok"})
+            self.assertEqual(
+                main._review_reply_seller_center_ready(), {"ready": True, "reason": "ok", "opened_review_page": False}
+            )
 
 
 class _FakeLocator:
@@ -3533,6 +3581,35 @@ class RuleCorrectionRegressionTest(unittest.TestCase):
             self.assertTrue(rules & {RULE_PURCHASE_PRESSURE_CLOSING, RULE_REPURCHASE_OVEREMPHASIS}, msg=reply)
         multi = check_reply_policy("재구매 감사합니다. 꾸준히 이용해 주세요.", "색이 좋아요")["violations"]
         self.assertIn("REPURCHASE_MULTI_MENTION", next(v["detail"] for v in multi if v["rule"] == RULE_REPURCHASE_OVEREMPHASIS))
+
+    def test_long_use_stated_in_review_is_not_repurchase_overemphasis(self) -> None:
+        # 2026-12-18 owner request: 36 NAS drafts were held for thanking long-term use the customer stated themselves.
+        for review, reply in (
+            ("10년동안사용하고 있는데 가성비좋고 오일도 주고 아주 좋아요",
+             "안녕하세요 고객님, 10년 동안 꾸준히 사용해 주시고 소중한 후기 남겨주셔서 감사합니다. "
+             "오랫동안 변함없이 찾아주신 만큼 앞으로도 만족하실 수 있도록 정성껏 준비하겠습니다."),
+            ("두달에 한번씩 쓰고잇어요 염색 잘되어요",
+             "두 달에 한 번씩 꾸준히 사용하시면서 염색도 잘된다고 말씀해 주셔서 정말 감사합니다. 오랫동안 만족스럽게 사용해 주셔서 더욱 감사드립니다."),
+            ("꾸준히 쓰고 있어요!!",
+             "안녕하세요, 꾸준히 사용해 주시고 소중한 리뷰 남겨주셔서 감사합니다. 계속 찾아주실 만큼 만족스럽게 사용하고 계신 것 같아 정말 기쁩니다. "
+             "앞으로도 변함없이 좋은 제품으로 보답하겠습니다."),
+            ("이제품만 사용합니다 좋아요",
+             "안녕하세요 고객님, 꾸준히 저희 제품을 사용해 주시고 좋은 말씀 남겨주셔서 감사합니다. 앞으로도 변함없이 좋은 품질로 보답하겠습니다."),
+        ):
+            rules = {v["rule"] for v in check_reply_policy(reply, review)["violations"]}
+            self.assertNotIn(RULE_REPURCHASE_OVEREMPHASIS, rules, msg=review)
+        # A seller ask is still pressure even after a long-use review.
+        rules = {v["rule"] for v in check_reply_policy("꾸준히 사용해 주셔서 감사합니다. 앞으로도 꾸준히 이용 부탁드립니다.", "몇년째 써요")["violations"]}
+        self.assertTrue(rules & {RULE_PURCHASE_PRESSURE_CLOSING, RULE_REPURCHASE_OVEREMPHASIS})
+
+    def test_rule_gate_drops_safety_and_efficacy_codes_the_publish_gate_clears(self) -> None:
+        # 2026-12-18 owner request: the AI review held drafts whose safety/efficacy words the publish gate reads as safe.
+        self.assertIsNone(v3.rule_gate_hold(
+            "안녕하세요, 소중한 후기 감사합니다. 두피 가려움에서 벗어나 편해지셨다니 정말 기쁩니다. 오늘도 좋은 하루 보내세요.",
+            "두피 가려움에서 해방 되서 좋아요", 5.0,
+        ))
+        stop = v3.rule_gate_hold("가려우셨다니 걱정됩니다. 계속 사용해 보세요.", "쓰고 나서 두피가 가려워요", 2.0)
+        self.assertIsNotNone(stop)
 
     def test_seller_comparison_claims_stay_blocked(self) -> None:
         for reply in (

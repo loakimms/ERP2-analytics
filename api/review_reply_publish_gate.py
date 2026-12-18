@@ -57,7 +57,9 @@ _OTHER_PRODUCT_RE = re.compile(
 )
 _DISPOSITION_RE = re.compile(
     r"체질|피부라|피부여서|피부(?:가|이)?\s*(?:예민|민감|약)|예민|민감"
-    r"|알[러레르]+지\s*(?:가|때문|땜|로|도|있|피부|체질|반응이\s*(?:있|심))"
+    # Archived 2026-12-18: r"|알[러레르]+지\s*(?:가|때문|땜|로|도|있|피부|체질|반응이\s*(?:있|심))"
+    # 2026-12-18: "알레르기" spelled with 기 was read as a current reaction ("두피 알레르기로 헤나 사용하는데 좋아요").
+    r"|알[러레르]+[지기]\s*(?:가|때문|땜|로|도|있|피부|체질|반응이\s*(?:있|심))"
 )
 _ESTABLISHED_USE_RE = re.compile(
     r"(?:\d+|몇|한|두|세|수)\s*년\s*(?:째|동안|이상|넘게|전부터|가까이)|년째|오래(?:전|\s*사용|\s*써|동안|된)|오랫동안"
@@ -80,13 +82,16 @@ _DYE_ALLERGY_TARGET_RE = re.compile(
     r"(?P<pre>\S{0,8})\s*(?:염[색새]약|염색제|화학\s*염색|새치\s*염색약)\s*(?:에|에는|엔|에도|에\s*대한|으로|에\s*대해)?\s*$"
 )
 _HENNA_OR_THIS_RE = re.compile(r"헤나|수자타|천연|이\s*제품")
+_NEXT_CLAUSE_HENNA_RE = re.compile(r"\s*[^.!?]{0,12}?(?:천연\s*헤나|천연\s*염색|헤나|수자타)")
 # 2026-12-17 owner request (NAS review 5130155136): "그냥 염색 약은 두피가 따끔거리는데 요건 좋아요" compares ordinary
 # dye with this one. "그냥/보통 염색약" used as the topic (은/는/엔/쓰면/하면) names ordinary dye, not this product.
 _PLAIN_DYE_TOPIC_RE = re.compile(
     r"(?:그냥|보통|평범한|흔한)\s*염[색새]\s*(?:약|제)\s*(?:은|는|들은|들|엔|에는|쓰면|하면|으로\s*하면|로\s*하면|만\s*하면)"
 )
 _TURNED_TO_HENNA_RE = re.compile(
-    r"(?:있어서|있어|있고|때문에|땜에|라서|여서|이라|해서)[^.!?]{0,20}(?:헤나|천연\s*염색|수자타|이\s*제품)"
+    # Archived 2026-12-18: r"(?:있어서|있어|있고|때문에|땜에|라서|여서|이라|해서)[^.!?]{0,20}(?:헤나|천연\s*염색|수자타|이\s*제품)"
+    # 2026-12-18: "염색약 알러지가 심한데 천연헤나 역시 좋아요" — contrast endings (심한데/있지만) also lead to henna.
+    r"(?:있어서|있어|있고|때문에|땜에|라서|여서|이라|해서|[한인는있]데|지만|으로|로)[^.!?]{0,20}(?:헤나|천연\s*염색|천연\s*헤나|수자타|이\s*제품)"
 )
 # "흰머리를 가려줘야" is covering grey hair, not itching ("가려워").
 _COVER_SENSE_RE = re.compile(r"^[주줘지져진]")
@@ -126,7 +131,10 @@ def _allergy_to_other_dye(clause: str, match: re.Match, later_text: str) -> bool
     target = _DYE_ALLERGY_TARGET_RE.search(clause[: match.start()])
     if not target or _HENNA_OR_THIS_RE.search(target.group("pre") or ""):
         return False
-    return bool(_TURNED_TO_HENNA_RE.search(clause[match.end():] + " " + later_text))
+    if _TURNED_TO_HENNA_RE.search(clause[match.end():] + " " + later_text):
+        return True
+    # The clause splitter consumes "심한데/있는데"; the next clause then opens with the henna the customer turned to.
+    return bool(_NEXT_CLAUSE_HENNA_RE.match(later_text))
 
 
 def _mention_kind(clause: str, match: re.Match, *, delim: str, next_clause: str, later_text: str = "") -> str | None:

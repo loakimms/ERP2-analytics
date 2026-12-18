@@ -1683,6 +1683,12 @@ AI_REVIEW_SYSTEM_PROMPT = (
     "'앞으로도 만족스럽게 사용하시길 바랍니다' 같은 일반 인사는 구매·재구매·다시 찾아달라는 부탁이나 환영 표현이 없으면 HOLD하지 않는다.\n"
     "- 고객이 '가렵지 않다·자극이 없다·불편하지 않다'처럼 본인의 긍정 경험을 말한 경우, 답글이 '불편함을 느끼지 않으셨다니 다행입니다'처럼 "
     "그 개인 경험에 공감하는 문장. 단, '누구나 안전하다·알러지 걱정 없다·자극 없는 제품이다'처럼 회사의 일반 안전 주장으로 넓히면 HOLD한다.\n"
+    # 2026-12-18 owner request: relief told as a comparison was read as a current reaction ("일반 염색보다는 덜가려운데").
+    "- 고객이 '일반 염색보다 덜 가렵다·전보다 따가움이 줄었다·자극이 거의 없다'처럼 다른 제품이나 예전보다 증상이 덜하다고 말한 경우는 "
+    "이 제품의 새 이상 반응 보고가 아니다. 답글이 그 경험에 공감하고 안전을 일반화하지 않으면 사용 중단 안내가 없어도 HOLD하지 않는다.\n"
+    "- 바르고 기다리는 동안 졸리다·지루하다, 냄새·가루 날림·번거로움 같은 사용감 불만은 이상 반응이 아니다. 이런 리뷰에 사용 중단 안내가 없다는 이유로 HOLD하지 않는다.\n"
+    "- 고객이 들은 이야기나 선택 이유('순하다고 해서', '몸에 해롭지 않은 염색약이라서')를 '~라고 보고 기대해 주신 마음', '~를 고려해 선택해 주셨는데'처럼 "
+    "고객의 기대·선택 이유로 되받는 문장. 판매자가 '순한 제품입니다·무해합니다'처럼 사실로 확인하면 HOLD한다.\n"
     "- 고객이 타제품·화학염모제와 비교한 본인 경험을 말한 경우, 답글이 그 선택이나 경험에 감사·공감하는 문장. "
     "단, '저희 제품이 더 안전하다·화학 성분이 없어 우수하다·두피 부담이 없는 제품이다'처럼 객관적 비교우위나 안전성을 회사가 주장하면 HOLD한다.\n"
     "- 고객이 직접 말한 사용 방법·경험을 그대로 되받는 문장 (단, 가이드 밖 사용법을 판매자가 '좋은 방법·팁'이라고 승인하거나 권하면 USAGE_CONFLICT)\n"
@@ -1776,8 +1782,20 @@ def _render_rejection_history(rejection_comment: str | None, rejected_reply: str
     return "\n\n[관리자 반려 이력] (이 리뷰의 재작성에만 적용)\n" + "\n".join(lines)
 
 
+# 2026-12-18 owner request: the AI review held 142 drafts, 101 of them only by this rule gate. For the two codes whose
+# word-level trigger also fires on satisfied reviews, the final publish gate already reads the context; the AI review
+# gate now drops them when that context check clears them, so the review does not hold what posting would allow.
+CONTEXT_REFINED_RULE_CODES = frozenset({"SAFETY_GUIDANCE_MISSING", "UNVERIFIED_EFFICACY"})
+
+
 def rule_gate_hold(reply_text: object, review_text: object, rating: object = None) -> dict | None:
     blocking = check_reply_quality(reply_text, review_text, rating).get("blocking") or []
+    refinable = [code for code in blocking if code in CONTEXT_REFINED_RULE_CODES]
+    if refinable:
+        import review_reply_publish_gate  # local import: the publish gate imports this module
+
+        kept = set(review_reply_publish_gate.assess(reply_text, review_text, rating)["codes"])
+        blocking = [code for code in blocking if code not in CONTEXT_REFINED_RULE_CODES or code in kept]
     if not blocking:
         return None
     return {

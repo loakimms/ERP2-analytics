@@ -225,6 +225,12 @@ class MandatorySafetyCodesTest(unittest.TestCase):
         for review in ("그냥 염색했는데 두피가 따끔거려요", "그냥 염색약처럼 두피가 따가워요", "염색하고 두피가 따끔거려요"):
             self.assertEqual(gate.review_reaction_status(review)["status"], "CURRENT_REACTION", msg=review)
 
+    def test_dye_allergy_followed_by_henna_in_the_next_clause_is_another_products_reaction(self) -> None:
+        # 2026-12-18 owner request: "심한데" ends the clause, and the henna the customer turned to opens the next one.
+        self.assertEqual(gate.review_reaction_status("염색약 알러지가 심한데 천연헤나 역시 좋아요")["status"], "NO_CURRENT_REACTION")
+        self.assertEqual(gate.review_reaction_status("이 염색약 쓰고 알러지 올라왔어요")["status"], "CURRENT_REACTION")
+        self.assertNotEqual(gate.review_reaction_status("두피 알레르기로 헤나 사용하는데 좋아요~")["status"], "NO_CURRENT_REACTION")
+
     def test_customer_inquiry_and_declined_claim_are_not_overblocked(self) -> None:
         for name, review, reply in NEUTRAL_CONTEXT_CASES:
             self.assertNotIn("UNVERIFIED_EFFICACY", base.v3.check_reply_quality(reply, review, 5)["blocking"], msg=name)

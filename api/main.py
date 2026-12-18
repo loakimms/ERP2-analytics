@@ -20902,9 +20902,19 @@ def _review_reply_seller_center_ready(cdp_url_override: str | None = None) -> di
         if _find_existing_seller_review_page(ctx) is None and _seller_center_login_page_open(ctx):
             # 2026-12-18: the collector Chrome showed only the commerce login page; say so instead of a bare error.
             return {"ready": False, "reason": "seller_center_login_required"}
-        page = _require_existing_seller_review_page(ctx)
+        # Archived 2026-12-18 (owner request: open the review page like review collection does):
+        # page = _require_existing_seller_review_page(ctx)
+        page = _find_existing_seller_review_page(ctx)
+        opened_now = page is None
+        if opened_now:
+            page = _pw_new_page(ctx)
         _ensure_smartstore_review_management_page(page)
-        return {"ready": True, "reason": "ok"}
+        if opened_now and not _seller_center_url_is_review_management(str(getattr(page, "url", "") or "")):
+            # The new tab is left open so the owner can see where it stopped (usually the seller-center login).
+            if _seller_center_login_page_open(ctx):
+                return {"ready": False, "reason": "seller_center_login_required"}
+            return {"ready": False, "reason": "seller_review_page_not_open"}
+        return {"ready": True, "reason": "ok", "opened_review_page": opened_now}
 
     try:
         if str(cdp_url_override or "").strip():
