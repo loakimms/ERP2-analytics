@@ -80,6 +80,11 @@ _DYE_ALLERGY_TARGET_RE = re.compile(
     r"(?P<pre>\S{0,8})\s*(?:염[색새]약|염색제|화학\s*염색|새치\s*염색약)\s*(?:에|에는|엔|에도|에\s*대한|으로|에\s*대해)?\s*$"
 )
 _HENNA_OR_THIS_RE = re.compile(r"헤나|수자타|천연|이\s*제품")
+# 2026-12-17 owner request (NAS review 5130155136): "그냥 염색 약은 두피가 따끔거리는데 요건 좋아요" compares ordinary
+# dye with this one. "그냥/보통 염색약" used as the topic (은/는/엔/쓰면/하면) names ordinary dye, not this product.
+_PLAIN_DYE_TOPIC_RE = re.compile(
+    r"(?:그냥|보통|평범한|흔한)\s*염[색새]\s*(?:약|제)\s*(?:은|는|들은|들|엔|에는|쓰면|하면|으로\s*하면|로\s*하면|만\s*하면)"
+)
 _TURNED_TO_HENNA_RE = re.compile(
     r"(?:있어서|있어|있고|때문에|땜에|라서|여서|이라|해서)[^.!?]{0,20}(?:헤나|천연\s*염색|수자타|이\s*제품)"
 )
@@ -141,6 +146,7 @@ def _mention_kind(clause: str, match: re.Match, *, delim: str, next_clause: str,
         _OTHER_PRODUCT_RE.search(clause)
         or _reaction_of_named_other_product(clause, match, later_text)
         or _allergy_to_other_dye(clause, match, later_text)
+        or _PLAIN_DYE_TOPIC_RE.search(clause[: match.start()])
     ):
         return REACTION_OTHER_PRODUCT
     if _PAST_CONTRAST_RE.search(clause[-2:] + delim) and (_RELIEF_RE.search(next_clause) or _OTHER_PRODUCT_RE.search(next_clause)):

@@ -695,6 +695,12 @@ class BulkSubmitGateDbTest(_DbTestBase):
         self.assertIn("시작하지 않았습니다", body["detail"])
         self.assertIn("리뷰 관리 화면", body["detail"])
         run_mock.assert_not_called()
+        # 2026-12-18: the refusal is kept as a finished job so the reason survives a screen refresh.
+        with patch("main.require_role_level", return_value=["superadmin"]):
+            status = client.get("/reviews/reply-bulk-stage/status")
+        self.assertEqual(status.status_code, 200, msg=status.text)
+        self.assertEqual(status.json()["status"], "FAILED")
+        self.assertIn("리뷰 관리 화면", status.json()["detail"])
 
     def test_bulk_stage_cdp_preflight_reports_playwright_timeout(self) -> None:
         class FakeResponse:

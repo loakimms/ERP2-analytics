@@ -32397,6 +32397,27 @@ def preview_review_reply_bulk_stage(
     )
 
 
+def _record_review_reply_bulk_stage_refusal(stage: str, filtered_total: int, pending: int, detail: str) -> None:
+    """2026-12-18: a refused start left no job record, so the reason vanished once the screen refreshed."""
+    try:
+        _save_review_reply_bulk_stage_job_state(
+            job_id=hashlib.sha256(f"reply-bulk-stage-refused|{stage}|{time.time()}|{random.random()}".encode("utf-8")).hexdigest()[:16],
+            run_date=_today_kst(),
+            stage=stage,
+            filtered_total=filtered_total,
+            pending_targets=pending,
+            processed=0,
+            succeeded=0,
+            failed=0,
+            skipped=0,
+            detail=detail,
+            status="FAILED",
+            finished=True,
+        )
+    except Exception as exc:
+        print(f"[review-reply-bulk-stage] refusal record failed: {type(exc).__name__}")
+
+
 @app.post("/reviews/reply-bulk-stage/start", response_model=ReviewReplyBulkStageJobResponse)
 def start_review_reply_bulk_stage(
     req: ReviewReplyBulkStageStartRequest,
@@ -32463,6 +32484,7 @@ def start_review_reply_bulk_stage(
                 f"{stage_label} 작업을 시작하지 않았습니다. "
                 f"게시용 Chrome CDP 연결 검증 실패: {reason}; url={selected_url}; elapsed_ms={elapsed_ms}"
             )
+            _record_review_reply_bulk_stage_refusal(stage, filtered_total, len(target_ids), detail)
             return ReviewReplyBulkStageJobResponse(
                 ok=True,
                 scheduled=False,
@@ -32483,6 +32505,9 @@ def start_review_reply_bulk_stage(
         readiness = _review_reply_seller_center_ready(cdp_url_override)
         if not bool(readiness.get("ready")):
             reason = str(readiness.get("reason") or "seller_center_not_ready").strip()
+            _record_review_reply_bulk_stage_refusal(
+                stage, filtered_total, len(target_ids), _review_reply_seller_center_not_ready_detail(stage_label, reason)
+            )
             return ReviewReplyBulkStageJobResponse(
                 ok=True,
                 scheduled=False,

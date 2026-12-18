@@ -210,6 +210,21 @@ class MandatorySafetyCodesTest(unittest.TestCase):
             self.assertEqual(gate.review_reaction_status(review)["status"], status, msg=review)
             self.assertEqual(gate.mandatory_safety_codes(reply, review, 4), ["SAFETY_GUIDANCE_MISSING"], msg=review)
 
+    def test_plain_dye_compared_with_this_product_is_another_products_reaction(self) -> None:
+        # 2026-12-18 owner request (NAS review 5130155136).
+        reply = (
+            "안녕하세요, 오랫동안 수자타를 꾸준히 사용해 주시고 소중한 후기 남겨주셔서 감사합니다. 일반 염색약은 두피가 "
+            "따끔거렸는데 저희 제품은 편하게 느끼셨다니 다행입니다. 오늘도 좋은 하루 보내세요."
+        )
+        for review in (
+            "여기꺼 쓴지가 4년정도 된거 같아요 그냥 염색 약은 두피가 따끔거리는데 요건 좋아요 7대3 정도로 섞어써요~",
+            "보통 염색약 쓰면 두피가 가려운데 이건 괜찮네요",
+        ):
+            self.assertEqual(gate.review_reaction_status(review)["status"], "NO_CURRENT_REACTION", msg=review)
+            self.assertEqual(gate.mandatory_safety_codes(reply, review, 5), [], msg=review)
+        for review in ("그냥 염색했는데 두피가 따끔거려요", "그냥 염색약처럼 두피가 따가워요", "염색하고 두피가 따끔거려요"):
+            self.assertEqual(gate.review_reaction_status(review)["status"], "CURRENT_REACTION", msg=review)
+
     def test_customer_inquiry_and_declined_claim_are_not_overblocked(self) -> None:
         for name, review, reply in NEUTRAL_CONTEXT_CASES:
             self.assertNotIn("UNVERIFIED_EFFICACY", base.v3.check_reply_quality(reply, review, 5)["blocking"], msg=name)
